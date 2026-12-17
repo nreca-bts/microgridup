@@ -24,6 +24,18 @@
         </style>
     </head>
     <body>
+        {% if financials %}
+        <h3>Generation and storage costs</h3>
+        <div style="margin: 0 4%">
+            <table>
+                {% for metric, value in financials.items() %}
+                <tr><th style="text-align: left">{{metric}}</th><td style="text-align: right">{{'{:,.0f}'.format(value)}}</td></tr>
+                {% endfor %}
+            </table>
+            <p>These estimates account for reuse of installed equipment. They exclude design, controls and
+                distribution upgrades. The lifecycle chart below shows the original REopt estimates before those adjustments.</p>
+        </div>
+        {% endif %}
         {{ chart_html }}
         <h3>Input Data</h3>
         <div id="holder">

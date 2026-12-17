@@ -16,7 +16,7 @@ import microgridup
 import microgridup_design as design
 
 
-EXAMPLE = Path(__file__).resolve().parent / 'data' / 'projects' / 'lehigh4mgs'
+EXAMPLE = Path(microgridup.PROJ_DIR) / 'lehigh4mgs'
 
 
 class ComparisonTests(unittest.TestCase):
@@ -28,12 +28,24 @@ class ComparisonTests(unittest.TestCase):
 		self.data = json.loads((EXAMPLE / 'allInputData.json').read_text())
 		self.logger = logging.getLogger(__name__)
 
-	def compare(self):
-		return design.create_central_microgrid(microgridup.get_immutable_dict(self.data), self.logger, True)
-
-	def test_pooled_design_uses_island_meters_assets_and_settings(self):
 		for filename in ('loads.csv', 'circuit.dss'):
 			shutil.copy(EXAMPLE / filename, filename)
+
+	def compare(self, invalidate_cache=True):
+		return design.create_central_microgrid(microgridup.get_immutable_dict(self.data), self.logger, invalidate_cache)
+
+	def scenario(self, directory, outages):
+		# Translate through OMF, stopping just before the Julia process.
+		inputs = json.loads(Path(directory, 'allInputData.json').read_text())
+		with patch.object(design.reopt_jl, 'run_reopt_jl', side_effect=StopIteration) as julia:
+			with self.assertRaises(StopIteration):
+				design.microgridDesign.work(directory, inputs)
+			self.assertEqual(julia.call_args.kwargs['outages'], outages)
+		return json.loads(Path(directory, 'Scenario_test_POST.json').read_text())
+
+	def test_pooled_design_uses_island_meters_assets_and_settings(self):
+		# A failed run can leave the directory without usable results.
+		Path('reopt_mgCentral').mkdir()
 		islands = self.data['MICROGRIDS']
 		assigned = [meter for mg in islands.values() for meter in mg['loads']]
 		# A duplicate reference must not create a second copy of an asset or load.
@@ -49,7 +61,7 @@ class ComparisonTests(unittest.TestCase):
 
 		with patch.object(design.__neoMetaModel__, 'runForeground', side_effect=solve) as solver, \
 				patch.object(design, '_microgrid_design_output'):
-			self.assertTrue(self.compare())
+			self.assertTrue(self.compare(invalidate_cache=False))
 			solver.assert_called_once_with('reopt_mgCentral')
 
 		inputs = json.loads(Path('reopt_mgCentral/allInputData.json').read_text())
@@ -66,13 +78,9 @@ class ComparisonTests(unittest.TestCase):
 		critical = readings[self.data['CRITICAL_LOADS']].sum(axis=1)
 		np.testing.assert_allclose(np.fromstring(inputs['criticalLoadShape'], sep='\n'), critical)
 		np.testing.assert_allclose(np.fromstring(inputs['loadShape'], sep='\n'), readings[assigned].sum(axis=1))
-		self.assertAlmostEqual(inputs['batteryCapacityMax'], critical.iloc[5463:5511].sum() / .8)
-		# Check the actual OMF translation, stopping just before the Julia process.
-		with patch.object(design.reopt_jl, 'run_reopt_jl', side_effect=StopIteration) as julia:
-			with self.assertRaises(StopIteration):
-				design.microgridDesign.work('reopt_mgCentral', inputs)
-			self.assertTrue(julia.call_args.kwargs['outages'])
-		scenario = json.loads(Path('reopt_mgCentral/Scenario_test_POST.json').read_text())
+		self.assertEqual(inputs['batteryCapacityMax'], self.data['REOPT_INPUTS']['batteryCapacityMax'])
+		scenario = self.scenario('reopt_mgCentral', outages=True)
+		self.assertEqual(scenario['ElectricStorage']['max_kwh'], self.data['REOPT_INPUTS']['batteryCapacityMax'])
 		self.assertEqual(scenario['ElectricUtility']['outage_start_time_step'], 5464)
 		self.assertEqual(scenario['ElectricUtility']['outage_end_time_step'], 5511)
 		np.testing.assert_allclose(scenario['ElectricLoad']['critical_loads_kw'], critical)
@@ -98,7 +106,7 @@ class ComparisonTests(unittest.TestCase):
 		self.assertFalse(self.compare())
 		self.assertIn('could not solve the central comparison', Path('user_warnings.txt').read_text())
 
-	def test_inclusive_outage_and_battery_cap_at_boundaries(self):
+	def test_inclusive_outage_at_boundaries(self):
 		for peak_index, duration, start_hour in (
 			(0, 48, 1), (8759, 48, 8713), (8759, 1, 8760), (40, 3, 40), (40, 8760, 1)
 		):
@@ -107,21 +115,82 @@ class ComparisonTests(unittest.TestCase):
 				critical[peak_index] = 9000
 				np.savetxt('criticalLoadShape.csv', critical, fmt='%d')
 				path = Path('allInputData.json')
-				path.write_text(json.dumps(dict(battery=True, batteryCapacityMax=1e9, batterySocMinFraction=.25, outageDuration=duration)))
+				path.write_text('{}')
 				design._set_allinputdata_outage_parameters('.', duration)
-				design._set_allinputdata_battery_parameters('.', 0., 0.)
 				inputs = json.loads(path.read_text())
 				self.assertEqual(inputs['outage_start_hour'], start_hour)
-				start = start_hour - 1
-				self.assertAlmostEqual(inputs['batteryCapacityMax'], critical[start:start + duration].sum() / .75)
+				self.assertLessEqual(start_hour + duration - 1, 8760)
 
-	def test_full_reserve_keeps_user_limit(self):
-		path = Path('allInputData.json')
-		path.write_text(json.dumps(dict(battery=True, batteryCapacityMax=600, batterySocMinFraction=1,
-									   outage_start_hour=1, outageDuration=2)))
-		Path('criticalLoadShape.csv').write_text('2\n3\n')
-		design._set_allinputdata_battery_parameters('.', 0., 0.)
-		self.assertEqual(json.loads(path.read_text())['batteryCapacityMax'], 600)
+	def test_economic_preserves_settings_and_does_not_double_existing_wind(self):
+		circuit = Path('circuit.dss')
+		circuit.write_text(circuit.read_text().replace('! new object=generator.wind_634_existing', 'new object=generator.wind_634_existing'))
+		self.data['MICROGRIDS']['mg0']['gen_obs_existing'].append('wind_634_existing')
+		self.data['MICROGRIDS']['mg1']['gen_obs_existing'].append('solar_634_existing')
+		self.data['REOPT_INPUTS'].update(
+			solarMax=25000, wind=False, windMin=200, fossil=False, dieselMin=30,
+			battery=False, batteryPowerMin=400, batteryCapacityMin=2000)
+		with patch.object(design, '_wind_toolkit_covers', return_value=True) as weather, \
+				patch.object(design.__neoMetaModel__, 'runForeground',
+					side_effect=lambda folder: Path(folder, 'allOutputData.json').write_text('{}')), \
+				patch.object(design, '_microgrid_design_output'):
+			design.create_economic_microgrid(microgridup.get_immutable_dict(self.data), self.logger, True)
+			weather.assert_called_once()
+		scenario = self.scenario('reopt_mgEconomic', outages=False)
+		self.assertEqual(scenario['ElectricUtility']['outage_start_time_step'], 0)
+		self.assertEqual(scenario['ElectricUtility']['outage_end_time_step'], 0)
+		readings = pd.read_csv('loads.csv').drop(columns='hour')
+		np.testing.assert_allclose(scenario['ElectricLoad']['loads_kw'], readings.sum(axis=1))
+		self.assertEqual(scenario['PV']['existing_kw'], 1240)
+		self.assertEqual(scenario['PV']['max_kw'], 25000)
+		self.assertEqual(scenario['Generator']['existing_kw'], 81)
+		self.assertEqual(scenario['Generator']['max_kw'], 0)
+		self.assertEqual(scenario['Wind']['max_kw'], 300)
+		self.assertEqual(scenario['ElectricStorage']['max_kw'], 99)
+		self.assertEqual(scenario['ElectricStorage']['max_kwh'], 407)
+		for technology in ('Wind', 'Generator', 'ElectricStorage'):
+			self.assertEqual(scenario[technology]['min_kw'], 0)
+		self.assertEqual(scenario['ElectricStorage']['min_kwh'], 0)
+
+	def test_explicit_minimums_and_storage_cap(self):
+		assets = design.microgridup_hosting_cap.get_microgrid_existing_generation_dict(
+			microgridup.get_immutable_dict(self.data['MICROGRIDS']['mg0']))
+		for reserve in (0, .2, 1):
+			with self.subTest(reserve=reserve):
+				inputs = dict(self.data['REOPT_INPUTS'], wind=True, windMin=25, dieselMin=15,
+							  solarMin=50, batterySocMinFraction=reserve, batteryCapacityMax=600)
+				design._set_technology_parameters(inputs, assets, critical_peak=10)
+				self.assertEqual(inputs['windMax'], 25)
+				self.assertEqual(inputs['dieselMax'], 15)
+				self.assertEqual(inputs['solarMax'], 50)
+				self.assertEqual(inputs['batteryCapacityMax'], 600)
+				self.assertEqual(inputs['batterySocMinFraction'], reserve)
+
+	def test_invalid_user_limits_fail_before_solve(self):
+		with patch.object(design.__neoMetaModel__, 'runForeground') as solve:
+			for params in (dict(dieselMin=30, dieselMax=29), dict(batterySocMinFraction=1.1)):
+				with self.subTest(params=params):
+					data = microgridup.get_immutable_dict(dict(self.data, REOPT_INPUTS=dict(self.data['REOPT_INPUTS'], **params)))
+					with self.assertRaises(design.ReoptRunError):
+						design._run(data, 'mg0', self.logger, True)
+			solve.assert_not_called()
+
+	def test_weather_solve_has_no_outage_and_warns_on_incomplete_profile(self):
+		def solve(folder):
+			scenario = self.scenario(folder, outages=False)
+			self.assertEqual(scenario['ElectricUtility']['outage_start_time_step'], 0)
+			self.assertEqual(scenario['Generator']['max_kw'], 0)
+			self.assertEqual(scenario['ElectricStorage']['max_kwh'], 0)
+			result = {'PV': {'production_factor_series': [.25] * 8760}, 'Wind': {'production_factor_series': [1]}}
+			Path(folder, 'results.json').write_text(json.dumps(result))
+
+		with patch.object(design, '_wind_toolkit_covers', return_value=True), \
+				patch.object(design.__neoMetaModel__, 'runForeground', side_effect=solve):
+			design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, True)
+		profiles = pd.read_csv('production_factor_series.csv')
+		self.assertEqual(len(profiles), 8760)
+		self.assertTrue((profiles['pv_production_factor_series'] == .25).all())
+		self.assertTrue((profiles['wind_production_factor_series'] == 0).all())
+		self.assertIn('Wind', Path('user_warnings.txt').read_text())
 
 	def test_overview_does_not_count_unused_capacity_as_negative_equipment(self):
 		overview = design._generation_overview(

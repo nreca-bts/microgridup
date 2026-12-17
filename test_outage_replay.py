@@ -80,7 +80,7 @@ new object=load.outside bus1=upstream.1
 		# The bundled example has 100 numeric component IDs. Each island survives
 		# every external event, while three internal lines interrupt critical loads.
 		report = Path('report.html').resolve()
-		os.chdir(Path(__file__).resolve().parent / 'data/projects/lehigh4mgs')
+		os.chdir(Path(resilience.microgridup.PROJ_DIR) / 'lehigh4mgs')
 		data = json.loads(Path('allInputData.json').read_text())
 		with patch.object(resilience.go.Figure, 'to_html', return_value=''):
 			resilience.main('outages.csv', data, 'circuit_plus_mgAll.dss', report)
@@ -101,6 +101,72 @@ new object=load.outside bus1=upstream.1
 		self.assertEqual(table['Microgrid Customer Outage Minutes'][0], 0)
 		self.assertEqual(self.charts['Microgrid (2020)']['ASAI'], 1)
 
+	def test_duplicate_meters_count_once_per_outage(self):
+		table = self.replay(
+			'001,2020-01-01 01:00,2020-01-01 01:30,30,Clinic CLINIC 004 004',
+			'001,2020-01-02 01:00,2020-01-02 01:15,15,Clinic')
+		self.assertIn('line 2', self.warnings[0])
+		self.assertEqual(table['Meter Count'].tolist(), [2, 1])
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [60, 15])
+		self.assertEqual(self.charts['Microgrid (2020)']['SAIFI'], 1)
+
+	def test_monthly_timeline_sums_in_date_order_before_rounding(self):
+		self.replay(
+			'001,2020-02-01 01:00:00,2020-02-01 01:10:00,10.004,clinic',
+			'001,2020-01-01 01:00:00,2020-01-01 01:05:00,5,004',
+			'001,2020-02-02 01:00:00,2020-02-02 01:20:00,20.004,004')
+		for name in ['Customer Outage Minutes', 'Microgrid Customer Outage Minutes']:
+			self.assertEqual(list(self.charts[name].items()), [('2020-01', 5), ('2020-02', 30.01)])
+
+	def test_precise_availability_leap_year_and_momentary_threshold(self):
+		self.replay(
+			'001,2020-02-29 01:00:00,2020-02-29 01:03:20,3.3333,004',
+			'001,2020-02-29 03:00:00,2020-02-29 03:15:00,15,004')
+		metrics = self.charts['Microgrid (2020)']
+		self.assertAlmostEqual(metrics['ASAI'], 1 - 15 / (3 * 366 * 1440), places=8)
+		self.assertEqual(metrics['MAIFI'], 0.333)
+		self.assertEqual(metrics['SAIDI'], 5)
+		self.assertEqual(metrics['CAIDI'], 15)
+
+	def test_reversed_line_and_nested_switch(self):
+		# Reverse the feeder and put the clinic inside a second island.
+		path = Path('circuit.dss')
+		path.write_text(path.read_text().replace('bus1=island.1 bus2=branch.1', 'bus1=branch.1 bus2=island.1')
+			.replace('load.004 bus1=end.1', 'load.004 bus1=branch.1'))
+		self.data['MICROGRIDS'] = {
+			'mg': {'gen_bus': 'island', 'switch': '1', 'loads': ['004']},
+			'inner': {'gen_bus': 'secondary', 'switch': 'txa', 'loads': ['clinic']}}
+		Path('reopt_inner').mkdir()
+		Path('reopt_inner/allOutputData.json').write_text('{"avgOutage1": 1}')
+		table = self.replay(
+			'001,2020-01-01 01:00,2020-01-01 01:30,30,004 clinic',
+			'na,2020-01-02 01:00,2020-01-02 01:15,15,clinic')
+		self.assertEqual(table['Microgrid Meters Affected'].tolist(), ['004', 'clinic'])
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 15])
+
+	def test_invalid_duration_and_incompatible_times_fail_early(self):
+		for row in ('1,2020-01-01,2020-01-02,inf,clinic', '1,2020-01-01,2020-01-02,True,clinic',
+				'1,2020-01-01 01:00+00:00,2020-01-01 01:15,15,clinic'):
+			with self.subTest(row=row), self.assertRaises(ValueError):
+				self.replay(row)
+
+	def test_reject_unquoted_extra_fields(self):
+		with self.assertRaisesRegex(ValueError, 'more fields'):
+			self.replay('equipment,2020-01-01,2020-01-02,1440,clinic,004')
+
+	def test_optional_columns_do_not_replace_report_values(self):
+		self.replay('001,2020-01-01,2020-01-02,1440,clinic')
+		csv = Path('outages.csv')
+		csv.write_text(csv.read_text().replace('Meters Affected', 'Meters Affected,Microgrid Meter Count') + ',999')
+		with patch.object(resilience.go.Figure, 'to_html', return_value=''):
+			resilience.main(csv, self.data, 'circuit.dss', 'report.html')
+		table = pd.read_html(io.StringIO(Path('report.html').read_text()), keep_default_na=False, index_col=0)[0]
+		self.assertEqual(table['Microgrid Meter Count'][0], 1)
+
+	def test_date_only_numeric_fields_are_dates(self):
+		self.replay('001,20200101,20200102,1440,clinic')
+		self.assertEqual(self.charts['Microgrid (2020)']['SAIDI'], 480)
+
 	def test_year_rollover_and_unknown_ids(self):
 		self.replay(
 			'01,2020-12-31 23:30,2021-01-01 01:00,90,clinic',
@@ -109,6 +175,7 @@ new object=load.outside bus1=upstream.1
 		self.assertIn('x99', self.warnings[1])
 		self.assertEqual(self.charts['Microgrid (2020)']['SAIDI'], 10)
 		self.assertEqual(self.charts['Microgrid (2021)']['SAIDI'], 10)
+		self.assertEqual(self.charts['Microgrid Customer Outage Minutes'], {'2020-01': 30, '2020-12': 0, '2021-01': 30})
 
 
 if __name__ == '__main__':

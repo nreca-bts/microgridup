@@ -1,4 +1,5 @@
 import os, json, datetime, traceback, re, sys, logging, shutil, copy
+from pathlib import Path
 from types import MappingProxyType
 import pandas as pd
 import numpy as np
@@ -74,7 +75,9 @@ def main(data, invalidate_cache=True, open_results=False):
 	inputs = {
 		'MODEL_DIR': data['MODEL_DIR'],
 		'BASE_DSS': f'{absolute_model_directory}/circuit.dss', # Is this key needed?
-		'LOAD_CSV': f'{absolute_model_directory}/loads.csv', # Is this key needed?
+		'LOAD_CSV': f'{absolute_model_directory}/loads_original.csv',
+		'ADDITIONAL_LOADSHAPE_CSV': f'{absolute_model_directory}/additional_loadshape.csv' if data['ADDITIONAL_LOADSHAPE_CSV'] else None,
+		'ADDITIONAL_LOADSHAPE_METER': data['ADDITIONAL_LOADSHAPE_METER'] if data['ADDITIONAL_LOADSHAPE_CSV'] else '',
 		'QSTS_STEPS': data['QSTS_STEPS'],
 		'REOPT_INPUTS': data['REOPT_INPUTS'],
 		'MICROGRIDS': data['MICROGRIDS'],
@@ -112,20 +115,15 @@ def main(data, invalidate_cache=True, open_results=False):
 		open(log_file, 'w').close()
 	logger = setup_logging(log_file)
 	logger.warning(f'Logging status updates for {absolute_model_directory}.')
-	# - Copy files from /uploads into model_dir
-	_copy_files_from_uploads_into_model_dir(immutable_data['BASE_DSS'], f'{absolute_model_directory}/circuit.dss', logger)
-	_copy_files_from_uploads_into_model_dir(immutable_data['LOAD_CSV'], f'{absolute_model_directory}/loads.csv', logger)
-	if immutable_data['OUTAGE_CSV'] is not None:
-		_copy_files_from_uploads_into_model_dir(immutable_data['OUTAGE_CSV'], f'{absolute_model_directory}/outages.csv', logger)
-	if immutable_data['ADDITIONAL_LOADSHAPE_CSV'] is not None:
-		_copy_files_from_uploads_into_model_dir(immutable_data['ADDITIONAL_LOADSHAPE_CSV'], f'{absolute_model_directory}/additional_loadshape.csv', logger)
-	os.system(f'touch "{absolute_model_directory}/0running.txt"')
+	# Track file preparation too. A missing upload must not leave an old run marked complete.
 	try:
-		os.remove(f"{absolute_model_directory}/0crashed.txt")
-	except FileNotFoundError:
-		pass
-	# Run the full MicrogridUP analysis.
-	try:
+		Path('0running.txt').touch()
+		Path('0crashed.txt').unlink(missing_ok=True)
+		_copy_files_from_uploads_into_model_dir(immutable_data['BASE_DSS'], inputs['BASE_DSS'], logger)
+		_prepare_load_files(immutable_data['LOAD_CSV'], absolute_model_directory, logger)
+		for key in ('OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+			if inputs[key]:
+				_copy_files_from_uploads_into_model_dir(immutable_data[key], inputs[key], logger)
 		# - Check the inputs before anything runs. An error crashes the run, warnings are passed on to the user
 		microgridup_validation.raise_for_invalid_inputs(immutable_data)
 		for warning in microgridup_validation.get_input_warnings(immutable_data):
@@ -225,6 +223,7 @@ def main(data, invalidate_cache=True, open_results=False):
 			summary=stats,
 			central_available=central_available,
 			economic_available=economic_available,
+			comparison=_central_comparison(mg_names_sorted) if central_available else None,
 			add_cost_rows = add_cost_rows,
 			warnings = warnings,
 			now=current_time,
@@ -263,11 +262,11 @@ def main(data, invalidate_cache=True, open_results=False):
 	except Exception as e:
 		print(traceback.format_exc())
 		logger.warning(traceback.format_exc())
-		os.system(f'touch "{absolute_model_directory}/0crashed.txt"')
+		Path(absolute_model_directory, '0crashed.txt').touch()
 		check_each_mg_for_reopt_error(immutable_data['MICROGRIDS'], logger)
 	finally:
 		os.chdir(curr_dir)
-		os.system(f'rm "{absolute_model_directory}/0running.txt"')
+		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
 
 
 def _comparison_folders(data, logger, invalidate_cache):
@@ -324,6 +323,42 @@ def _walkTree(dirName):
 	return listOfFiles
 
 
+def _portfolio_emissions(names, emissions, reductions):
+	"""Use the actual baseline even when one island eliminates all emissions."""
+	total = baseline = 0
+	for name, tons, reduction in zip(names, emissions, reductions):
+		result = f'reopt_{name}/results.json'
+		site = {}
+		if os.path.isfile(result):
+			with open(result) as file:
+				site = json.load(file).get('Site', {})
+		actual = site.get('annual_emissions_tonnes_CO2', tons)
+		bau = site.get('annual_emissions_tonnes_CO2_bau')
+		if bau is None:
+			# Older saved runs may have only the rounded overview fields.
+			if pd.isna(reduction) or reduction == 100:
+				return round(sum(emissions)), None
+			bau = tons / (1 - reduction / 100)
+		total += actual
+		baseline += bau
+	return round(total), round(100 * (1 - total / baseline)) if baseline else None
+
+
+def _portfolio_survival(names):
+	'''Mean hours before the first island fails, aligned by outage start hour.'''
+	profiles = []
+	for name in names:
+		try:
+			results = json.loads(Path(f'reopt_{name}', 'resultsResilience.json').read_text())
+			values = np.asarray(results['resilience_by_time_step'], dtype=float)
+		except (OSError, ValueError, TypeError, KeyError):
+			return None
+		if values.shape != (8760,) or not np.isfinite(values).all() or (values < 0).any():
+			return None
+		profiles.append(values)
+	return round(float(np.min(profiles, axis=0).mean()))
+
+
 def summary_stats(reps):
 	'''Helper function within full() to take in a dict of lists of the microgrid
 	attributes and append a summary value for each attribute'''
@@ -355,52 +390,20 @@ def summary_stats(reps):
 	renewables.append(round(np.average(renewables, weights=weights)) if sum(weights) else None)
 	emissions = reps['Emissions (Yr 1 Tons CO2)']
 	reductions = reps['Emissions Reduction (Yr 1 % CO2)']
-	# The rounded percentages cannot recover baseline tons at 100% reduction.
-	baseline = None if 100 in reductions else sum(e / (1 - r / 100) for e, r in zip(emissions, reductions))
-	reductions.append(round(100 * (1 - sum(emissions) / baseline)) if baseline else None)
-	emissions.append(round(sum(emissions)))
+	total_emissions, reduction = _portfolio_emissions(names[:-1], emissions, reductions)
+	reductions[:] = [value if pd.notna(value) else None for value in reductions]
+	reductions.append(reduction)
+	emissions.append(total_emissions)
 	# A sum of separate demand-charge savings is not a simulation of one shared meter.
 	npvs = reps['Net Present Value ($)']
 	npvs.append(npvs[0] if len(npvs) == 1 else None)
 	reps['CapEx ($)'].append(sum(reps['CapEx ($)']))
 	reps['CapEx after Tax Incentives ($)'].append(sum(reps['CapEx after Tax Incentives ($)']))
 	reps['O+M Costs (Yr 1 $ before tax)'].append(sum(reps['O+M Costs (Yr 1 $ before tax)']))
-	# if all([h != None for h in reps['Minimum Outage Survived (h)']]):
-	# 	reps['Minimum Outage Survived (h)'].append(round(min(reps['Minimum Outage Survived (h)']),0))
-	# else:
-	# 	reps['Minimum Outage Survived (h)'].append(None)
-	if all(pd.notna(h) for h in reps['Average Outage Survived (h)']):
-		reps['Average Outage Survived (h)'].append(round(min(reps['Average Outage Survived (h)']), 0))
-	else:
-		reps['Average Outage Survived (h)'].append(None)
-	# print(reps)
+	survival = reps['Average Outage Survived (h)']
+	survival[:] = [h if pd.notna(h) else None for h in survival]
+	survival.append(survival[0] if len(survival) == 1 else _portfolio_survival(names[:-1]))
 	return reps
-
-
-def _get_stats_value(stats, key, idx, default=0.0):
-	values = stats.get(key, [])
-	if idx >= len(values):
-		return float(default)
-	return _to_float(values[idx], default)
-
-
-def _get_cost_rate_from_reopt(reopt_dirname, input_key, output_key):
-	all_input_data = {}
-	all_output_data = {}
-	try:
-		with open(f'{reopt_dirname}/allInputData.json') as in_file:
-			all_input_data = json.load(in_file)
-	except (FileNotFoundError, json.JSONDecodeError):
-		all_input_data = {}
-	try:
-		with open(f'{reopt_dirname}/allOutputData.json') as out_file:
-			all_output_data = json.load(out_file)
-	except (FileNotFoundError, json.JSONDecodeError):
-		all_output_data = {}
-	return _to_float(
-		all_output_data.get(output_key, all_input_data.get(input_key, 0.0)),
-		all_input_data.get(input_key, 0.0)
-	)
 
 
 def _get_mg_upgrade_cost(mg_name):
@@ -411,42 +414,65 @@ def _get_mg_upgrade_cost(mg_name):
 		return 0.0
 
 
+def _capital_breakdown(mg_name, reported_capital):
+	"""Reconcile equipment costs at REopt precision to the gross project total."""
+	folder = f'reopt_{mg_name}'
+	with open(f'{folder}/allOutputData.json') as file:
+		output = json.load(file)
+	with open(f'{folder}/allInputData.json') as file:
+		inputs = json.load(file)
+
+	def rate(key):
+		return float(output.get(f'{key}1', inputs.get(key, 0)))
+
+	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
+	new_kw, new_kwh, _, _ = microgridup_hosting_cap._battery_installation(
+		sizes['battery_pow_total'], sizes['battery_cap_total'],
+		sizes['battery_pow_existing'], sizes['battery_cap_existing'])
+	items = {
+		'Solar PV': sizes['solar_size_new'] * rate('solarCost'),
+		'Wind': sizes['wind_size_new'] * rate('windCost'),
+		'Battery Power': new_kw * rate('batteryPowerCost'),
+		'Battery Energy': new_kwh * rate('batteryCapacityCost'),
+		'Genset': sizes['fossil_size_new'] * rate('dieselGenCost'),
+		'Distribution Upgrades': _get_mg_upgrade_cost(mg_name),
+	}
+	# REopt can include fixed costs such as storage installation. Unit
+	# rates also cannot exactly recover the model's unrounded quantities.
+	items['Other capital costs and rounding'] = reported_capital - sum(items.values())
+	return items
+
+
+def _central_comparison(names):
+	"""Compare capital on the same basis. There is no switching design for mgCentral."""
+	def estimate(name):
+		folder = f'reopt_{name}'
+		with open(f'{folder}/allOutputData.json') as file:
+			output = json.load(file)
+		sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
+		return microgridup_hosting_cap._generation_financials(folder, output, sizes)
+
+	central = estimate('mgCentral')
+	islands = [estimate(name) for name in names]
+	return [(metric, None if metric == 'Net Present Value ($)' else round(sum(item[metric] for item in islands)),
+		round(value)) for metric, value in central.items()]
+
+
 def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 	mg_names = [name for name in stats.get('Microgrid Name', []) if name != 'Summary']
 	if not mg_names:
 		return ''
-	cost_series = {
-		'Solar PV': [],
-		'Wind': [],
-		'Battery Power': [],
-		'Battery Energy': [],
-		'Genset': [],
-		'Distribution Upgrades': []
-	}
-	for idx, mg_name in enumerate(stats.get('Microgrid Name', [])):
-		if mg_name == 'Summary':
-			continue
-		reopt_dirname = f'reopt_{mg_name}'
-		cost_rates = {
-			'Solar PV': _get_cost_rate_from_reopt(reopt_dirname, 'solarCost', 'solarCost1'),
-			'Wind': _get_cost_rate_from_reopt(reopt_dirname, 'windCost', 'windCost1'),
-			'Battery Power': _get_cost_rate_from_reopt(reopt_dirname, 'batteryPowerCost', 'batteryPowerCost1'),
-			'Battery Energy': _get_cost_rate_from_reopt(reopt_dirname, 'batteryCapacityCost', 'batteryCapacityCost1'),
-			'Genset': _get_cost_rate_from_reopt(reopt_dirname, 'dieselGenCost', 'dieselGenCost1')
-		}
-		cost_series['Solar PV'].append(max(_get_stats_value(stats, 'New Solar (kW)', idx), 0.0) * cost_rates['Solar PV'])
-		cost_series['Wind'].append(max(_get_stats_value(stats, 'New Wind (kW)', idx), 0.0) * cost_rates['Wind'])
-		cost_series['Battery Power'].append(max(_get_stats_value(stats, 'New Battery Power (kW)', idx), 0.0) * cost_rates['Battery Power'])
-		cost_series['Battery Energy'].append(max(_get_stats_value(stats, 'New Battery Energy Storage (kWh)', idx), 0.0) * cost_rates['Battery Energy'])
-		cost_series['Genset'].append(max(_get_stats_value(stats, 'New Fossil Generation (kW)', idx), 0.0) * cost_rates['Genset'])
-		cost_series['Distribution Upgrades'].append(_get_mg_upgrade_cost(mg_name))
+	cost_series = {}
+	for name, capital in zip(mg_names, stats['CapEx ($)']):
+		for label, cost in _capital_breakdown(name, capital).items():
+			cost_series.setdefault(label, []).append(cost)
 	if not any(sum(values) > 0 for values in cost_series.values()):
 		return ''
 	labels = mg_names + ['Portfolio Total']
 	cost_breakdown_fig = go.Figure()
 	for series_name, values in cost_series.items():
 		totalled_values = values + [sum(values)]
-		if any(v > 0 for v in totalled_values):
+		if any(abs(v) >= 0.005 for v in totalled_values):
 			cost_breakdown_fig.add_trace(go.Bar(
 				name=series_name,
 				x=labels,
@@ -454,7 +480,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 				hovertemplate='%{x}<br>%{fullData.name}: $%{y:,.0f}<extra></extra>'
 			))
 	cost_breakdown_fig.update_layout(
-		title='Estimated Capital Cost Breakdown by Source',
+		title='Capital Costs Before Tax Incentives',
 		legend=legend_spec,
 		barmode='stack',
 		yaxis={'tickprefix': "$"},
@@ -465,7 +491,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		)
 	)
 	cost_breakdown_fig.add_annotation(
-		text='Estimated from recommended new asset sizes plus distribution upgrade items.',
+		text='Other costs include fixed charges and rounding in REopt equipment sizes.',
 		xref='paper',
 		yref='paper',
 		x=0,
@@ -474,7 +500,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		xanchor='left',
 		font={'size': 12}
 	)
-	return cost_breakdown_fig.to_html(default_height=chart_height)
+	return cost_breakdown_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 
 
 def summary_charts(stats):
@@ -510,7 +536,7 @@ def summary_charts(stats):
 			color="black"
 		)
 	)
-	gen_load_html = gen_load_fig.to_html(default_height=chart_height)
+	gen_load_html = gen_load_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Renewable versus fossil chart.
 	gen_mix_fig = go.Figure(
 		data=[
@@ -538,7 +564,7 @@ def summary_charts(stats):
 				y=stats['Existing Battery Energy Storage (kWh)'],
 				visible='legendonly'
 			), go.Bar(
-				name='New Storage',
+				name='New Storage (kWh)',
 				x=column_labels,
 				y=stats['New Battery Energy Storage (kWh)'],
 			), go.Bar(
@@ -562,7 +588,7 @@ def summary_charts(stats):
 			color="black"
 		)
 	)
-	gen_mix_html = gen_mix_fig.to_html(default_height=chart_height)
+	gen_mix_html = gen_mix_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Financial Summary
 	money_summary_fig = go.Figure(
 		data=[
@@ -596,7 +622,7 @@ def summary_charts(stats):
 			color="black"
 		)
 	)
-	money_summary_html = money_summary_fig.to_html(default_height=chart_height)
+	money_summary_html = money_summary_fig.to_html(full_html=False, include_plotlyjs=True, default_height=chart_height)
 	cost_breakdown_html = _build_cost_breakdown_chart(stats, legend_spec, chart_height)
 	all_html = money_summary_html + cost_breakdown_html + gen_load_html + gen_mix_html
 	return all_html
@@ -804,6 +830,16 @@ def get_immutable_dict(data):
 					elif isinstance(v, dict):
 						parent[k] = MappingProxyType(v)
 	return dfs_helper(data_copy)
+
+
+def _prepare_load_files(upload, directory, logger):
+	'''Keep the uploaded meter readings intact and start every run with a fresh working copy.'''
+	original = Path(directory, 'loads_original.csv')
+	working = Path(directory, 'loads.csv')
+	# Old clients can send the working filename when reusing an existing upload.
+	if Path(upload).resolve() != working.resolve() or not original.is_file():
+		_copy_files_from_uploads_into_model_dir(upload, str(original), logger)
+	shutil.copyfile(original, working)
 
 
 def _copy_files_from_uploads_into_model_dir(src_filepath, dst_filepath, logger):

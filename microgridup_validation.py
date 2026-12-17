@@ -1,6 +1,7 @@
-import json, math
+import csv, json, math
 from types import MappingProxyType
 import networkx as nx
+import numpy as np
 import pandas as pd
 from omf.solvers.opendss import dssConvert
 
@@ -18,7 +19,7 @@ from omf.solvers.opendss import dssConvert
         - A ValueError is raised if a Manual or Load Grouping group is empty, has a node that isn't in the circuit, or spans more than one
           substation's tree (or, for a wizard circuit, more than one feeder bus or none)
         - A ValueError is raised if a partition method makes no microgrids
-        - A ValueError is raised if a load is in more than one microgrid
+        - A ValueError is raised if a load is in more than one microgrid or any selected critical load is unassigned
         - A ValueError is raised if a microgrid's switch isn't a line or transformer, or opening it leaves some of the microgrid's loads connected to
           the substation
         - A ValueError is raised if a microgrid's generation bus isn't a bus, has no coordinates, or can't reach the microgrid's loads when every
@@ -72,6 +73,16 @@ def raise_for_no_critical_loads(critical_loads):
 	'''
 	if len(critical_loads) == 0:
 		raise ValueError('No critical loads are selected. Select at least one critical load and try again.')
+
+
+def raise_for_unassigned_critical_loads(MICROGRIDS, critical_loads):
+	'''Reject a partition that would silently leave selected critical loads without backup.'''
+	assigned = _microgrids_by_load(MICROGRIDS)
+	unassigned = {name for name in critical_loads if name.casefold() not in assigned}
+	if unassigned:
+		raise ValueError(f'Critical loads without a microgrid: {_name_list(unassigned)}. '
+			'Assign them to a microgrid, change the partition, or deselect them as critical loads.')
+
 
 ####################################################################################################################
 # - Partition groups: Manual and Load Grouping check these before form_microgrids() turns the groups into microgrids
@@ -432,7 +443,7 @@ def get_outside_load_warnings(MICROGRIDS, omd):
 		if gen_bus not in buses or _switch_problem(mg_name, mg, G, edges_by_name, substations):
 			continue
 		island = nx.node_connected_component(islands, gen_bus) if gen_bus in islands else {gen_bus}
-		outside_loads = (island & all_loads) - loads_in_microgrids
+		outside_loads = {load for load in island & all_loads if load.casefold() not in loads_in_microgrids}
 		if outside_loads:
 			warnings.append(
 				f'Microgrid "{mg_name}": loads that are in no microgrid ({_name_list(outside_loads)}) would be in this microgrid\'s island during an '
@@ -452,8 +463,9 @@ def get_no_critical_load_warnings(MICROGRIDS, critical_loads):
 	:return: warning messages for the user
 	:rtype: list
 	'''
+	critical = {name.casefold() for name in critical_loads}
 	return [f'Microgrid "{mg_name}" has no critical loads, so there is nothing for it to keep powered during an outage.'
-		for mg_name, mg in MICROGRIDS.items() if not set(mg.get('loads', [])) & set(critical_loads)]
+		for mg_name, mg in MICROGRIDS.items() if not any(name.casefold() in critical for name in mg.get('loads', []))]
 
 
 def get_microgrid_count_warnings(MICROGRIDS, partition_method, requested_quantity):
@@ -488,7 +500,7 @@ def _microgrids_by_load(MICROGRIDS):
 	microgrids_by_load = {}
 	for mg_name, mg in MICROGRIDS.items():
 		for load in mg.get('loads', []):
-			microgrids_by_load.setdefault(load, []).append(mg_name)
+			microgrids_by_load.setdefault(load.casefold(), []).append(mg_name)
 	return microgrids_by_load
 
 
@@ -701,12 +713,22 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS):
 	:type MICROGRIDS: dict or MappingProxyType
 	:rtype: None
 	'''
-	load_df = _read_load_csv(load_csv_path)
+	load_df = read_meter_loads(load_csv_path)
 	problems = []
 	# - One year of hourly data: omf's microgridDesign model stops with "Loadshape CSV file is incorrect format" for any other number of rows, so
 	#   every REopt run would fail
 	if len(load_df) != 8760:
 		problems.append(f'It must have exactly 8760 rows of hourly data after its heading row, but it has {len(load_df)}.')
+	# pandas silently renames duplicate columns. Check the original header before matching OpenDSS names.
+	with open(load_csv_path, encoding='utf-8-sig', newline='') as f:
+		headings = [name.strip().casefold() for name in next(csv.reader(f))]
+	if len(set(headings)) != len(headings):
+		problems.append('The load CSV headings must be unique, ignoring case.')
+	for name, values in load_df.items():
+		invalid = _invalid_measurements(values)
+		if invalid.any():
+			lines = _line_list(i + 2 for i in values.index[invalid])
+			problems.append(f'Column "{name}" needs finite numeric values on {lines}.')
 	# Normalize columns (case-insensitive matching)
 	load_columns_lower = [str(c).lower() for c in load_df.columns]
 	for mg_name, mg in MICROGRIDS.items():
@@ -719,11 +741,9 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS):
 	_raise_problems('The load CSV can\'t be used:', problems)
 
 
-def raise_for_invalid_load_growth(load_growth_specific, load_csv_path):
+def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_percent=0):
 	'''
-	Raise a ValueError if the specific load growth can't be applied. apply_load_growth() in microgridup_design.py multiplies each named column of
-	the load CSV by (1 + percentage / 100), but it only logs a meter that isn't a column to logs.log and skips it, and a percentage that isn't a
-	number crashes it
+	Require finite global and meter growth rates, and check that each named meter has a profile.
 
 	:param load_growth_specific: the user's specific load growth, which maps meter names (columns of the load CSV) to percentages
 	:type load_growth_specific: dict or MappingProxyType
@@ -731,9 +751,11 @@ def raise_for_invalid_load_growth(load_growth_specific, load_csv_path):
 	:type load_csv_path: str
 	:rtype: None
 	'''
+	if not _is_number(global_percent) or global_percent < -100:
+		raise ValueError('Global Load Growth must be a finite percentage of at least -100.')
 	if not isinstance(load_growth_specific, (dict, MappingProxyType)):
 		raise ValueError('The "Specific Load Growth (JSON format)" must be a JSON object that maps meter names to percentages, like {"meter1": 10}.')
-	load_columns = _read_load_csv(load_csv_path).columns
+	load_columns = read_meter_loads(load_csv_path).columns
 	problems = []
 	unknown_meters = [meter for meter in load_growth_specific if meter not in load_columns]
 	if len(unknown_meters) == 1:
@@ -756,8 +778,7 @@ def raise_for_invalid_load_growth(load_growth_specific, load_csv_path):
 
 def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_path):
 	'''
-	Raise a ValueError if the additional load shape can't be added to its meter. apply_load_growth() in microgridup_design.py reads the file with no
-	heading row and adds its one column to the meter's column of the load CSV, but it only logs a problem to logs.log and skips the load shape
+	Check that the additional profile has one finite value per hour and names an existing meter.
 
 	:param loadshape_csv_path: the path to the additional load shape CSV
 	:type loadshape_csv_path: str
@@ -767,7 +788,7 @@ def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_p
 	:type load_csv_path: str
 	:rtype: None
 	'''
-	load_df = _read_load_csv(load_csv_path)
+	load_df = read_meter_loads(load_csv_path)
 	problems = []
 	if not meter:
 		problems.append('No meter was chosen for it in "Meter for Additional Loadshape".')
@@ -783,27 +804,36 @@ def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_p
 		if len(loadshape_df) != len(load_df):
 			problems.append(f'It must have {len(load_df)} rows, one for each row of the load CSV, but it has {len(loadshape_df)}.')
 		# - The file has no heading row, so its first row is line 1
-		not_numbers = pd.to_numeric(loadshape_df.iloc[:, 0], errors='coerce').isna()
+		not_numbers = _invalid_measurements(loadshape_df.iloc[:, 0])
 		if not_numbers.any():
 			lines = _line_list(i + 1 for i in loadshape_df.index[not_numbers])
-			verb = 'isn\'t a number' if not_numbers.sum() == 1 else 'aren\'t numbers'
+			verb = 'needs a finite number' if not_numbers.sum() == 1 else 'need finite numbers'
 			heading_hint = ' It must not have a heading row.' if not_numbers.iloc[0] else ''
 			problems.append(f'{lines[0].upper()}{lines[1:]} of its first column {verb}.{heading_hint}')
 	_raise_problems('The "Additional Loadshape (.csv)" can\'t be used:', problems)
 
 
-def _read_load_csv(load_csv_path):
-	'''
-	:param load_csv_path: the path to the load CSV
-	:type load_csv_path: str
-	:return: the contents of the load CSV
-	:rtype: DataFrame
-	:raises ValueError: if pandas can't read it
-	'''
+def _invalid_measurements(values):
+	'''Report missing, nonnumeric and infinite readings, including a column of Boolean values.'''
+	if pd.api.types.is_bool_dtype(values):
+		return pd.Series(True, index=values.index)
+	return ~np.isfinite(pd.to_numeric(values, errors='coerce'))
+
+
+def read_meter_loads(load_csv_path):
+	'''Return kW columns only. A leading hour index must match the entire sequence, not just its sum.'''
 	try:
-		return pd.read_csv(load_csv_path)
+		load_df = pd.read_csv(load_csv_path)
 	except Exception as e:
-		raise ValueError(f'The load CSV can\'t be read as a CSV file: {e}')
+		raise ValueError(f"The load CSV can't be read as a CSV file: {e}") from e
+	if not isinstance(load_df.index, pd.RangeIndex):
+		raise ValueError('The load CSV has more fields than headings. Check the heading row.')
+	if len(load_df) > 1 and len(load_df.columns) > 1:
+		first = load_df.iloc[:, 0].to_numpy()
+		if first[0] in (0, 1) and np.array_equal(first, np.arange(len(first)) + first[0]):
+			return load_df.iloc[:, 1:]
+	return load_df
+
 
 #####################################################################################
 # - The historical outages CSV, which the resilience step reads at the end of the run
@@ -827,16 +857,32 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 		except (ValueError, TypeError) as e:
 			problems.append(f'The "{column}" column has a value that isn\'t a date and time ({e}).')
 			continue
+		if not pd.api.types.is_datetime64_any_dtype(times[column]):
+			problems.append(f'The "{column}" column mixes time zones. Use a consistent time zone or convert to UTC.')
+			del times[column]
+			continue
 		if times[column].isna().any():
 			problems.append(f'The "{column}" column is empty on {_outage_line_list(outages, times[column].isna())}.')
-	duration = pd.to_numeric(outages['Duration_min'], errors='coerce')
-	if duration.isna().any():
-		problems.append(f'The "Duration_min" column is empty or not a number on {_outage_line_list(outages, duration.isna())}.')
+	duration = outages['Duration_min']
+	invalid = ~duration.map(math.isfinite)
+	if invalid.any():
+		problems.append(f'The "Duration_min" column is empty or not a finite number on {_outage_line_list(outages, invalid)}.')
 	if (duration < 0).any():
 		problems.append(f'The "Duration_min" column is negative on {_outage_line_list(outages, duration < 0)}.')
-	if len(times) == 2 and (times['Finish'] < times['Start']).any():
-		problems.append(f'The outage finishes before it starts on {_outage_line_list(outages, times["Finish"] < times["Start"])}.')
+	if len(times) == 2:
+		if (times['Start'].dt.tz is None) != (times['Finish'].dt.tz is None):
+			problems.append('Use time zones for both "Start" and "Finish" or neither.')
+		elif (times['Finish'] < times['Start']).any():
+			problems.append(f'The outage finishes before it starts on {_outage_line_list(outages, times["Finish"] < times["Start"])}.')
 	_raise_problems('The outages CSV can\'t be used:', problems)
+
+
+def _unique_outage_meters(names):
+	"""Count a meter once per event, preserving its first spelling."""
+	meters = {}
+	for name in names.split():
+		meters.setdefault(name.casefold(), name)
+	return ' '.join(meters.values())
 
 
 def get_outages_csv_warnings(outages_csv_path, omd):
@@ -853,12 +899,16 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	outages = _read_outages_csv(outages_csv_path)
 	warnings = []
-	# - The resilience statistics use Duration_min, but the microgrid adjustment uses Start and Finish
+	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names).split()))
+	if duplicates.any():
+		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
+	# - The history uses Duration_min for unmodified events. Reliability indices use elapsed time.
 	minutes = (pd.to_datetime(outages['Finish']) - pd.to_datetime(outages['Start'])).dt.total_seconds() / 60
-	mismatched = (minutes - pd.to_numeric(outages['Duration_min'], errors='coerce')).abs() > 1
+	mismatched = (minutes - outages['Duration_min']).abs() > 1
 	if mismatched.any():
 		warnings.append(f'Outages CSV: "Duration_min" differs from the time between "Start" and "Finish" by more than a minute on '
-			f'{_outage_line_list(outages, mismatched)}. The resilience statistics use "Duration_min", but the microgrid adjustments use "Start" and "Finish".')
+			f'{_outage_line_list(outages, mismatched)}. The history and timeline use "Duration_min" for unmodified outages. '
+			'Reliability indices and microgrid adjustments use "Start" and "Finish".')
 	# - Names that aren't in the circuit
 	load_names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
 	unknown_meters = {meter for meters in outages['Meters Affected'] for meter in meters.split() if meter.casefold() not in load_names}
@@ -885,7 +935,9 @@ def _read_outages_csv(outages_csv_path):
 	required_columns = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
 	try:
 		# IDs are text, even in all-numeric columns. Preserve leading zeros and valid names such as "NA".
-		outages = pd.read_csv(outages_csv_path, converters={'ComponentAff': str.strip, 'Meters Affected': str.strip})
+		# Preserve compact dates like 20200101 as text. Pandas treats integers as nanoseconds since 1970.
+		outages = pd.read_csv(outages_csv_path, dtype={'Duration_min': str}, converters={
+			name: str.strip for name in ('ComponentAff', 'Meters Affected', 'Start', 'Finish')})
 	except Exception as e:
 		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}')
 	missing_columns = [column for column in required_columns if column not in outages.columns]
@@ -894,7 +946,11 @@ def _read_outages_csv(outages_csv_path):
 		raise ValueError(f'The outages CSV lacks the {noun} {_name_list(missing_columns)}. Its header must be: {",".join(required_columns)}')
 	if outages.empty:
 		raise ValueError('The outages CSV has a header but no outages.')
-	return outages
+	if not isinstance(outages.index, pd.RangeIndex):
+		# Otherwise pandas silently promotes the leading fields to an index and shifts the remaining columns.
+		raise ValueError('The outages CSV has more fields than its header. Separate meter names with spaces.')
+	outages['Duration_min'] = pd.to_numeric(outages['Duration_min'], errors='coerce')
+	return outages[required_columns]
 
 
 def _outage_line_list(outages, mask):
@@ -1295,11 +1351,12 @@ def raise_for_invalid_run_inputs(data):
 	:type data: dict or MappingProxyType
 	:rtype: None
 	'''
+	raise_for_unassigned_critical_loads(data['MICROGRIDS'], data['CRITICAL_LOADS'])
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	raise_for_invalid_outage_locations(data['FAULTED_LINES'], omd)
 	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'])
-	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'])
+	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'], data.get('LOAD_GROWTH_PERCENT', 0))
 	if data['ADDITIONAL_LOADSHAPE_CSV']:
 		raise_for_invalid_additional_loadshape(data['ADDITIONAL_LOADSHAPE_CSV'], data['ADDITIONAL_LOADSHAPE_METER'], data['LOAD_CSV'])
 	if data['OUTAGE_CSV']:

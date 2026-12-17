@@ -703,6 +703,16 @@ Interconnection, Control, Microgrids, Files, and Inputs—and most output
 tabs include graphs or images. Where relevant, tabular outputs are also
 included for easy export to other tools such as Microsoft Excel.
 
+### Rerunning a design
+
+MicrogridUP preserves uploaded readings in `loads_original.csv`. Each run
+starts with that file, applies global and meter-specific growth, then adds
+the optional profile to its selected meter. The adjusted `loads.csv` feeds
+the simulations. In Edit, clear the reuse checkbox to remove a saved
+additional profile or upload a replacement. Older projects with only
+adjusted readings open with growth reset to zero. Upload original readings
+to change the growth assumption on those projects.
+
 ### Overview
 
 The Overview tab provides results of the full design with the following
@@ -714,6 +724,11 @@ outputs:
   adds capital costs and calculates coincident peaks from the hourly profiles.
   It omits a portfolio NPV for multiple islands. Evaluating one shared utility
   bill requires a joint dispatch to value peak shaving correctly.
+
+- Average outage survival for multiple islands uses the first island to
+  lose critical service for each of 8,760 common outage starts. The summary
+  averages those durations. It leaves this value blank if hourly survival
+  results are unavailable. This average is not a guarantee of service.
 
 - Microgrid Load and Generation—breakdown of existing generation and
   loads.
@@ -825,7 +840,8 @@ Two optional comparisons are separate from the island results.
   time. This sizing run excludes switching design, distribution upgrades and
   power flow. Evaluate those by creating an explicit single-island project.
 - **mgEconomic** uses the full site, including unassigned meters, without
-  an outage requirement. It estimates economic potential only.
+  an outage requirement. It uses the project-wide technology choices and
+  equipment limits. It estimates economic potential only.
 
 REopt treats storage as new. The Overview credits existing storage only up
 to the selected power and energy ratings. This accounting adjustment does

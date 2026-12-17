@@ -58,6 +58,15 @@ class LoadAccountingTests(unittest.TestCase):
 		self.assertIsNone(summary['Average Outage Survived (h)'][-1])
 		self.assertIsNone(summary['Emissions Reduction (Yr 1 % CO2)'][-1])
 
+	def test_outage_survival_uses_same_start_hour(self):
+		rows = self.prepare(['mg_a', 'mg_b'])
+		for name, profile in [('mg_a', [2, 20]), ('mg_b', [12, 4])]:
+			Path('reopt_' + name, 'resultsResilience.json').write_text(
+				json.dumps({'resilience_by_time_step': profile * 4380}))
+		self.assertEqual(mgu.summary_stats(rows)['Average Outage Survived (h)'][-1], 3)
+		Path('reopt_mg_b/resultsResilience.json').write_text('{"resilience_by_time_step":[1]}')
+		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
+
 	def test_one_island_retains_its_npv(self):
 		summary = mgu.summary_stats(self.prepare(['mg_a']))
 		self.assertEqual(summary['Net Present Value ($)'], [42, 42])

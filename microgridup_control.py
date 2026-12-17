@@ -9,6 +9,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, _getByName, newQstsPlot
 import microgridup
 import microgridup_validation
+from microgridup_qsts import normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -406,7 +407,7 @@ def _parse_mult_field(dss_tree, mult_name):
     Returns None if not found or parse fails.
     '''
     for ob in dss_tree:
-        if ob.get('object') and mult_name in ob.get('object'):
+        if ob.get('object') == f'loadshape.{mult_name}':
             mult = ob.get('mult')
             if mult is None:
                 return None
@@ -450,10 +451,11 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         logger.warning(msg)
         raise ValueError(msg)
     # Collect loads and their yearly shapes
+    meter_names = {n.casefold() for n in mg_values.get('loads', ())}
     all_mg_loads = [
         ob for ob in dssTree
         if ob.get('object') and ob.get('object').startswith('load.')
-        and ob.get('object').split('.')[1] in mg_values.get('loads', [])
+        and ob['object'].split('.', 1)[1].casefold() in meter_names
     ]
     if len(all_mg_loads) == 0:
         msg = f'No loads found for microgrid with gen_bus "{gen_bus}". Manual balance cannot proceed.'
@@ -475,10 +477,15 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         logger.warning(msg)
         raise ValueError(msg)
     all_loads_shapes_kw = np.sum(np.vstack(load_shapes), axis=0)
-    # Second: renewable generation shapes at the gen_bus
+    # Existing assets can be on a different bus inside the same island.
+    existing = {name.casefold() for name in mg_values.get('gen_obs_existing', ())}
+    def in_island(ob):
+        return (ob.get('bus1', '').split('.')[0].casefold() == gen_bus.casefold()
+                or ob.get('object', '').partition('.')[2].casefold() in existing)
+
     rengen_list = [
         ob for ob in dssTree
-        if ob.get('bus1', 'x.x').split('.')[0] == gen_bus
+        if in_island(ob)
         and (('generator.solar' in ob.get('object', '')) or ('generator.wind' in ob.get('object', '')))
     ]
     if rengen_list:
@@ -496,7 +503,7 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
     # Battery objects at gen_bus
     batt_obj = [
         ob for ob in dssTree
-        if ob.get('bus1', 'x.x').split('.')[0] == gen_bus and 'storage' in ob.get('object', '')
+        if in_island(ob) and ob.get('object', '').startswith('storage.')
     ]
     # Deterministic ordering (small to large)
     batt_obj.sort(key=lambda x: float(x.get('kwhrated', 0.0)))
@@ -512,63 +519,50 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         logger.warning(msg)
         raise ValueError(msg)
     new_batt_loadshape_sliced = new_batt_loadshape[outage_start:outage_end].astype(float)
-    # Cumulative existing battery shapes
-    cumulative_existing_batt_shapes = np.zeros(len(new_batt_loadshape))
+    # Each storage FOLLOW profile is a fraction of its own kW rating.
+    # Replay hourly schedules to obtain bounded pre-outage stored energy,
+    # then meet the net load with the units actually available that hour.
+    cumulative_existing_batt_shapes = np.zeros_like(new_batt_loadshape)
     batt_obj_loadshape_names = []
-    for ob in batt_obj:
-        batt_shape_name = ob.get('yearly')
-        arr = _parse_mult_field(dssTree, batt_shape_name) if batt_shape_name else None
-        if arr is None:
-            logger.warning(f"Missing battery yearly shape for {ob.get('object')}; treating as zeros.")
-            arr = np.zeros_like(cumulative_existing_batt_shapes)
-        cumulative_existing_batt_shapes = cumulative_existing_batt_shapes + arr
-        batt_obj_loadshape_names.append(batt_shape_name)
-    # Starting capacity and battery simulation over outage slice
-    try:
-        starting_capacity = batt_kwh + float(np.sum(cumulative_existing_batt_shapes[:outage_start]))
-    except Exception:
-        starting_capacity = batt_kwh
-    unsupported_load_kwh = 0.0
-    total_surplus = []
-    # Defensive casts
-    try:
-        batt_kw = float(batt_kw)
-    except Exception:
-        batt_kw = 0.0
-    try:
-        batt_kwh = float(batt_kwh)
-    except Exception:
-        batt_kwh = 0.0
-    battery_available_kwh = float(starting_capacity)
-    # Work on a copy of the outage slice
-    new_shape_arr = np.array(new_batt_loadshape_sliced, dtype=float)
-    for hour_idx in range(len(new_shape_arr)):
-        net_kw = new_shape_arr[hour_idx]  # positive => net load; negative => surplus
-        surplus_this_hour = 0.0
-        max_charge_kwh = batt_kw  # 1-hour timestep
-        max_discharge_kwh = min(batt_kw, battery_available_kwh)
-        if net_kw < 0:
-            pv_surplus_kwh = abs(net_kw)
-            available_space_kwh = max(0.0, batt_kwh - battery_available_kwh)
-            actual_charge_kwh = min(pv_surplus_kwh, max_charge_kwh, available_space_kwh)
-            battery_available_kwh += actual_charge_kwh
-            surplus_this_hour = pv_surplus_kwh - actual_charge_kwh
-            # positive => charging
-            new_shape_arr[hour_idx] = actual_charge_kwh
-        else:
-            needed_kwh = net_kw
-            actual_discharge_kwh = min(needed_kwh, max_discharge_kwh)
-            battery_available_kwh -= actual_discharge_kwh
-            # negative => discharging (match original sign convention)
-            new_shape_arr[hour_idx] = -actual_discharge_kwh
-            if needed_kwh > actual_discharge_kwh:
-                unsupported_load_kwh += (needed_kwh - actual_discharge_kwh)
-        total_surplus.append(surplus_this_hour)
-    # Assign back final processed outage slice
-    new_batt_loadshape_sliced = new_shape_arr
+    dispatch = {}
+    initial_energy = {}
+    residual = new_batt_loadshape_sliced.copy()
+    for ob, power, capacity in zip(batt_obj, batt_kws, batt_kwhs):
+        name = ob.get('yearly')
+        schedule = _parse_mult_field(dssTree, name) if name else None
+        if schedule is None or len(schedule) != len(new_batt_loadshape):
+            raise ValueError(f"Missing or invalid storage profile for {ob['object']}.")
+        batt_obj_loadshape_names.append(name)
+        cumulative_existing_batt_shapes += schedule * power
+        energy = float(ob.get('kwhstored', capacity * float(ob.get('%stored', 100)) / 100))
+        reserve = capacity * float(ob.get('%reserve', 20)) / 100
+        charge_eff = float(ob.get('%effcharge', 90)) / 100
+        discharge_eff = float(ob.get('%effdischarge', 90)) / 100
+        if not (0 < charge_eff <= 1 and 0 < discharge_eff <= 1):
+            raise ValueError(f"Invalid storage efficiency for {ob['object']}.")
+        energy = min(capacity, max(0.0, energy))
+        dispatch[name] = np.zeros(len(residual))
+        for t in range(outage_end):
+            if t == max(0, outage_start - 24):
+                initial_energy[ob['object']] = energy
+            request = schedule[t] * power if t < outage_start else residual[t - outage_start]
+            if request >= 0:
+                actual = min(request, power, max(0, energy - reserve) * discharge_eff)
+                energy -= actual / discharge_eff
+            else:
+                actual = -min(-request, power, (capacity - energy) / charge_eff)
+                energy -= actual * charge_eff
+            if t >= outage_start and power > 0:
+                dispatch[name][t - outage_start] = actual / power
+                residual[t - outage_start] -= actual
+    # Existing manual-balance plots use positive charging, opposite DSS.
+    total_surplus = np.maximum(-residual, 0).tolist()
+    new_batt_loadshape_sliced = residual - new_batt_loadshape_sliced
     # Build and return compute_result dict
     compute_result = {
         'gen_bus': gen_bus,
+        'dispatch': dispatch,
+        'initial_energy': initial_energy,
         'outage_start': int(outage_start),
         'outage_end': int(outage_end),
         'new_batt_loadshape_sliced': new_batt_loadshape_sliced,     # numpy array
@@ -590,48 +584,18 @@ def apply_manual_balance_to_tree(compute_result, dssTree, logger):
     '''
     outage_start = compute_result['outage_start']
     outage_end = compute_result['outage_end']
-    new_batt_loadshape_sliced = compute_result['new_batt_loadshape_sliced']
-    batt_obj = compute_result['batt_obj']
-    batt_obj_loadshape_names = compute_result['batt_obj_loadshape_names']
-    batt_kwh = compute_result['batt_kwh']
-    # Shallow copy the tree (copy each dict)
     new_dss_tree = [dict(ob) for ob in dssTree]
-    if batt_kwh > 0 and len(batt_obj) > 0:
-        # Iterate the batt_obj same order as compute()
-        for batt_ob, batt_shape_name in zip(batt_obj, batt_obj_loadshape_names):
-            try:
-                this_kwhr = float(batt_ob.get('kwhrated', 0.0))
-                this_kw = float(batt_ob.get('kwrated', 0.0))
-                factor = this_kwhr / batt_kwh if batt_kwh > 0 else 0.0
-                if this_kw > 0:
-                    per_unit_outage_shape = (new_batt_loadshape_sliced * factor) / this_kw
-                else:
-                    per_unit_outage_shape = np.zeros_like(new_batt_loadshape_sliced)
-                # Find the matching mult object index in new_dss_tree
-                found_index = None
-                for i, t in enumerate(new_dss_tree):
-                    if t.get('object') and batt_shape_name in t.get('object'):
-                        found_index = i
-                        break
-                if found_index is None:
-                    logger.warning(f"Could not find battery loadshape object for {batt_shape_name}; skipping replacement.")
-                    continue
-                full_loadshape_arr = _parse_mult_field(dssTree, batt_shape_name)
-                if full_loadshape_arr is None:
-                    logger.warning(f"Battery loadshape {batt_shape_name} missing or unparsable; skipping.")
-                    continue
-                full_loadshape_list = full_loadshape_arr.tolist()
-                if outage_end > len(full_loadshape_list):
-                    logger.warning(f"Outage slice ({outage_start}:{outage_end}) exceeds loadshape length ({len(full_loadshape_list)}). Truncating.")
-                    end_idx = min(outage_end, len(full_loadshape_list))
-                else:
-                    end_idx = outage_end
-                new_outage_vals = per_unit_outage_shape.tolist()
-                full_loadshape_list[outage_start:end_idx] = new_outage_vals[:end_idx - outage_start]
-                # Store back without spaces
-                new_dss_tree[found_index]['mult'] = str(full_loadshape_list).replace(' ', '')
-            except Exception as e:
-                logger.warning(f"Error updating battery loadshape for {batt_ob.get('object', '<unknown>')}: {e}")
+    for ob in new_dss_tree:
+        key = ob.get('object', '')
+        if key in compute_result['initial_energy']:
+            ob['kwhstored'] = str(compute_result['initial_energy'][key])
+        if not key.startswith('loadshape.'):
+            continue
+        name = key.partition('.')[2]
+        if name in compute_result['dispatch']:
+            profile = _parse_mult_field(dssTree, name)
+            profile[outage_start:outage_end] = compute_result['dispatch'][name]
+            ob['mult'] = str(profile.tolist()).replace(' ', '')
     return new_dss_tree
 
 def do_manual_balance_approach(outage_start, outage_end, mg_values, dssTree, logger):
@@ -752,7 +716,8 @@ def form_rengen_proportional_loadshapes(rengen_mgs, rengen_kw_ratings, microgrid
 	for mg_key in rengen_mgs:
 		# Both gen and storage shapes after running battery algorithm.
 		rengen_during_outage_post_curtailment = [x-y for x,y in zip(rengen_mgs[mg_key]["All rengen loadshapes during outage (kw)"],rengen_mgs[mg_key]["Surplus rengen"])]
-		gen_and_storage_shape = [round(x-y, 8) for x,y in zip(rengen_during_outage_post_curtailment,rengen_mgs[mg_key]["Cumulative battery loadshape during outage (kw)"])] 
+		# play() stores battery discharge as positive kW and charging as negative.
+		gen_and_storage_shape = [round(x+y, 8) for x,y in zip(rengen_during_outage_post_curtailment,rengen_mgs[mg_key]["Cumulative battery loadshape during outage (kw)"])]
 		loadshapes_rounded = [round(num, 8) for num in rengen_mgs[mg_key]["All loads loadshapes during outage (kw)"]]
 		generic_mg_loadshape = [1 if x==y else 0 for x,y in zip(gen_and_storage_shape,loadshapes_rounded)] # Bool indicator if generator and storage can support load for each hour during outage.
 		rengen_mgs[mg_key]["Generic loadshape (kw)"] = generic_mg_loadshape
@@ -760,14 +725,14 @@ def form_rengen_proportional_loadshapes(rengen_mgs, rengen_kw_ratings, microgrid
 		# Divide up cumulative rengen loadshapes during outage proportionally by size to each rengen element. 
 		mg_specific_rengen = {} # Define temporary variable to grab the kw ratings of rengen elements specific to current microgrid. 
 		mg_proportional_rengen_shapes = {} # Define sub dictionary to be added to collection of all dictionaries.
-		for item in rengen_kw_ratings[mg_key]:
+		for item in rengen_kw_ratings.get(mg_key, {}):
 			if microgrids[mg_key]['gen_bus'] in item or item in microgrids[mg_key]['gen_obs_existing']:
 				mg_specific_rengen[item] = float(rengen_kw_ratings.get(mg_key).get(item))
 		total_mg_rengen_capacity_kw = sum(mg_specific_rengen.values())
 		for element in mg_specific_rengen:
 			factor = mg_specific_rengen[element] / total_mg_rengen_capacity_kw
 			# Add each element's loadshapes to mg specific dictionary. 
-			mg_proportional_rengen_shapes[element] = [x*factor for x in rengen_mgs[mg_key]["All rengen loadshapes during outage (kw)"]]
+			mg_proportional_rengen_shapes[element] = [x*factor for x in rengen_during_outage_post_curtailment]
 		# Finally, add all mg specific loadshapes to all mgs dictionary variable.
 		rengen_proportional_loadshapes[mg_key] = mg_proportional_rengen_shapes
 	return rengen_proportional_loadshapes
@@ -788,7 +753,7 @@ def form_storage_proportional_loadshapes(rengen_mgs, batt_kwh_ratings, microgrid
 		# Divide up cumulative storage loadshapes during outage proportionally by size to each storage element.
 		mg_specific_storage = {} # Define temporary variable to grab the kwh ratings of storage elements specific to current microgrid.
 		mg_proportional_storage_shapes = {} # Define sub dictionary to be added to collection of all dictionaries.
-		for item in batt_kwh_ratings[mg_key]:
+		for item in batt_kwh_ratings.get(mg_key, {}):
 			if microgrids[mg_key]["gen_bus"] in item or item in microgrids[mg_key]['gen_obs_existing']:
 				mg_specific_storage[item] = float(batt_kwh_ratings.get(mg_key).get(item))
 		total_mg_storage_capacity_kwh = sum(mg_specific_storage.values())
@@ -863,7 +828,7 @@ def sanitize_series(values, label, logger=None, axis_hint=None, max_ratio_thresh
     Returns (clean_list, diagnostics_dict).
     - values: sequence-like (pandas Series, list, numpy array)
     - label: string for logging
-    - axis_hint: 'PU', 'percent', 'kW' or None (helps choose sane clipping bounds)
+    - axis_hint and max_ratio_threshold are accepted for compatibility
     - expected_len: if provided, result will be padded/truncated to this length
     '''
     diagnostics = {'clipped': False, 'nan_count': 0, 'max': None, 'median': None}
@@ -880,24 +845,13 @@ def sanitize_series(values, label, logger=None, axis_hint=None, max_ratio_thresh
     mx = float(s.max())
     diagnostics['max'] = mx
     diagnostics['median'] = med
-    # Axis_hint-based clamps
-    if axis_hint == 'PU':
-        low, high = -0.1, 1.5
-    elif axis_hint == 'percent':
-        low, high = -10.0, 100.0
-    elif axis_hint == 'kW':
-        low, high = -500, 3000
-    else:
-        low, high = -1e15, 1e15
+    # A long idle period can make the median arbitrarily small. Preserve
+    # measured overloads and reverse flows unless a caller requests clipping.
     if hard_clip_abs is not None:
-        low, high = -abs(hard_clip_abs), abs(hard_clip_abs)
-    # Detect extreme outliers relative to median
-    if med != 0 and abs(mx / med) > max_ratio_threshold:
-        diagnostics['clipped'] = True
-        if logger:
-            logger.warning(f'[sanitize_series] {label} max/median > {max_ratio_threshold:.0e}: max={mx}, med={med}. Clipping to bounds.')
-    s_clipped = s.clip(lower=low, upper=high)
-    s_clean = s_clipped.fillna(0.0).astype(float)
+        bound = abs(hard_clip_abs)
+        diagnostics['clipped'] = bool((s.abs() > bound).any())
+        s = s.clip(lower=-bound, upper=bound)
+    s_clean = s.fillna(0.0).astype(float)
     out = s_clean.tolist()
     # Pad/truncate if expected_len provided
     if expected_len is not None:
@@ -907,6 +861,29 @@ def sanitize_series(values, label, logger=None, axis_hint=None, max_ratio_thresh
         elif len(out) > expected_len:
             out = out[:expected_len]
     return out, diagnostics
+
+def _warn_generator_limits(mg, name, duty, rating, logger):
+	"""Report infeasible net kW once per machine, without changing its dispatch."""
+	# Ignore solver and monitor noise up to 0.01% of nameplate, at least 1 W.
+	tolerance = max(1e-3, rating * 1e-4)
+	over = duty[duty > rating + tolerance]
+	reverse = -duty[duty < -tolerance]
+	issues = []
+	if over.size:
+		issues.append(f'Output exceeded the {rating} kW rating in {over.size} outage {"hour" if over.size == 1 else "hours"}. '
+			f'Peak output was {over.max()} kW, an excess of {over.max() - rating} kW. '
+			'Check dispatch or add capacity.')
+	if reverse.size:
+		issues.append(f'The simulation required reverse power in {reverse.size} outage {"hour" if reverse.size == 1 else "hours"}. '
+			f'Peak absorption was {reverse.max()} kW. Check curtailment, storage or generator dispatch.')
+	if issues and logger:
+		message = f'{mg} generator {name} cannot follow the simulated outage dispatch. ' + ' '.join(issues)
+		if os.path.exists('user_warnings.txt'):
+			with open('user_warnings.txt') as warnings:
+				if any(line.rstrip() == message for line in warnings):
+					return
+		microgridup._warn_user(message, logger)
+
 
 def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_length, fossil_kw_ratings, vsource_kw_ratings, year, rengen_mgs, storage_proportional_loadshapes, batt_kwh_ratings, rengen_proportional_loadshapes, logger):
 	'''
@@ -985,14 +962,56 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 					logger.warning(f'Unable to set a legend group for {name}. Skipping.')
 				continue
 
-		# Loop through phase columns
+		frame = gen_data[gen_data['Name'] == monitor_name_phases]
+		manual = bool(rengen_mgs) and legend_group in rengen_mgs
+		if generator_type in {'fossil', 'leadgen', 'battery'}:
+			# Fuel and battery throughput are whole-machine quantities.
+			output = frame.reindex(columns=y_list).apply(pd.to_numeric, errors='coerce').sum(axis=1).to_numpy(dtype=float)
+			if monitor == 'mongenerator':
+				output = -output
+			output = np.pad(output[:expected_len], (0, max(0, expected_len - len(output))))
+		if generator_type == 'battery':
+			rating = float(batt_kwh_ratings.get(legend_group, {}).get(name_phases) or 0)
+			if rating > 0:
+				if manual:
+					output[csv_outage_start:csv_outage_end] = storage_proportional_loadshapes[legend_group].get(name_phases, 0)
+				batt_cycles[monitor_name_phases] = float(np.abs(output).sum()) / (2.0 * rating)
+			elif logger:
+				logger.warning(f'Missing or zero kWh rating for {name}. Skipping cycle count.')
+		if generator_type in {'fossil', 'leadgen'}:
+			duty = output[csv_outage_start:csv_outage_end]
+			# A voltage source can absorb surplus. Count only generated energy.
+			generated = duty[duty > 1e-6]
+			fossil_outage_kwh += float(generated.sum())
+			ratings = fossil_kw_ratings if generator_type == 'fossil' else vsource_kw_ratings
+			rating = float(ratings.get(legend_group, {}).get(name, 0))
+			if rating > 0:
+				_warn_generator_limits(legend_group, name, duty, rating, logger)
+				# Keep the table's 25–100% range for fuel estimates only.
+				# An idle machine is off, and overloads remain visible on the chart.
+				fractions = np.clip(generated / rating, 0.25, 1.0)
+				diesel = sum(estimate_diesel_consumption(rating, f) for f in fractions)
+				gas = sum(estimate_natural_gas_consumption(rating, f) for f in fractions)
+				diesel_dict[legend_group] = diesel_dict.get(legend_group, 0.0) + diesel
+				natural_gas_dict[legend_group] = natural_gas_dict.get(legend_group, 0.0) + gas
+				graph_start_time = pd.Timestamp(f'{year}-01-01') + pd.Timedelta(hours=outage_start-24)
+				fossil_traces.append(graph_objects.Scatter(
+					x=pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
+					y=output * 100 / rating, legendgroup=legend_group,
+					legendgrouptitle_text=legend_group, name=monitor_name_phases,
+					hoverlabel=dict(namelength=-1)))
+			elif logger:
+				logger.warning(f'Missing kW rating for {name}. Skipping fuel and loading estimates.')
+
+		# Manual dispatch is per device. Split it across the monitored phases.
+		phase_count = sum(col in frame and frame[col].notna().any() for col in y_list)
 		for y_name in y_list:
-			# Select rows matching this monitor
-			this_series_df = gen_data[gen_data['Name'] == monitor_name_phases]
 
 			# Defensive numeric conversion -> numpy array of expected_len
-			raw_series = this_series_df[y_name] if y_name in this_series_df.columns else pd.Series(dtype='float64')
+			raw_series = frame[y_name] if y_name in frame.columns else pd.Series(dtype='float64')
 			numeric = pd.to_numeric(raw_series, errors='coerce').replace([np.inf, -np.inf], np.nan) # Replace +/-infinity with NaN
+			if numeric.count() == 0:
+				continue  # The meter has no such phase.
 			if logger:
 				logger.debug(f'[extract_charting_data] {csvName}:{monitor_name_phases}:{y_name} coercion -> count={int(numeric.count())} nan={int(numeric.isna().sum())}')
 			# Fill NaN with 0 for plotting, then make numpy array
@@ -1010,109 +1029,13 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 				else:
 					vals = vals[:expected_len]
 
-			# Amass data for fuel consumption chart.
-			if generator_type in {'fossil', 'leadgen'}:
-				try:
-					phase_slice = vals[csv_outage_start:csv_outage_end]
-				except Exception:
-					phase_slice = vals[max(0, csv_outage_start):min(len(vals), csv_outage_end)]
-				fossil_outage_phase_kwh = float(np.sum(np.abs(phase_slice)))
-				fossil_outage_kwh += fossil_outage_phase_kwh # Fossil generation is typically negative. Vsource gen is positive.
-				fossil_kw_rating = None
-				if generator_type == 'fossil':
-					fossil_kw_rating = fossil_kw_ratings.get(legend_group, {}).get(name)
-				else:
-					fossil_kw_rating = vsource_kw_ratings.get(legend_group, {}).get(name)
-				fossil_kw_rating = float(fossil_kw_rating) if fossil_kw_rating is not None else None
-				if fossil_kw_rating is None or fossil_kw_rating == 0:
-					msg = f'[extract_charting_data] Missing/invalid kw rating for generator "{name}" in group "{legend_group}". Skipping fuel/percent calculations.'
-					print(msg)
-					if logger:
-						logger.warning(msg)
-				else:
-					# Average loading across outage
-					fossil_loading_average_decimal = fossil_outage_phase_kwh / (fossil_kw_rating * max(1, outage_length))
-					if not np.isfinite(fossil_loading_average_decimal):
-						fossil_loading_average_decimal = 0.0
-					if fossil_loading_average_decimal > 1.0:
-						if logger:
-							logger.warning(f'[extract_charting_data] fossil_loading_average >1 ({fossil_loading_average_decimal}) for {name}. Clipping to 1.')
-						fossil_loading_average_decimal = 1.0 # TODO: Fossil loading average should never exceed 100%. Rounding fossil loading averages to 1 is only a short term fix.
-					elif 0 < fossil_loading_average_decimal < 0.25:
-						if logger:
-							logger.debug(f'[extract_charting_data] fossil_loading_average <0.25 ({fossil_loading_average_decimal}) for {name}. Flooring to 0.25.')
-						fossil_loading_average_decimal = 0.25 # TODO: Fossil loading average should not be below 25%. https://www.cat.com/en_US/by-industry/electric-power/Articles/White-papers/the-impact-of-generator-set-underloading.html
-					# Calculate diesel_consumption_per_hour and natural_gas_consumption_mmbtu_per_hour using interpolation.
-					diesel_consumption_gal_per_hour = estimate_diesel_consumption(fossil_kw_rating, fossil_loading_average_decimal) if fossil_loading_average_decimal else 0.0
-					diesel_consumption_outage_gal = diesel_consumption_gal_per_hour * outage_length
-					natural_gas_consumption_mmbtu_per_hour = estimate_natural_gas_consumption(fossil_kw_rating, fossil_loading_average_decimal) if fossil_loading_average_decimal else 0.0
-					natural_gas_consumption_outage_mmbtu = natural_gas_consumption_mmbtu_per_hour * outage_length
-					diesel_dict[legend_group] = diesel_dict.get(legend_group, 0.0) + diesel_consumption_outage_gal
-					natural_gas_dict[legend_group] = natural_gas_dict.get(legend_group, 0.0) + natural_gas_consumption_outage_mmbtu
-					# Make fossil loading percentages traces.
-					if generator_type == 'fossil':
-						pct = (vals / fossil_kw_rating) * -100.0
-					else:
-						pct = (vals / fossil_kw_rating) * 100.0
-					pct_list, pct_diag = sanitize_series(pct, label=f"{csvName}:pct:{monitor_name_phases}:{y_name}", logger=logger, axis_hint='percent', expected_len=expected_len)
-					graph_start_time = pd.Timestamp(f'{year}-01-01') + pd.Timedelta(hours=outage_start-24)
-					fossil_trace = graph_objects.Scatter(
-						x = pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
-						y = pct_list,
-						legendgroup=legend_group,
-						legendgrouptitle_text=legend_group,
-						showlegend=True,
-						name=monitor_name_phases + '_' + y_name,
-						hoverlabel = dict(namelength = -1)
-					)
-					fossil_traces.append(fossil_trace)
-
-			# If battery_, count battery cycles.
-			if (monitor == 'mongenerator' and generator_type == 'battery'):
-				try:
-					if rengen_mgs and legend_group in rengen_mgs:
-						curr_series_list = list(vals)
-						outage_portion = storage_proportional_loadshapes[legend_group].get(name_phases, [0.0]*outage_length)
-						all_batt_loadshapes = curr_series_list[:csv_outage_start] + outage_portion + curr_series_list[csv_outage_end:]
-						batt_kwh_input_output = sum([abs(x) for x in all_batt_loadshapes])
-					else:
-						batt_kwh_input_output = float(np.sum(np.abs(vals)))
-					mg_batt_dict = batt_kwh_ratings.get(legend_group, {})
-					batt_kwh_rating = mg_batt_dict.get(name_phases)
-					if batt_kwh_rating is None:
-						msg = f'[extract_charting_data] missing batt kWh rating for "{name_phases}" in group "{legend_group}". Skipping cycle calc.'
-						print(msg)
-						if logger:
-							logger.warning(msg)
-					else:
-						batt_kwh_rating = float(batt_kwh_rating)
-						if batt_kwh_rating == 0:
-							msg = f'[extract_charting_data] zero batt kWh rating for "{name_phases}" in group "{legend_group}". Skipping cycle calc.'
-							print(msg)
-							if logger:
-								logger.warning(msg)
-						else:
-							cycles = batt_kwh_input_output / (2.0 * batt_kwh_rating)
-							batt_cycles[f"{monitor_name_phases}_{y_name}"] = cycles
-				except Exception as e:
-					msg = f'[extract_charting_data] error computing battery cycles for {monitor_name_phases}:{y_name}: {e}'
-					print(msg)
-					if logger:
-						logger.warning(msg)
-
-			# Flag loads that don't fall within ansi bands.
-			if '_load' in csvName:
-				svals = np.array(vals, dtype=float)
-				if (svals > 1.1).any() or (svals < 0.9).any():
-					unreasonable_voltages[f'{monitor_name_phases}_{y_name}'] = monitor_name_phases
-
 			# Traces for gen, load, control. 
 			if 'mongenerator' in monitor_name_phases:
 				y_axis_arr = (-1.0) * vals  # Original code inverted generation
 			else:
 				y_axis_arr = vals
 			# Splice over the outage portions if manual balance approach was used (rengen only circuit).
-			if rengen_mgs and legend_group in rengen_mgs:
+			if manual:
 				pre = list(y_axis_arr[:csv_outage_start])
 				post = list(y_axis_arr[csv_outage_end:])
 				splice = []
@@ -1133,15 +1056,26 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 						splice = splice + [pad_val] * (outage_length - len(splice))
 					else:
 						splice = splice[:outage_length]
+				if monitor == 'mongenerator':
+					splice = [kw / phase_count for kw in splice]
 				y_axis = pre + splice + post
 			else:
 				y_axis = list(y_axis_arr)
+
+			# The manual outage indicator has no solved voltage to check.
+			if '_load' in csvName:
+				svals = np.r_[vals[:csv_outage_start], vals[csv_outage_end:]] if manual else vals
+				if (svals > 1.05).any() or (svals < 0.95).any():
+					unreasonable_voltages[f'{monitor_name_phases}_{y_name}'] = monitor_name_phases
 
 			# Final sanitization for plotting
 			axis_hint = 'kW' if ('kW' in y_name or 'Gen' in y_name) else ('PU' if ('PU' in y_name or 'V' in y_name) else None)
 			y_axis_sanitized, diag = sanitize_series(y_axis, label=f'{csvName}:{monitor_name_phases}:{y_name}', logger=logger, axis_hint=axis_hint, expected_len=expected_len)
 			# Prepare legend group label for manual-balance
-			plot_legend_group = f'{legend_group} – Manual Balance Approach used during outage' if (rengen_mgs and legend_group in rengen_mgs) else legend_group
+			plot_legend_group = legend_group
+			if manual:
+				label = 'Outage load balance (1 = met, 0 = shortfall), voltage unavailable' if monitor == 'monload' else 'Manual outage dispatch'
+				plot_legend_group = f'{legend_group} – {label}'
 			# Final trace - only add if we have finite numeric data
 			try:
 				graph_start_time = pd.Timestamp(f'{year}-01-01') + pd.Timedelta(hours=outage_start-24)
@@ -1207,7 +1141,7 @@ def make_batt_cycle_chart(csvName, batt_cycles):
 	'''
 	:param csvName: CSV name generated by newQstsPlot. Prefix is timezcontrol.
 	:type csvName: str
-	:param batt_cycles: stores number of battery cycles each battery experiences, keyed by battery name and phase
+	:param batt_cycles: stores number of battery cycles each battery experiences, keyed by battery monitor
 	:type batt_cycles: dict
 	:return: don't return anything. Instead, plot figure to file.
 	:rtype: None 
@@ -1255,8 +1189,8 @@ def make_glc_plots(csvName, chart_name, y_axis_name, glc_traces, outage_start, o
 	fig = graph_objects.Figure(glc_traces, layout)
 	if ansi_bands == True:
 		line_style = {'color':'Red', 'width':3, 'dash':'dashdot'}
-		fig.add_hline(y=0.9, line=line_style)
-		fig.add_hline(y=1.1, line=line_style)
+		fig.add_hline(y=0.95, line=line_style)
+		fig.add_hline(y=1.05, line=line_style)
 	# Add outage start and end markers.
 	outage_line_style = {'color':'Black', 'width':1, 'dash':'dot'}
 	start_time = pd.Timestamp(f"{year}-01-01") + pd.Timedelta(hours=outage_start)
@@ -1280,23 +1214,20 @@ def calculate_land_for_diesel_storage(diesel_gal):
 	area_square_feet = math.ceil(diesel_gal / diesel_gal_per_tank) * area_square_feet_per_tank
 	return area_square_feet
 
-def dp(volume, tank_volumes, tank_areas, memo={}):
+def dp(volume, tank_volumes, tank_areas, memo=None):
 	'''
 	Dynamic programming helper function used by calculate_land_for_diesel_storage_optimized. Top-down (recursive) dynamic programming with memoization.
 	'''
-	if volume == 0:
-		return 0 # Base case: reached if a storage tank was picked and there was no leftover volume to store, so no area should be added
-	if volume in memo:
-		return memo[volume]
-	min_area = float('inf') # Will store minimum area after attempting to select all tank sizes. If remaining volume is smaller than all tank sizes, min_area will be set to area of smallest tank
-	for idx, tank_volume in enumerate(tank_volumes):
-		if tank_volume <= volume:
-			min_area_take_tank = tank_areas[idx] + dp(volume - tank_volume, tank_volumes, tank_areas, memo)
-			min_area = min(min_area, min_area_take_tank) # Compare to not taking tank
-	if min_area == float('inf'):
-		min_area = tank_areas[0] # Store remaining volume that is smaller than all tank volumes with smallest-volumed tank
-	memo[volume] = min_area
-	return min_area
+	if volume <= 0:
+		return 0
+	if memo is None:
+		memo = {}
+	# A partially filled larger tank can require less land than several
+	# smaller tanks. Only reuse solutions computed for this set of tanks.
+	if volume not in memo:
+		memo[volume] = min(area + dp(volume - size, tank_volumes, tank_areas, memo)
+			for size, area in zip(tank_volumes, tank_areas))
+	return memo[volume]
 
 def calculate_land_for_diesel_storage_optimized(diesel_gal):
 	'''
@@ -1335,12 +1266,15 @@ def calculate_land_for_natural_gas_storage(natural_gas_cubic_feet, cng_or_lng='c
 	return area_square_feet
 
 def estimate_fuel_land_use(diesel_dict, natural_gas_dict):
+	"""Convert tank footprints in square feet to the acreage used in the report."""
+	sqft_per_acre = 43560
 	diesel_totals = {}
 	for mg in diesel_dict:
-		diesel_totals[mg] = calculate_land_for_diesel_storage_optimized(diesel_dict[mg])
+		diesel_totals[mg] = calculate_land_for_diesel_storage_optimized(diesel_dict[mg]) / sqft_per_acre
 	natural_gas_totals = {}
 	for mg in natural_gas_dict:
-		natural_gas_totals[mg] = calculate_land_for_natural_gas_storage(natural_gas_dict[mg] / 0.001038, cng_or_lng='cng') # mmbtu to cubic feet: https://www.eia.gov/tools/faqs/faq.php?id=45&t=8
+		volume = natural_gas_dict[mg] / CUBIC_FT_TO_MMBTU
+		natural_gas_totals[mg] = calculate_land_for_natural_gas_storage(volume) / sqft_per_acre
 	return {
 		'diesel_storage': diesel_totals,
 		'natural_gas_storage': natural_gas_totals
@@ -1396,7 +1330,7 @@ def estimate_generation_land_use(fossil_kw_ratings, vsource_kw_ratings, rengen_k
 			diesel_mg += estimate_fossil_generation_land_use(kw_rating / 1000, diesel_or_natural_gas='diesel')
 			natural_gas_mg += estimate_fossil_generation_land_use(kw_rating / 1000, diesel_or_natural_gas='natural_gas')
 		diesel_totals[mg] = diesel_totals.get(mg, 0) + diesel_mg
-		natural_gas_totals[mg] = natural_gas_totals.get(mg, 0) + diesel_mg
+		natural_gas_totals[mg] = natural_gas_totals.get(mg, 0) + natural_gas_mg
 	
 	solar_totals, wind_totals = {}, {}
 	for mg in rengen_kw_ratings:
@@ -1419,7 +1353,7 @@ def estimate_generation_land_use(fossil_kw_ratings, vsource_kw_ratings, rengen_k
 		battery_mg = 0
 		for battery in battery_kwh_ratings[mg]:
 			kwh_rating = float(battery_kwh_ratings[mg][battery])
-			battery_mg += estimate_battery_land_use(kwh_rating)
+			battery_mg += estimate_battery_land_use(kwh_rating / 1000)
 		battery_totals[mg] = battery_mg
 
 	return {
@@ -1589,6 +1523,35 @@ def _leadgen_objects(generator):
 	return switch, source
 
 
+def _shed_loads(tree, names, critical, start, end):
+	"""Give shed meters an outage-only override, leaving shared profiles intact."""
+	names = {n.casefold() for n in names} - {n.casefold() for n in critical}
+	shapes = {ob.get('object'): ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
+	overrides = []
+	for ob in tree:
+		if not ob.get('object', '').startswith('load.') or ob['object'][5:].casefold() not in names:
+			continue
+		original = shapes.get('loadshape.' + ob.get('yearly', ''))
+		if not original:
+			raise ValueError(f"No hourly loadshape for {ob['object']}. Cannot shed this meter.")
+		override = dict(original)
+		# The generated profiles use actual kW. Changing the base kW alone
+		# leaves their demand (and separately scheduled kvar) energized.
+		for key in ('mult', 'qmult'):
+			if key in override:
+				values = np.fromstring(override[key].strip('[]()'), sep=',')
+				if len(values) != int(original['npts']) or end > len(values):
+					raise ValueError(f"Invalid {key} profile for {ob['object']}.")
+				values[start:end] = 0
+				override[key] = '[' + ','.join(map(str, values.tolist())) + ']'
+		ob['yearly'] = 'shed_' + ob['object'][5:] + '_shape'
+		override['object'] = 'loadshape.' + ob['yearly']
+		overrides.append(override)
+	if overrides:
+		first_load = next(i for i, ob in enumerate(tree) if ob.get('object', '').startswith('load.'))
+		tree[first_load:first_load] = overrides
+
+
 def play(data, outage_start, outage_length, logger):
 	'''
 	Run a control simulation on circuit_plug_mgAll.dss
@@ -1620,55 +1583,41 @@ def play(data, outage_start, outage_length, logger):
 	actions_outage_start = 25
 	actions_outage_end = actions_outage_start + outage_length
 	actions = {}
-	# Add the fault, modeled as a 3 phase open, to the actions.
+	# Opening one terminal without a conductor number opens all its phases.
 	open_line_actions = ''
 	close_line_actions = ''
 	for faulted_line in faulted_lines:
 		open_line_actions += f'''
 			open object=line.{faulted_line} term=1
-			open object=line.{faulted_line} term=2
-			open object=line.{faulted_line} term=3
 		'''
 		close_line_actions += f'''
 			close object=line.{faulted_line} term=1
-			close object=line.{faulted_line} term=2
-			close object=line.{faulted_line} term=3
 		'''
 	actions[actions_outage_start] = open_line_actions
 	actions[actions_outage_end] = close_line_actions
-	actions[1] = ''
+	# Yearly DSS advances one hour before the first solve. Wrap the
+	# 24-hour warm-up into December when the outage starts in January.
+	actions[1] = f'set hour={(outage_start - 24) % 8760}\n'
+	year = int(data['REOPT_INPUTS']['year'])
 	# Initialize dict of vsource ratings 
 	vsource_kw_ratings = defaultdict(dict)
 	# Initialize dict of rengen mg labels and data.
 	rengen_mgs = {}
 	# Keep track of any renewable-only microgrids.
 	rengen_fnames = []
+	meters = {name for mg in microgrids.values() for name in mg['loads']}
+	_shed_loads(dssTree, meters, data['CRITICAL_LOADS'], outage_start, outage_end)
 	# Add per-microgrid objects, edits and actions.
 	for mg_name, mg in microgrids.items():
-		# - We get rid of every non-critical load to load shed
-		for load_name in mg['loads']:
-			if load_name not in data['CRITICAL_LOADS']:
-				try:
-					load = _getByName(dssTree, load_name)
-					old_kw = load['kw']
-					load['kw'] = '0'
-					print(f'reduced {load_name} from {old_kw}kW to 0kW.')
-					logger.warning(f'reduced {load_name} from {old_kw}kW to 0kW.')
-				except:
-					pass
 		# - Have all microgrids switch out of the circuit during fault.
 		switch_name = mg['switch']
 		# HACK: we don't store whether the switch is a line or transformer in the microgrid dict, so make a best guess
 		switch_type = _getByName(dssTree, switch_name)['object'].split('.')[0]
 		actions[actions_outage_start] += f'''
 			open object={switch_type}.{switch_name} term=1
-			open object={switch_type}.{switch_name} term=2
-			open object={switch_type}.{switch_name} term=3
 		'''
 		actions[actions_outage_end] += f'''
 			close object={switch_type}.{switch_name} term=1
-			close object={switch_type}.{switch_name} term=2
-			close object={switch_type}.{switch_name} term=3
 		'''
 		# Get all microgrid fossil units, sorted by size
 		gen_bus = mg['gen_bus']
@@ -1704,10 +1653,9 @@ def play(data, outage_start, outage_length, logger):
 			'''
 		else:
 			manual_balance_approach = True
-		# Manually construct battery loadshapes for outage.
-		# new_dss_tree, new_batt_loadshape, cumulative_existing_batt_shapes, all_rengen_shapes, total_surplus, all_loads_shapes_kw = do_manual_balance_approach(outage_start, outage_end, mg, dssTree, logger)
+		# Retain the dispatch of earlier islands when adding the next one.
 		compute_result = compute_manual_balance(outage_start, outage_end, mg, dssTree, logger)
-		new_dss_tree = apply_manual_balance_to_tree(compute_result, dssTree, logger)
+		dssTree = apply_manual_balance_to_tree(compute_result, dssTree, logger)
 		new_batt_loadshape = compute_result['new_batt_loadshape_sliced']
 		cumulative_existing_batt_shapes = compute_result['cumulative_existing_batt_shapes']
 		all_rengen_shapes = compute_result['all_rengen_shapes']
@@ -1715,11 +1663,11 @@ def play(data, outage_start, outage_length, logger):
 		all_loads_shapes_kw = compute_result['all_loads_shapes_kw']
 		# Manual Balance Approach plotting call.
 		if manual_balance_approach == True:
-			fname = plot_manual_balance_approach(mg_name, 2019, outage_start, outage_end, outage_length, new_batt_loadshape, cumulative_existing_batt_shapes, all_rengen_shapes, total_surplus, all_loads_shapes_kw)
+			fname = plot_manual_balance_approach(mg_name, year, outage_start, outage_end, outage_length, new_batt_loadshape, cumulative_existing_batt_shapes, all_rengen_shapes, total_surplus, all_loads_shapes_kw)
 			rengen_fnames.append(fname)
 			rengen_mgs[mg_name] = {"All loads loadshapes during outage (kw)":list(all_loads_shapes_kw[outage_start:outage_end]),
 			"All rengen loadshapes during outage (kw)":list(all_rengen_shapes[outage_start:outage_end]),
-			"Cumulative battery loadshape during outage (kw)":list(new_batt_loadshape),
+			"Cumulative battery loadshape during outage (kw)":list(-new_batt_loadshape),
 			"Surplus rengen":total_surplus}
 	# print("vsource_kw_ratings",vsource_kw_ratings)
 	# print("rengen_mgs",rengen_mgs)
@@ -1727,6 +1675,7 @@ def play(data, outage_start, outage_length, logger):
 	actions[actions_outage_start] += f'calcv\n'
 	actions[actions_outage_end] += f'calcv\n'
 	# Write the adjusted opendss file with new kw, generators.
+	new_dss_tree = dssTree
 	dssConvert.treeToDss(new_dss_tree, 'circuit_control.dss')
 	# Precompute element to mg mapping to be used for speedy lookup later.
 	element_to_mg = precompute_mg_element_mapping('circuit_control.dss', microgrids, logger)
@@ -1740,9 +1689,10 @@ def play(data, outage_start, outage_length, logger):
 		actions=actions,
 		filePrefix=FPREFIX
 	)
-	if os.path.exists(f'{FPREFIX}_gen.csv') and os.path.exists(f'{FPREFIX}_source.csv'):
+	normalize_monitors(FPREFIX, new_dss_tree)
+	if os.path.exists(f'{FPREFIX}_gen.csv') or os.path.exists(f'{FPREFIX}_source.csv'):
 		# Merge gen and source csvs for plotting fossil loading percentages
-		inputs = [f'{FPREFIX}_gen.csv', f'{FPREFIX}_source.csv']
+		inputs = [name for name in (f'{FPREFIX}_gen.csv', f'{FPREFIX}_source.csv') if os.path.exists(name)]
 		# First determine the field names from the top line of each input file
 		fieldnames = []
 		for filename in inputs:
@@ -1775,12 +1725,13 @@ def play(data, outage_start, outage_length, logger):
 			mg = _get_mg_from_element_name(item.get('object').split('.')[1], element_to_mg)
 			rengen_kw_ratings[mg][item.get("object").split(".")[1]] = item.get("kw")
 	# Generate the output charts.
+	diesel_dict, natural_gas_dict = {}, {}
 	if os.path.exists(f'{FPREFIX}_source_and_gen.csv'):
-		diesel_dict, natural_gas_dict = make_chart_from_csv(f'{FPREFIX}_source_and_gen.csv', ['P1(kW)','P2(kW)','P3(kW)'], 2019, microgrids, "Generator Output", "Average Hourly kW", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, vsource_kw_ratings=vsource_kw_ratings, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
+		diesel_dict, natural_gas_dict = make_chart_from_csv(f'{FPREFIX}_source_and_gen.csv', ['P1(kW)','P2(kW)','P3(kW)'], year, microgrids, "Generator Output", "Average Hourly kW", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, vsource_kw_ratings=vsource_kw_ratings, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
 	if os.path.exists(f'{FPREFIX}_load.csv'):
-		make_chart_from_csv(f'{FPREFIX}_load.csv', ['V1(PU)','V2(PU)','V3(PU)'], 2019, microgrids, "Load Voltage", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
+		make_chart_from_csv(f'{FPREFIX}_load.csv', ['V1(PU)','V2(PU)','V3(PU)'], year, microgrids, "Load Voltage", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
 	if os.path.exists(f'{absolute_model_directory}/{FPREFIX}_control.csv'):
-		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], 2019, microgrids, "Tap Position", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
+		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
 	plot_inrush_data(path_to_dss, microgrids, f'{FPREFIX}_inrush_plot.html', outage_start, outage_end, outage_length, logger, vsource_kw_ratings=vsource_kw_ratings)
 	# Make land use chart.
 	make_land_use_chart(microgrids, f'{FPREFIX}_land_use_chart.html', fossil_kw_ratings, vsource_kw_ratings, rengen_kw_ratings, 
