@@ -860,14 +860,14 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 		warnings.append(f'Outages CSV: "Duration_min" differs from the time between "Start" and "Finish" by more than a minute on '
 			f'{_outage_line_list(outages, mismatched)}. The resilience statistics use "Duration_min", but the microgrid adjustments use "Start" and "Finish".')
 	# - Names that aren't in the circuit
-	load_names = {ob.get('name') for ob in omd.values() if ob.get('object') == 'load'}
-	unknown_meters = {meter for meters in outages['Meters Affected'].dropna() for meter in str(meters).split()} - load_names
+	load_names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
+	unknown_meters = {meter for meters in outages['Meters Affected'] for meter in meters.split() if meter.casefold() not in load_names}
 	if unknown_meters:
 		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which aren\'t loads in the circuit, so the '
 			'resilience results count them as noncritical loads outside every microgrid. Meter names must match the circuit\'s load names and be '
 			'separated by spaces.')
-	component_names = {ob.get('name') for ob in omd.values() if ob.get('object') in ('line', 'transformer')}
-	unknown_components = set(outages['ComponentAff'].dropna().astype(str)) - component_names
+	component_names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') in ('line', 'transformer')}
+	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
 		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t lines or transformers in the '
 			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for microgrid loads.')
@@ -884,7 +884,8 @@ def _read_outages_csv(outages_csv_path):
 	'''
 	required_columns = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
 	try:
-		outages = pd.read_csv(outages_csv_path)
+		# IDs are text, even in all-numeric columns. Preserve leading zeros and valid names such as "NA".
+		outages = pd.read_csv(outages_csv_path, converters={'ComponentAff': str.strip, 'Meters Affected': str.strip})
 	except Exception as e:
 		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}')
 	missing_columns = [column for column in required_columns if column not in outages.columns]

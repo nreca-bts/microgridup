@@ -175,7 +175,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		geo.map_omd(new_path, 'circuit_map', open_browser=False)
 		with open(f'reopt_{mg_names_sorted[0]}/allInputData.json') as file:
 			allInputData = json.load(file)
-		outage_start = int(allInputData['outage_start_hour'])
+		outage_start = int(allInputData['outage_start_hour']) - 1  # REopt hours start at one
 		outage_length = int(allInputData['outageDuration'])
 		# - Perform a control sim on circuit_plug_mgAll.dss. An empty list of outage locations means that the user chose "None (no outage simulation)",
 		#   so the sim is skipped and the Control tab says so
@@ -198,25 +198,23 @@ def main(data, invalidate_cache=True, open_results=False):
 		if immutable_data['OUTAGE_CSV']:
 			microgridup_resilience.main('outages.csv', immutable_data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
 		# Build Final report
-		reports = [x for x in os.listdir('.') if x.startswith('ultimate_rep_')]
-		reports.sort()
-		reps = pd.concat([pd.read_csv(x) for x in reports]).to_dict(orient='list')
+		# Only use reports generated for this run. A rerun can have fewer islands.
+		reports = [f'ultimate_rep_circuit_plus_{name}.dss.csv' for name in mg_names_sorted[:-1] + ['mgAll']]
+		reps = pd.concat([pd.read_csv(path) for path in reports]).to_dict(orient='list')
 		stats = summary_stats(reps)
-		mg_add_cost_files = [x for x in os.listdir('.') if x.startswith('mg_add_cost_')]
-		mg_add_cost_files.sort()
+		mg_add_cost_files = [f'mg_add_cost_{name}.csv' for name in mg_names_sorted]
 		# create a row-based list of lists of mg_add_cost_files
 		add_cost_rows = []
 		for file in mg_add_cost_files:
 			df = pd.read_csv(file)
 			for row in df.values.tolist():
 				add_cost_rows.append(row)
+		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
 		current_time = datetime.datetime.now()
 		warnings = "None"
 		if os.path.exists("user_warnings.txt"):
 			with open("user_warnings.txt") as myfile:
 				warnings = myfile.read()
-		microgridup_design.create_economic_microgrid(immutable_data, logger, invalidate_cache)
-		names_and_folders = {x.split('_')[1]: x for x in sorted([dir_ for dir_ in os.listdir('.') if dir_.startswith('reopt_')])}
 		# generate a decent chart of additional generation.
 		chart_html = summary_charts(stats)
 		# Write out overview iframe
@@ -225,6 +223,8 @@ def main(data, invalidate_cache=True, open_results=False):
 		over = over_template.render(
 			chart_html=chart_html,
 			summary=stats,
+			central_available=central_available,
+			economic_available=economic_available,
 			add_cost_rows = add_cost_rows,
 			warnings = warnings,
 			now=current_time,
@@ -252,6 +252,8 @@ def main(data, invalidate_cache=True, open_results=False):
 			raw_files = _walkTree('.'),
 			model_name =  data['MODEL_DIR'],
 			mg_names_and_reopt_folders = names_and_folders,
+			central_available=central_available,
+			economic_available=economic_available,
 			resilience_show = (data['OUTAGE_CSV'] is not None),
 			timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
 		with open('output_final.html','w') as outFile:
@@ -266,6 +268,27 @@ def main(data, invalidate_cache=True, open_results=False):
 	finally:
 		os.chdir(curr_dir)
 		os.system(f'rm "{absolute_model_directory}/0running.txt"')
+
+
+def _comparison_folders(data, logger, invalidate_cache):
+	'''Only list successful comparisons and this run's islands, even when reusing a project.'''
+	folders = {name: f'reopt_{name}' for name in sorted(data['MICROGRIDS'])}
+	central = microgridup_design.create_central_microgrid(data, logger, invalidate_cache)
+	if central:
+		folders['mgCentral'] = 'reopt_mgCentral'
+	economic = False
+	if any(name.lower() == 'mgeconomic' for name in folders):
+		_warn_user('Skipping the economic comparison because an island already uses the name mgEconomic.', logger)
+	else:
+		try:
+			microgridup_design.create_economic_microgrid(data, logger, invalidate_cache)
+		except microgridup_design.ReoptRunError as error:
+			logger.warning('Economic comparison failed: %s', error)
+			_warn_user('REopt could not solve the economic comparison. See logs.log for details. The island results are still available.', logger)
+		else:
+			folders['mgEconomic'] = 'reopt_mgEconomic'
+			economic = True
+	return folders, central, economic
 
 
 def _warn_user(warning, logger):
@@ -304,20 +327,17 @@ def _walkTree(dirName):
 def summary_stats(reps):
 	'''Helper function within full() to take in a dict of lists of the microgrid
 	attributes and append a summary value for each attribute'''
-	load_df = pd.read_csv('loads.csv')
-	# - Remove any columns that contain hourly indicies instead of kW values
-	load_df = load_df.iloc[:, load_df.apply(microgridup_design.is_not_timeseries_column).to_list()]
-	load_series = load_df.apply(sum, axis=1)
-	reps['Microgrid Name'].append('Summary')
+	# Sum the hourly inputs before taking extrema. Island peaks need not coincide,
+	# and unassigned meters are outside the scope of the portfolio.
+	names = reps['Microgrid Name']
+	for profile, label in [('loadShape', 'Load'), ('criticalLoadShape', 'Critical Load')]:
+		series = sum(pd.read_csv(f'reopt_{name}/{profile}.csv', header=None)[0] for name in names)
+		reps[f'Minimum 1 hr {label} (kW)'].append(round(series.min()))
+		reps[f'Average 1 hr {label} (kW)'].append(round(series.mean()))
+		reps[f'Average Daytime 1 hr {label} (kW)'].append(round(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
+		reps[f'Maximum 1 hr {label} (kW)'].append(round(series.max()))
+	names.append('Summary')
 	reps['Generation Bus'].append('None')
-	reps['Minimum 1 hr Load (kW)'].append(round(load_series.min()))
-	reps['Average 1 hr Load (kW)'].append(round(load_series.mean()))
-	reps['Average Daytime 1 hr Load (kW)'].append(round(np.average(np.average(np.array(np.split(load_series.to_numpy(), 365))[:, 9:17], axis=1))))
-	reps['Maximum 1 hr Load (kW)'].append(round(load_series.max()))
-	reps['Minimum 1 hr Critical Load (kW)'].append(round(sum(reps['Minimum 1 hr Critical Load (kW)'])))
-	reps['Average 1 hr Critical Load (kW)'].append(round(sum(reps['Average 1 hr Critical Load (kW)'])))
-	reps['Average Daytime 1 hr Critical Load (kW)'].append(round(sum(reps['Average Daytime 1 hr Critical Load (kW)'])))
-	reps['Maximum 1 hr Critical Load (kW)'].append(round(sum(reps['Maximum 1 hr Critical Load (kW)'])))
 	reps['Existing Fossil Generation (kW)'].append(round(sum(reps['Existing Fossil Generation (kW)'])))
 	reps['New Fossil Generation (kW)'].append(round(sum(reps['New Fossil Generation (kW)'])))
 	# reps['Diesel Fuel Used During Outage (gal)'].append(round(sum(reps['Diesel Fuel Used During Outage (gal)'])))
@@ -330,22 +350,18 @@ def summary_stats(reps):
 	reps['Existing Wind (kW)'].append(round(sum(reps['Existing Wind (kW)'])))
 	reps['New Wind (kW)'].append(round(sum(reps['New Wind (kW)'])))
 	reps['Total Generation on Microgrid (kW)'].append(round(sum(reps['Total Generation on Microgrid (kW)'])))
-	# calculate weighted average % renewables across all microgrids
-	renewables_perc_list = reps['Renewable Generation (% of Annual kWh)']
-	avg_load_list = reps['Average 1 hr Load (kW)']
-	wgtd_avg_renewables_perc = sum([renewables_perc_list[i]/100 * avg_load_list[i] for i in range(len(renewables_perc_list))])/sum(avg_load_list[:-1])*100 # remove the final item of avg_load, which is the sum of the list entries from 'Average 1 hr Load (kW)' above
-	# print("wgtd_avg_renewables_perc:", wgtd_avg_renewables_perc)
-	reps['Renewable Generation (% of Annual kWh)'].append(round(wgtd_avg_renewables_perc))
-	# using yr 1 emissions and percent reductions, calculate a weighted average of % reduction in emissions for yr 1
-	reps['Emissions (Yr 1 Tons CO2)'].append(round(sum(reps['Emissions (Yr 1 Tons CO2)'])))
-	# print("yr1_emis:", yr1_emis)
-	emis_reduc_perc = reps['Emissions Reduction (Yr 1 % CO2)']
-	yr1_emis = reps['Emissions (Yr 1 Tons CO2)']
-	total_tons_list = [yr1_emis[i]/(1-emis_reduc_perc[i]/100) for i in range(len(emis_reduc_perc))]
-	reduc_tons_list = [a*b/100 for a,b in zip(total_tons_list,emis_reduc_perc)]
-	reduc_percent_yr1 = sum(reduc_tons_list)/sum(total_tons_list)*100
-	reps['Emissions Reduction (Yr 1 % CO2)'].append(round(reduc_percent_yr1))
-	reps['Net Present Value ($)'].append(sum(reps['Net Present Value ($)']))
+	weights = reps['Average 1 hr Load (kW)'][:-1]
+	renewables = reps['Renewable Generation (% of Annual kWh)']
+	renewables.append(round(np.average(renewables, weights=weights)) if sum(weights) else None)
+	emissions = reps['Emissions (Yr 1 Tons CO2)']
+	reductions = reps['Emissions Reduction (Yr 1 % CO2)']
+	# The rounded percentages cannot recover baseline tons at 100% reduction.
+	baseline = None if 100 in reductions else sum(e / (1 - r / 100) for e, r in zip(emissions, reductions))
+	reductions.append(round(100 * (1 - sum(emissions) / baseline)) if baseline else None)
+	emissions.append(round(sum(emissions)))
+	# A sum of separate demand-charge savings is not a simulation of one shared meter.
+	npvs = reps['Net Present Value ($)']
+	npvs.append(npvs[0] if len(npvs) == 1 else None)
 	reps['CapEx ($)'].append(sum(reps['CapEx ($)']))
 	reps['CapEx after Tax Incentives ($)'].append(sum(reps['CapEx after Tax Incentives ($)']))
 	reps['O+M Costs (Yr 1 $ before tax)'].append(sum(reps['O+M Costs (Yr 1 $ before tax)']))
@@ -353,7 +369,7 @@ def summary_stats(reps):
 	# 	reps['Minimum Outage Survived (h)'].append(round(min(reps['Minimum Outage Survived (h)']),0))
 	# else:
 	# 	reps['Minimum Outage Survived (h)'].append(None)
-	if all([h != None for h in reps['Average Outage Survived (h)']]):
+	if all(pd.notna(h) for h in reps['Average Outage Survived (h)']):
 		reps['Average Outage Survived (h)'].append(round(min(reps['Average Outage Survived (h)']), 0))
 	else:
 		reps['Average Outage Survived (h)'].append(None)
@@ -660,7 +676,7 @@ def _get_outage_feasibility_diagnostics(reopt_folder, kwh_per_gallon=13.105):
 	if outage_start_hour == 0 or outage_duration <= 0:
 		return None
 	critical_load_series = pd.read_csv(critical_shape_path, header=None)[0]
-	outage_critical_load = critical_load_series.iloc[outage_start_hour:outage_start_hour + outage_duration]
+	outage_critical_load = critical_load_series.iloc[outage_start_hour - 1:outage_start_hour - 1 + outage_duration]
 	if outage_critical_load.empty:
 		return None
 	outage_peak_kw = float(outage_critical_load.max())

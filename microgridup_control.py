@@ -6,7 +6,7 @@ import networkx as nx
 from collections import defaultdict
 from plotly import graph_objects, offline, subplots
 from scipy.interpolate import RegularGridInterpolator
-from omf.solvers.opendss import dssConvert, _getByName, newQstsPlot
+from omf.solvers.opendss import dssConvert, get_obj_by_name, newQstsPlot
 import microgridup
 import microgridup_validation
 
@@ -1557,6 +1557,38 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 	with open(out_html,'w') as outFile:
 		outFile.write('<style>* {font-family:sans-serif}</style>' + '\n' + table_html)
 
+def _leadgen_objects(generator):
+	"""Replace a fossil generator with a switch and an island voltage source."""
+	bus, *nodes = generator['bus1'].split('.')
+	phases = int(generator.get('phases', 3))
+	# Mirror OpenDSS's default Generator rating when kv is omitted.
+	kv = float(generator.get('kv', 12.47))
+	if not math.isfinite(kv) or kv <= 0:
+		raise ValueError(f'Invalid voltage rating for {generator["object"]} at bus {bus}.')
+	# Generator kV is already line-to-line for multiphase units. A two-phase
+	# Vsource would impose 180 degrees, so tap two legs of a three-phase source
+	# to retain the feeder's 120-degree displacement and phase-to-neutral kV.
+	# A single-phase wye generator uses its phase-to-neutral rating directly.
+	# Existing delta generators can have an extra explicit line terminal.
+	terminals = phases + int(phases < 3 and generator.get('conn', '').startswith('d'))
+	nodes = [n for n in nodes[:terminals] if n != '0'] or [str(i + 1) for i in range(phases)]
+	source_bus = f'bus_for_leadgen_{bus}'
+	source = {
+		'!CMD': 'new', 'object': f'vsource.leadgen_{bus}', 'basekv': str(kv),
+		'bus1': source_bus + ('.1' if phases == 1 else '.1.2.3'),
+		'phases': '1' if phases == 1 else '3',
+	}
+	if phases == 1 and len(nodes) == 2:
+		source['bus2'] = source_bus + '.2'
+	source_nodes = nodes if phases > 1 else ['1', '2'][:len(nodes)]
+	switch = {
+		'!CMD': 'new', 'object': f'line.line_for_leadgen_{bus}', 'switch': 'yes',
+		'phases': str(len(nodes)), 'bus1': bus + '.' + '.'.join(nodes),
+		'bus2': source_bus + '.' + '.'.join(source_nodes),
+	}
+	return switch, source
+
+
 def play(data, outage_start, outage_length, logger):
 	'''
 	Run a control simulation on circuit_plug_mgAll.dss
@@ -1617,7 +1649,7 @@ def play(data, outage_start, outage_length, logger):
 		for load_name in mg['loads']:
 			if load_name not in data['CRITICAL_LOADS']:
 				try:
-					load = _getByName(dssTree, load_name)
+					load = get_obj_by_name(load_name, dssTree, cmd='new')
 					old_kw = load['kw']
 					load['kw'] = '0'
 					print(f'reduced {load_name} from {old_kw}kW to 0kW.')
@@ -1627,7 +1659,7 @@ def play(data, outage_start, outage_length, logger):
 		# - Have all microgrids switch out of the circuit during fault.
 		switch_name = mg['switch']
 		# HACK: we don't store whether the switch is a line or transformer in the microgrid dict, so make a best guess
-		switch_type = _getByName(dssTree, switch_name)['object'].split('.')[0]
+		switch_type = get_obj_by_name(switch_name, dssTree, cmd='new')['object'].split('.')[0]
 		actions[actions_outage_start] += f'''
 			open object={switch_type}.{switch_name} term=1
 			open object={switch_type}.{switch_name} term=2
@@ -1642,8 +1674,8 @@ def play(data, outage_start, outage_length, logger):
 		gen_bus = mg['gen_bus']
 		all_mg_fossil = [
 			ob for ob in dssTree
-			if ob.get('bus1','x.x').split('.')[0] == gen_bus
-			and 'generator.fossil' in ob.get('object')
+			if ob.get('bus1','x.x').split('.')[0].lower() == gen_bus.lower()
+			and 'generator.fossil' in ob.get('object', '')
 		]
 		all_mg_fossil.sort(key=lambda x:float(x.get('kw')))
 		# Insert a vsource for the largest fossil unit in each microgrid.
@@ -1652,27 +1684,10 @@ def play(data, outage_start, outage_length, logger):
 			# vsource variables.
 			big_gen_ob = all_mg_fossil[-1]
 			big_gen_index = dssTree.index(big_gen_ob)
-			safe_busname = gen_bus.replace('.','_')
-			vsource_ob_and_name = f'vsource.leadgen_{safe_busname}'
-			line_name = f'line.line_for_leadgen_{safe_busname}'
-			new_bus_name = f'bus_for_leadgen_{safe_busname}.1.2.3'
-			#NOTE: vsources use line-to-line voltages, so 3 phase gens get sqrt(3) multiplier
-			phase_count = big_gen_ob.get('phases')
-			gen_base_kv_str = big_gen_ob.get('kv')
-			try:
-				gen_base_kv = float(gen_base_kv_str)
-			except:
-				print(f"HACK: no voltage detected for {vsource_ob_and_name} on {gen_bus} so falling back on default 4.16kv")
-				logger.warning(f"HACK: no voltage detected for {vsource_ob_and_name} on {gen_bus} so falling back on default 4.16kv")
-				gen_base_kv = 4.16
-			if phase_count == '3':
-				gen_base_kv = gen_base_kv * math.sqrt(3)
-			# Before removing fossil unit, grab kW rating 
-			vsource_kw_ratings[mg_name][f"leadgen_{safe_busname}"] = big_gen_ob.get("kw")
-			# Remove fossil unit, add new gen and line
-			del dssTree[big_gen_index]
-			dssTree.insert(big_gen_index, {'!CMD':'new', 'object':vsource_ob_and_name, 'basekv':str(gen_base_kv), 'bus1':new_bus_name, 'phases':phase_count})
-			dssTree.insert(big_gen_index, {'!CMD':'new', 'object':line_name, 'bus1':f'{gen_bus}.1.2.3', 'bus2':new_bus_name, 'switch':'yes'}) # Need phases on bus1 so dssConvert doesn't crash.
+			switch, source = _leadgen_objects(big_gen_ob)
+			line_name = switch['object']
+			vsource_kw_ratings[mg_name][source['object'].split('.', 1)[1]] = big_gen_ob.get("kw")
+			dssTree[big_gen_index:big_gen_index + 1] = [switch, source]
 			# Disable the new lead gen by default.
 			actions[1] += f'''
 				open {line_name}
@@ -1828,7 +1843,7 @@ def _tests():
 	mg_name = list(immutable_data['MICROGRIDS'].keys())[0]
 	with open(f'reopt_{mg_name}/allInputData.json') as file:
 		allInputData = json.load(file)
-	outage_start = int(allInputData['outage_start_hour'])
+	outage_start = int(allInputData['outage_start_hour']) - 1  # REopt hours start at one
 	outage_length = int(allInputData['outageDuration'])
 	logger = microgridup.setup_logging('logs.log')
 	print(f'----------microgridup_control.py testing {test_model}----------')

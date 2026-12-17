@@ -2,14 +2,39 @@ import random, json, os, csv
 from random import randint
 from datetime import datetime as dt
 from datetime import timedelta as td
+import networkx as nx
 import pandas as pd
 from numpy.random import exponential
 import plotly.graph_objects as go
 import microgridup
+import microgridup_validation as validation
 from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
 from omf.models.outageCost import stats
 from omf.models.microgridControl import customerCost1, utilityOutageTable
+
+
+def _internal_components(tree, microgrids):
+	"""Index downstream lines and transformers once per switch, excluding the switch itself."""
+	omd = dssConvert.evilDssTreeToGldTree(tree)
+	graph, edges = validation._circuit_graph(omd)
+	edges = {str(name).strip().casefold(): edge for name, edge in edges.items()}
+	components = {}
+	for name, mg in microgrids.items():
+		switch = str(validation._microgrid_switch(mg)).strip().casefold()
+		root = edges[switch][1]
+		buses = nx.descendants(graph, root) | {root}
+		components[name] = {key for key, (source, target) in edges.items()
+			if key != switch and source in buses and target in buses}
+	return components
+
+
+def _annual_stats(outages, year, load_count):
+	"""Use full availability for a year in which every interruption was avoided."""
+	rows = outages[outages['Start'].dt.year == year]
+	if rows.empty:
+		return [0, 0, 0, 1, 0]
+	return [round(x, 3) for x in stats(rows.reset_index(drop=True), 200, load_count)]
 
 
 def main(in_csv, data, in_dss, out_html):
@@ -26,23 +51,19 @@ def main(in_csv, data, in_dss, out_html):
 	:type out_html: str
 	:rtype: None
 	'''
-	outages = pd.read_csv(in_csv)
-	# - Step 1: filter out outages that didn't affect any meters because those shouldn't affect the resilience statistics
-	outages = outages[~pd.isna(outages['Meters Affected'])]
-	# - Step 2: split up every meter within a single row of the "Meters Affected" column into its own row with only a single meter
-	outages['Meters Affected'] = outages['Meters Affected'].apply(lambda meters: meters.split())
+	no_microgrids_df = validation._read_outages_csv(in_csv)
+	for column in ('Start', 'Finish'):
+		no_microgrids_df[column] = pd.to_datetime(no_microgrids_df[column])
+	# Keep meterless events in the raw history, but exclude them from the per-meter replay.
+	outages = no_microgrids_df[no_microgrids_df['Meters Affected'] != ''].copy()
+	outages['Meters Affected'] = outages['Meters Affected'].str.split()
 	atomic_outages = outages.explode('Meters Affected')
-	# - Step 3: identify meter location and criticality
-
-	def identify_microgrid(meter):
-		microgrid_name = None
-		for mg_name, mg in data['MICROGRIDS'].items():
-			if meter in mg['loads']:
-				microgrid_name = mg_name
-		return microgrid_name
-
-	atomic_outages['Microgrid'] = atomic_outages['Meters Affected'].apply(identify_microgrid)
-	atomic_outages['Criticality'] = atomic_outages['Meters Affected'].apply(lambda meter: meter in data['CRITICAL_LOADS'])
+	# OpenDSS identifiers are case insensitive. Preserve the supplied spelling in the report.
+	by_meter = {str(meter).strip().casefold(): name for name, mg in data['MICROGRIDS'].items() for meter in mg['loads']}
+	critical = {str(meter).strip().casefold() for meter in data['CRITICAL_LOADS']}
+	meters = atomic_outages['Meters Affected'].str.casefold()
+	atomic_outages['Microgrid'] = meters.map(by_meter)
+	atomic_outages['Criticality'] = meters.isin(critical)
 	# - Step 4: split meters into 4 categories
 	noncritical_without_mg = atomic_outages[(atomic_outages['Criticality'] == False) & (pd.isna(atomic_outages['Microgrid']))]
 	noncritical_mg = atomic_outages[(atomic_outages['Criticality'] == False) & (~pd.isna(atomic_outages['Microgrid']))]
@@ -55,25 +76,21 @@ def main(in_csv, data, in_dss, out_html):
 		with open(f'reopt_{mg_name}/allOutputData.json') as f:
 			mg_average_hours_survived[mg_name] = json.load(f)['avgOutage1']
 	tree = dssConvert.dssToTree(in_dss)
+	internal = _internal_components(tree, data['MICROGRIDS'])
 
 	def adjust_outage_duration(series):
 		# - Don't mutate the passed object
 		series = series.copy()
-		sub_lines = opendss.get_subtree_lines(data['MICROGRIDS'][series['Microgrid']]['switch'], tree)
-		if series['ComponentAff'] in [line['object'].split('.')[1] for line in sub_lines]:
-			# - If the affected component was in the microgrid, then the microgrid would not have mitigated the outage, so don't do anything
-			pass
+		mg = series['Microgrid']
+		if series['ComponentAff'].casefold() in internal[mg]:
+			return series
+		# For external faults, supply each meter until its microgrid's survival time runs out.
+		start = series['Start'] + pd.Timedelta(hours=mg_average_hours_survived[mg])
+		if start >= series['Finish']:
+			series['ComponentAff'] = None
 		else:
-			# - If the affected component was not in the microgrid, then the microgrid would have mitigated the outage, so adjust the outage duration
-			duration_hours = (pd.Timestamp(series['Finish']) - pd.Timestamp(series['Start'])).total_seconds() / 3600
-			difference = duration_hours - mg_average_hours_survived[series['Microgrid']]
-			if difference > 0:
-				# - If the outage duration was longer than the average microgrid survival time, then shorten the outage
-				series['Start'] = str((pd.Timestamp(series['Finish']) - pd.Timedelta(difference, unit='hours')).round(freq='s'))
-				series['Duration_min'] = difference * 60
-			else:
-				# - If the outage duration was shorter than the average microgrid survival time, then remove the outage
-				series['ComponentAff'] = None
+			series['Start'] = start
+			series['Duration_min'] = (series['Finish'] - start).total_seconds() / 60
 		return series
 
 	noncritical_mg = noncritical_mg.apply(adjust_outage_duration, axis=1)
@@ -104,18 +121,12 @@ def main(in_csv, data, in_dss, out_html):
 			color="black"))
 	saidi_groupings_html = fig.to_html(default_height='300px')
 	# - Generate resilience statistics for SAIDI, SAIFI, CAIDI, ASAI, and MAIFI. Compare stats by year and by no microgrids vs. microgrids
-	no_microgrids_df = pd.read_csv(in_csv)
 	microgrids_df = pd.concat([noncritical_without_mg, noncritical_mg, critical_mg, critical_without_mg])
 	# - Compare every year that has an outage in the file. The microgrid adjustment moves an outage's start later, which can move it into the next
 	#   year
-	years = sorted(set(pd.to_datetime(no_microgrids_df['Start']).dt.year) | set(pd.to_datetime(microgrids_df['Start']).dt.year))
-	# - Interuption of less than '200' seconds considered momentary.
-	no_microgrids_stats = [
-		[round(x, 3) for x in stats(no_microgrids_df[(pd.to_datetime(no_microgrids_df['Start']) >= pd.Timestamp(str(year))) & (pd.to_datetime(no_microgrids_df['Start']) < pd.Timestamp(str(year + 1)))].reset_index(), 200, load_count)]
-		for year in years]
-	microgrids_stats = [
-		[round(x, 3) for x in stats(microgrids_df[(pd.to_datetime(microgrids_df['Start']) >= pd.Timestamp(str(year))) & (pd.to_datetime(microgrids_df['Start']) < pd.Timestamp(str(year + 1)))].reset_index(), '200', str(load_count))]
-		for year in years]
+	years = sorted(set(no_microgrids_df['Start'].dt.year) | set(microgrids_df['Start'].dt.year))
+	no_microgrids_stats = [_annual_stats(no_microgrids_df, year, load_count) for year in years]
+	microgrids_stats = [_annual_stats(microgrids_df, year, load_count) for year in years]
 	df = pd.DataFrame({
 		'SAIDI': [f(i) for i in range(len(years)) for f in (lambda idx: no_microgrids_stats[idx][0], lambda idx: microgrids_stats[idx][0])],
 		'SAIFI': [f(i) for i in range(len(years)) for f in (lambda idx: no_microgrids_stats[idx][1], lambda idx: microgrids_stats[idx][1])],
@@ -135,20 +146,19 @@ def main(in_csv, data, in_dss, out_html):
 			color="black"))
 	years_grouping_html = fig.to_html(default_height='300px')
 	# - Generate outage table
-	# - First, generate microgrid-related columns
-	microgrid_meters = pd.concat([noncritical_mg, critical_mg]).drop(columns=['ComponentAff', 'Start', 'Finish', 'Microgrid', 'Criticality'])
-	microgrid_meters = (microgrid_meters.groupby([microgrid_meters.index])
-		.agg({'Duration_min': 'mean', 'Meters Affected': lambda x: ' '.join(x)})
-		.rename(columns={'Duration_min': 'Average Microgrid Duration_min', 'Meters Affected': 'Microgrid Meters Affected'}))
-	microgrid_meters['Microgrid Meter Count'] = microgrid_meters['Microgrid Meters Affected'].apply(lambda string: len(string.split()))
-	microgrid_meters['Microgrid Customer Outage Minutes'] = microgrid_meters['Microgrid Meter Count'] * microgrid_meters['Average Microgrid Duration_min']
+	# Use the same residual events as the annual statistics, including unprotected meters.
+	microgrid_meters = microgrids_df.groupby(level=0).agg(**{
+		'Average Microgrid Duration_min': ('Duration_min', 'mean'),
+		'Microgrid Meters Affected': ('Meters Affected', ' '.join),
+		'Microgrid Meter Count': ('Meters Affected', 'size'),
+		'Microgrid Customer Outage Minutes': ('Duration_min', 'sum')})
 	# - Second, generate non-microgrid-related columns
-	no_microgrids_df['Date'] = no_microgrids_df['Start'].apply(lambda string: str(pd.to_datetime(string).to_period(freq='d')))
-	no_microgrids_df['Meter Count'] = no_microgrids_df['Meters Affected'].apply(lambda string: len(string.split()) if not pd.isna(string) else 0)
-	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df.apply(lambda series: len(series['Meters Affected'].split()) * series['Duration_min'] if not pd.isna(series['Meters Affected']) else 0, axis=1)
+	no_microgrids_df['Date'] = no_microgrids_df['Start'].dt.strftime('%Y-%m-%d')
+	no_microgrids_df['Meter Count'] = no_microgrids_df['Meters Affected'].str.split().str.len()
+	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df['Meter Count'] * no_microgrids_df['Duration_min']
 	# - Third, join dataframes, fill in blanks row cells, and round
 	table_df = no_microgrids_df.join(microgrid_meters)
-	table_df['Meters Affected'] = table_df['Meters Affected'].fillna('None')
+	table_df['Meters Affected'] = table_df['Meters Affected'].replace('', 'None')
 	table_df['Average Microgrid Duration_min'] = table_df['Average Microgrid Duration_min'].fillna(0)
 	table_df['Microgrid Meters Affected'] = table_df['Microgrid Meters Affected'].fillna('None')
 	table_df['Microgrid Meter Count'] = table_df['Microgrid Meter Count'].fillna(0)

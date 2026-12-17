@@ -397,7 +397,7 @@
             <div class="js-div--dropdownContainer">
                 {% for name, folder in mg_names_and_reopt_folders.items() %}
                 <button data-content="{{name}}">
-                    <span>{{name}}</span>
+                    <span>{% if name == 'mgEconomic' and economic_available %}mgEconomic (no outage){% elif name == 'mgCentral' and central_available %}mgCentral (pooled outage){% else %}{{name}}{% endif %}</span>
                 </button>
                 {% endfor %}
             </div>

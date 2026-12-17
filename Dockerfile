@@ -5,9 +5,9 @@ MAINTAINER <david.pinney@nreca.coop>
 # Install OS prereqs.
 RUN apt-get -y update && apt-get install -y python3 git sudo vim python3-pip python3-setuptools locales && rm -rf /var/lib/apt/lists/*
 
-# Install the OMF
-# Warning: clone might be cached. Consider invalidating manually.
-RUN python3 -m pip install --no-cache-dir --upgrade pip && python3 -m pip install --no-cache-dir git+https://github.com/nreca-bts/omf.git && rm -rf /root/.cache/pip /root/.cache/pip/http
+# Match the OMF revision in the tested MicrogridUP image. Update with the solver integration tests.
+ARG OMF_REV=0c81cb7a45426817fc3e3f004a6076abf8bec8a9
+RUN python3 -m pip install --no-cache-dir --upgrade pip && python3 -m pip install --no-cache-dir "git+https://github.com/nreca-bts/omf.git@${OMF_REV}" && rm -rf /root/.cache/pip /root/.cache/pip/http
 # Install a compatible version of numpy<2.0.0
 RUN python3 -m pip install --no-cache-dir numpy==1.26.4 && rm -rf /root/.cache/pip /root/.cache/pip/http
 

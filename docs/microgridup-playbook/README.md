@@ -708,10 +708,12 @@ included for easy export to other tools such as Microsoft Excel.
 The Overview tab provides results of the full design with the following
 outputs:
 
-- Financial Summary—summary of capital expenditures for microgrid(s) and
-  the net present value (NPV). Positive net present values show that
-  demand and energy services provided by the microgrids pay back more
-  than the original capital investment.
+- Financial Summary shows capital costs and net present value (NPV) for
+  each island. Each REopt run uses the island's assigned meters for normal
+  operation and its assigned critical meters during the outage. The summary
+  adds capital costs and calculates coincident peaks from the hourly profiles.
+  It omits a portfolio NPV for multiple islands. Evaluating one shared utility
+  bill requires a joint dispatch to value peak shaving correctly.
 
 - Microgrid Load and Generation—breakdown of existing generation and
   loads.
@@ -813,6 +815,22 @@ Control tab says so instead. The Control tab includes graphics depicting:
 <caption><p>Figure 4. Screenshot of sample graphs from Control tab</p></caption>
 
 ### Microgrids
+
+Two optional comparisons are separate from the island results.
+
+- **mgCentral** pools the assigned meters and existing equipment when two
+  or more islands share the same REopt settings. It uses the first island's
+  location, one set of capacity and fuel limits, and an outage around the
+  combined critical peak. Each island's own peak may occur at a different
+  time. This sizing run excludes switching design, distribution upgrades and
+  power flow. Evaluate those by creating an explicit single-island project.
+- **mgEconomic** uses the full site, including unassigned meters, without
+  an outage requirement. It estimates economic potential only.
+
+REopt treats storage as new. The Overview credits existing storage only up
+to the selected power and energy ratings. This accounting adjustment does
+not model existing storage as a free asset in the optimization. Rerun saved
+projects to regenerate outputs from the corrected inputs.
 
 The Microgrids tab includes detailed annual results for the generation
 additions and annual energy consumption and generation. Because outages
