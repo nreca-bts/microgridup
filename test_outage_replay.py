@@ -43,6 +43,7 @@ new object=load.outside bus1=upstream.1
 		return pd.read_html(io.StringIO(Path('report.html').read_text()), keep_default_na=False, index_col=0)[0]
 
 	def test_numeric_ids_are_identifiers_in_all_numeric_columns(self):
+		self.data['CRITICAL_LOADS'].append('004')
 		table = self.replay(
 			' 001 ,2020-01-01 01:00,2020-01-01 01:30,30, 004 ',
 			'1,2020-01-01 02:00,2020-01-01 02:30,30,004',
@@ -89,11 +90,58 @@ new object=load.outside bus1=upstream.1
 		critical = set(data['CRITICAL_LOADS'])
 		interruptions = 0
 		for _, row in table.iterrows():
-			actual = critical.intersection(row['Microgrid Meters Affected'].split())
+			residual = set(row['Microgrid Meters Affected'].split()) - {'None'}
+			self.assertEqual(residual - critical, set(row['Meters Affected'].split()) - critical - {'None'})
+			actual = critical & residual
 			expected = critical.intersection(row['Meters Affected'].split()) if row['ComponentAff'] in (645646, 692675, 684652) else set()
 			self.assertEqual(actual, expected)
 			interruptions += len(actual)
 		self.assertEqual(interruptions, 46)
+
+	def test_shed_noncritical_meters_receive_no_coverage(self):
+		table = self.replay(
+			'01,2020-01-01 01:00,2020-01-01 01:30,30,004 clinic',
+			'01,2020-01-01 02:00,2020-01-01 03:30,90,004 clinic')
+		self.assertEqual(table['Microgrid Meters Affected'].tolist(), ['004', '004 clinic'])
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 120])
+		self.assertEqual(self.charts['Noncritical Inside Microgrid']['CAIDI'], 60)
+		self.assertIn('Noncritical loads are shed', Path('report.html').read_text())
+
+	def test_hourly_critical_survival_uses_start_hour_on_a_nonleap_calendar(self):
+		hours = [0] * 8760
+		hours[0] = 0.5
+		hours[(31 + 27) * 24 + 1] = 0.25  # February 28 at 01:00
+		hours[-1] = 2
+		Path('reopt_mg/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': hours}))
+		table = self.replay(
+			'01,2020-01-01 00:30,2020-01-01 02:00,90,clinic',
+			'01,2020-02-29 01:10,2020-02-29 02:10,60,clinic',
+			'01,2020-03-01 01:10,2020-03-01 02:10,60,clinic',
+			'01,2020-12-31 23:15,2021-01-01 00:45,90,clinic',
+			'001,2020-12-31 23:00,2020-12-31 23:20,20,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [60, 45, 60, 0, 20])
+		report = Path('report.html').read_text()
+		self.assertIn('February 29', report)
+		self.assertNotIn('Legacy average', report)
+
+	def test_internal_faults_and_shed_meters_need_no_profile(self):
+		Path('reopt_mg/allOutputData.json').unlink()
+		table = self.replay(
+			'001,2020-01-01 01:00,2020-01-01 01:30,30,clinic',
+			'01,2020-01-01 02:00,2020-01-01 02:15,15,004')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 15])
+		self.assertNotIn('Legacy average', Path('report.html').read_text())
+
+	def test_legacy_average_fallback_is_labeled(self):
+		table = self.replay('01,2020-03-01 01:00,2020-03-01 02:30,90,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'][0], 30)
+		self.assertIn('Legacy average survival used for mg', Path('report.html').read_text())
+
+	def test_invalid_hourly_profiles_do_not_silently_use_the_average(self):
+		for hours in ([1], [-1] * 8760, [None] * 8760):
+			Path('reopt_mg/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': hours}))
+			with self.assertRaisesRegex(ValueError, 'resilience_by_time_step'):
+				self.replay('01,2020-03-01 01:00,2020-03-01 02:30,90,clinic')
 
 	def test_no_interrupted_meters(self):
 		table = self.replay('1,2020-01-01 01:00,2020-01-01 02:00,60,  ')
@@ -129,6 +177,7 @@ new object=load.outside bus1=upstream.1
 		self.assertEqual(metrics['CAIDI'], 15)
 
 	def test_reversed_line_and_nested_switch(self):
+		self.data['CRITICAL_LOADS'].append('004')
 		# Reverse the feeder and put the clinic inside a second island.
 		path = Path('circuit.dss')
 		path.write_text(path.read_text().replace('bus1=island.1 bus2=branch.1', 'bus1=branch.1 bus2=island.1')

@@ -920,7 +920,7 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
 		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t lines or transformers in the '
-			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for microgrid loads.')
+			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for critical microgrid loads.')
 	return warnings
 
 

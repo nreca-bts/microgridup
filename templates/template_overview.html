@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
+        <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Overview</title>
         <link rel="stylesheet" href="/static/microgridup.css">
@@ -34,6 +35,12 @@
         </style>
     </head>
     <body>
+        {% if warnings and warnings != 'None' %}
+        <section aria-label="Design warnings">
+            <h3>Design warnings</h3>
+            <pre>{{ warnings | e }}</pre>
+        </section>
+        {% endif %}
         {{chart_html}}
         <div class="tableDiv">
             <h3>Overview of Microgrid Results</h3>
@@ -64,7 +71,7 @@
             {% endif %}
             <h3>Island projects including design, controls and distribution upgrades</h3>
             <table>
-                {% for k in summary.keys() %} <th>{{k}}</th>{% endfor %}
+                <thead><tr>{% for k in summary.keys() %}<th>{{k}}</th>{% endfor %}</tr></thead>
                 {% for i in range(summary["Microgrid Name"] | length) %}
                     <tr>
                         {% for k in summary.keys() %}
@@ -82,10 +89,6 @@
                 <h3>Report Generated</h3>
                 <div class="chunk">{{now}}</div>
                 <!-- <pre>{{now}}</pre> -->
-            </div>
-            <div class="over_block">
-                <h3>User Warnings</h3>
-                <pre>{{warnings}}</pre>
             </div>
             <div class="over_block">
                 <h3>Distribution Upgrades needed to create Microgrids</h3>

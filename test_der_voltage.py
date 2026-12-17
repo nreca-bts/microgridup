@@ -51,8 +51,8 @@ class DERVoltageTests(unittest.TestCase):
 		for nodes, phases in (('.2.0', 1), ('.1.3', 2), ('', 3)):
 			with self.subTest(phases=phases):
 				self.write_circuit(nodes, phases)
-				objects = _build_new_gen_ob_and_shape(self.data, 'test', 'base.dss', self.logger)
-				_make_full_dss(self.mg, objects, 'base.dss', 'result.dss')
+				objects, retired = _build_new_gen_ob_and_shape(self.data, 'test', 'base.dss', self.logger)
+				_make_full_dss(self.mg, objects, 'base.dss', 'result.dss', retired)
 				dss.Text.Command(f'redirect "{Path("result.dss").resolve()}"')
 				dss.Text.Command('set mode=yearly stepsize=1h number=1')
 				dss.Solution.Solve()

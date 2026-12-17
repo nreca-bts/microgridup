@@ -242,164 +242,133 @@ def convert_to_json(all_mg_elements):
 		json[key] = list(all_mg_elements[key])
 	return json
 
-def plot_inrush_data(dssPath, microgrids, out_html, outage_start, outage_end, outage_length, logger, vsource_kw_ratings, motor_perc=0.5):
-	# Grab all elements by mg. 
-	all_mg_elements = get_all_mg_elements(dssPath, microgrids, logger)
-	# print('JSON compatible representation of all_mg_elements (for jinja-ing into the circuit map):',convert_to_json(all_mg_elements))
-	# logger.warning(f'JSON compatible representation of all_mg_elements (for jinja-ing into the circuit map): {convert_to_json(all_mg_elements)}')
-	dssTree = dssConvert.dssToTree(dssPath)
+def _nominal_motor_current(load, motor_perc):
+	"""Nominal line amperes at unity power factor, not locked-rotor current."""
+	phases = int(load.get('phases', 3))
+	kw = float(load.get('kw', 'nan')) * motor_perc
+	kv = float(load.get('kv', 0))
+	if kv <= 0 or kw < 0 or not math.isfinite(kv) or not math.isfinite(kw):
+		return None
+	if phases == 1:
+		return kw / kv
+	if phases == 3:
+		return kw / (math.sqrt(3) * kv)
+	# Two-phase wye loads use the line-to-line kV of the feeder.
+	if phases == 2 and load.get('conn', 'wye').lower() in ('wye', 'y', 'ln'):
+		return kw / (2 * kv / math.sqrt(3))
+	return None
 
-	# Divide up transformers and loads by microgrid.
-	table_data = defaultdict(list)
-	for key in microgrids:
-		table_data['Microgrid ID'].append(key)
 
-		# # of Interruptions --> Number of times gen drops to zero during sim.
-		# new_dss_tree, new_batt_loadshape, cumulative_existing_batt_shapes, all_rengen_shapes, total_surplus, all_loads_shapes_kw = do_manual_balance_approach(outage_start, outage_end, microgrids[key], dssTree, logger)
-		compute_result = compute_manual_balance(outage_start, outage_end, microgrids[key], dssTree, logger)
-		new_dss_tree = apply_manual_balance_to_tree(compute_result, dssTree, logger)   # Need the tree for transformer/load lists below
-		new_batt_loadshape = list(compute_result['new_batt_loadshape_sliced'])
-		cumulative_existing_batt_shapes = list(compute_result['cumulative_existing_batt_shapes'])
-		all_rengen_shapes = list(compute_result['all_rengen_shapes'])
-		all_loads_shapes_kw = compute_result['all_loads_shapes_kw']
-		# Stole a few lines from plot_manual_balance_approach().
-		new_batt_loadshape = list(new_batt_loadshape)
-		cumulative_existing_batt_shapes = list(cumulative_existing_batt_shapes)
-		gen_and_storage_shape = [x-y for x,y in zip(all_rengen_shapes[outage_start:outage_end],new_batt_loadshape)]
-		table_data['# of Interruptions'].append(len(count_interruptions_rengenmg(outage_start, outage_end, outage_length, all_loads_shapes_kw, gen_and_storage_shape)))
-		
-		# Expected In-rush (kW)
-		loads = [obj for obj in new_dss_tree if 'load.' in obj.get('object','') and obj.get('object','').split('.')[1] in microgrids[key]['loads']]
-		transformers = [obj for obj in new_dss_tree if 'transformer.' in obj.get('object','') and obj.get('object','').split('.')[1] in all_mg_elements[key]]
-		expected_inrush = estimate_inrush(loads + transformers, motor_perc)
-		table_data['Expected In-rush (kW)'].append(round(sum(expected_inrush.values()), 3))
+def _outage_balance_summary(result):
+	"""Use the control simulation's already-shed loads and bounded storage dispatch."""
+	window = slice(result['outage_start'], result['outage_end'])
+	demand = result['all_loads_shapes_kw'][window]
+	renewables = result['all_rengen_shapes'][window]
+	# The manual balance uses positive charging and negative discharging.
+	gap = demand - renewables + result['new_batt_loadshape_sliced']
+	return float(np.max(demand)), int(np.count_nonzero(gap > 1e-6))
 
-		# Expected In-rush (kW) from transformers
-		table_data['In-rush (kW) from transformers'].append(round(sum([expected_inrush[ob] for ob in expected_inrush if 'transformer' in ob]), 3))
 
-		# Expected In-rush (kW) from loads
-		table_data['Expected In-rush (kW) from loads'].append(round(sum([expected_inrush[ob] for ob in expected_inrush if 'load' in ob]), 3))
-
-		# In-rush as % of total generation
-		gen_bus = microgrids[key]['gen_bus']
-		all_generation = [ob for ob in new_dss_tree if ob.get('bus1','x.x').split('.')[0] == gen_bus and 'generator' in ob.get('object')]
-		total_generation = 0
-		for ob in all_generation:
-			total_generation += float(ob.get('kw'))
-		if total_generation == 0:
-			table_data['In-rush as % of total generation'].append(None)
+def _outage_voltage_summary(loads, monitors, outage_start, outage_length):
+	"""Minimum monitored phase voltage and contiguous zero-voltage intervals."""
+	# OpenDSS increments before the first solve and continues past hour 8760
+	# when the 24-hour warm-up starts in December for a January outage.
+	first = (outage_start - 24) % 8760 + 25
+	hours = range(first, first + outage_length)
+	minimum = np.full(outage_length, np.inf)
+	for name, load in loads.items():
+		frame = monitors.get('monload-' + name)
+		if frame is None or not frame.index.is_unique:
+			return None
+		# OMF moves a single-phase meter to the corresponding feeder phase.
+		# Multiphase monitors use conductor order. Exclude the wye neutral.
+		phases = int(load.get('phases', 3))
+		nodes = [n for n in load.get('bus1', '').split('.')[1:] if n != '0']
+		if phases == 1 and len(nodes) == 1:
+			columns = [f'V{nodes[0]}(PU)']
 		else:
-			table_data['In-rush as % of total generation'].append(round(100*sum(expected_inrush.values())/total_generation, 3))
+			if load.get('conn', '').lower() in ('delta', 'd', 'll'):
+				phases = min(3, phases + 1)
+			columns = [f'V{n}(PU)' for n in range(1, phases + 1)]
+		samples = frame.reindex(index=hours, columns=columns)
+		voltages = samples.apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
+		if not np.isfinite(voltages).all() or np.any(voltages < 0):
+			return None
+		minimum = np.minimum(minimum, voltages.min(axis=1))
+	if not loads:
+		return None
+	# Count coincident phase and meter losses only once per episode.
+	zero = minimum <= 1e-6
+	episodes = np.count_nonzero(zero & ~np.r_[False, zero[:-1]])
+	return float(minimum.min()), int(episodes)
 
-		# Soft Start load (kW)
-		table_data['Soft Start load (kW)'].append(round(gradual_load_pickup(new_dss_tree, loads, motor_perc), 3))
 
-		# Super-cap Sizing
-		table_data['Super-cap Sizing ($)'].append(round(super_cap_size(sum(expected_inrush.values())), 3))
+def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, outage_length,
+		balances, vsource_kw_ratings, load_csv, motor_perc=0.5):
+	"""Report hourly island voltage and nominal motor current from the control case."""
+	if not 0 <= motor_perc <= 1:
+		raise ValueError('Motor fraction must be between zero and one.')
+	monitors = {}
+	if os.path.isfile(load_csv):
+		try:
+			frame = pd.read_csv(load_csv)
+		except (pd.errors.EmptyDataError, pd.errors.ParserError):
+			frame = pd.DataFrame()
+		if {'hour', 'Name'}.issubset(frame.columns):
+			monitors = {name: group.set_index('hour')
+				for name, group in frame.groupby(frame['Name'].str.casefold())}
+	by_name = {ob['object'][5:].casefold(): ob for ob in tree if ob.get('object', '').startswith('load.')}
+	critical = {name.casefold() for name in critical_loads}
+	outage_rows = []
+	motor_rows = []
+	for mg, values in microgrids.items():
+		names = {name.casefold() for name in values['loads']} & critical
+		loads = {name: by_name[name] for name in sorted(names) if name in by_name}
+		peak_kw, gap_hours = balances[mg]
+		voltage = None
+		if not names:
+			status = 'No critical meters'
+		elif len(loads) != len(names):
+			status = 'Missing critical meter'
+		elif not vsource_kw_ratings.get(mg):
+			status = 'Energy balance only'
+		else:
+			voltage = _outage_voltage_summary(loads, monitors, outage_start, outage_length)
+			status = 'Voltage source' if voltage else 'Incomplete monitors'
+		outage_rows.append({
+			'Microgrid': mg, 'Critical meters': len(names), 'Island model': status,
+			'Peak demand (kW)': f'{peak_kw:.2f}' if names and len(loads) == len(names) else '—',
+			'Renewable + storage shortfall (h)': gap_hours if names and len(loads) == len(names) else '—',
+			'Minimum phase voltage (pu)': f'{voltage[0]:.3f}' if voltage else '—',
+			'Zero-voltage episodes': voltage[1] if voltage else '—',
+		})
+		for name, load in loads.items():
+			current = _nominal_motor_current(load, motor_perc)
+			motor_rows.append({
+				'Microgrid': mg, 'Critical meter': name, 'Phases': load.get('phases', 3),
+				'Nominal kV': load.get('kv', '—'), 'Base load (kW)': load.get('kw', '—'),
+				'Nominal motor current (A)': f'{current:.2f}' if current is not None else '—',
+			})
 
-		# Total fossil surge. Send total fossil kW power per mg to function, return product after multiplication by surge factor. 
-		fossil_gens = [ob for ob in new_dss_tree if ob.get('bus1','x.x').split('.')[0] == gen_bus and 'generator.fossil' in ob.get('object','')]
-		table_data['Total fossil surge (kW)'].append(round(calculate_fossil_surge_power(fossil_gens, vsource_kw_ratings, gen_bus), 3))
-	
-	df = pd.DataFrame(table_data)
-	
-	table_html = '<h1>In-rush Current Report</h1>' + df.to_html(justify='left').replace('border="1"','border="0"')
-	with open(out_html,'w') as outFile:
-		outFile.write('<style>* {font-family:sans-serif}</style>' + '\n' + table_html)
+	with open(out_html, 'w', encoding='utf-8') as report:
+		report.write('<meta charset="utf-8"><style>body{font:14px Arial,sans-serif}table{border-collapse:collapse}'
+			'th,td{padding:4px 10px;text-align:left;border-bottom:1px solid #ddd}</style>')
+		report.write(f'<h2>Critical loads during the {outage_length}-hour outage</h2>')
+		report.write(pd.DataFrame(outage_rows).to_html(index=False, border=0))
+		report.write('<p>Shortfall hours count critical demand above renewable output plus net battery discharge '
+			'before fossil generation. A generator can supply that difference. Each zero-voltage episode is a run '
+			'of hourly samples with at least one critical phase at or below 0.000001 pu. A dash means unavailable.</p>'
+			'<p>Hourly voltage samples cannot establish uninterrupted service. The island voltage source can exceed '
+			'the generator rating. Check the generator loading and voltage plots. Energy-only models do not resolve voltage.</p>')
+		report.write('<h2>Motor current and black-start limits</h2>')
+		if motor_rows:
+			report.write(f'<p>Assume {motor_perc:.0%} of each critical meter’s DSS base kW is motor load at unity power factor. '
+				'Currents are per line at nominal voltage with balanced loading.</p>')
+			report.write(pd.DataFrame(motor_rows).to_html(index=False, border=0))
+		report.write('<p>Starting current and supercapacitor cost are unavailable. Black-start analysis needs '
+			'motor locked-rotor currents, transformer magnetization data, startup timing and a transient voltage study. '
+			'Storage sizing also needs the duration of the power deficit and the allowable voltage drop.</p>')
 
-def estimate_inrush(list_of_transformers_and_loads, motor_perc=0.5):
-	inrush = {}
-	for obj in list_of_transformers_and_loads:
-		if 'transformer.' in obj.get('object',''):
-			inrush[obj.get('object')] = calc_transformer_inrush(obj)
-		elif 'load.' in obj.get('object',''):
-			inrush[obj.get('object','')] = calc_motor_inrush(obj, motor_perc)
-	return inrush
-
-def calculate_fossil_surge_power(fossil_gens, vsource_kw_ratings, gen_bus, surge_factor=2.5):
-	# Short burst of power from fossil units. Need a total fossil surge display = 2.5 x total fossil unit power on the microgrid.
-	total_kW = 0
-	for obj in fossil_gens:
-		total_kW += float(obj.get('kw',''))
-	for obj in vsource_kw_ratings:
-		if gen_bus in obj:
-			total_kW += float(vsource_kw_ratings[obj])
-	return total_kW * surge_factor
-
-def super_cap_size(magnitude_kw, p=2.5):
-	# Assume price of $2.50/Watt. Ignore duration for now. Return price. f(m) = p * magnitude
-	p_kw = p * 1000
-	return magnitude_kw * p_kw
-
-def gradual_load_pickup(dssTree, loads, motor_perc=0.5):
-	# Assume some order of switching on, assume none of the inrushes overlap but the steady state powerflows do, calculate max power during this process.
-	# Assume all transformers must be powered when 1 mg is powered.
-	loads.sort(key=lambda x:float(x.get('kw')))
-	max_load_obj = loads[-1]
-	all_transformer_inrush = calc_all_transformer_inrush(dssTree)
-	max_load_inrush = calc_motor_inrush(max_load_obj, motor_perc=0.5)
-	return max_load_inrush + sum(all_transformer_inrush.values())
-
-def calc_transformer_inrush(dssTransformerDict, default_resistance_transformer='[0.55,0.55]'):
-	'''Formula source: https://www.electrical4u.net/transformer/transformer-inrush-current-calculator-with-formula/'''
-	# TO DO: figure out if inrushes should be calculated separately for each winding. Current calculates separately but then adds together for one inrush per transformer. 
-	# I(peak)(amps) = 1.414 Vm / R(ohms) 
-	inrush_amps = 0
-	for idx in range(len(dssTransformerDict.get('kvs')[1:-1].split(','))):
-		voltage = float(dssTransformerDict.get('kvs')[1:-1].split(',')[idx])
-		resistance = float(dssTransformerDict.get('%rs',default_resistance_transformer)[1:-1].split(',')[idx]) * float(dssTransformerDict.get('kvas')[1:-1].split(',')[idx])
-		inrush_amps += math.sqrt(2) * voltage / resistance 
-	return inrush_amps
-
-def calc_all_transformer_inrush(dssTree):
-	transformer_inrushes = {}
-	for obj in dssTree:
-		if 'transformer.' in obj.get('object',''):
-			inrush = calc_transformer_inrush(obj)
-			transformer_inrushes[obj.get('object')] = inrush
-	return transformer_inrushes
-
-def calc_motor_inrush(dssLoadDict, motor_perc=0.5):
-	'''Formula source: http://waterheatertimer.org/calculate-inrush-for-3-phase-motor.html'''
-	voltage = float(dssLoadDict.get('kv'))
-	power = float(dssLoadDict.get('kw'))
-	if dssLoadDict.get('phases') == 3:
-		inrush = power / (math.sqrt(3) * voltage)
-	else:
-		inrush = power / voltage
-		# TO DO: make sure single phase motor loads are calculated the same as three phase loads but without root 3 factor.
-	# I(amps) = P(w) / (sqrt(3)*E(volts))
-	return inrush * motor_perc
-
-def calc_all_motor_inrush(dssTree, motor_perc=0.5):
-	motor_inrushes = {}
-	for obj in dssTree:
-		if 'load.' in obj.get('object',''):
-			inrush = calc_motor_inrush(obj, motor_perc)
-			motor_inrushes[obj.get('object')] = inrush
-	return motor_inrushes
-
-def count_interruptions_rengenmg(outage_start, outage_end, outage_length, all_loads_shapes_kw, gen_and_storage_shape):
-	# Count instances where gen_and_storage_shape fail to align with all_loads_shapes_kw.
-	demand = all_loads_shapes_kw[outage_start:outage_end]
-	supply = gen_and_storage_shape
-
-	interruptions = []
-	iS, iE = 0, 0
-	idx = 0
-	try: #HACK: not working for Eglin.
-		while idx < outage_length:
-			if supply[idx] < demand[idx]:
-				iS = idx
-				while idx < outage_length and supply[idx] < demand[idx]:
-					idx += 1
-				iE = idx
-				interruptions.append((iS,iE))
-			else:
-				idx += 1
-	except:
-		pass
-	return interruptions
 
 def _parse_mult_field(dss_tree, mult_name):
     '''
@@ -871,11 +840,11 @@ def _warn_generator_limits(mg, name, duty, rating, logger):
 	issues = []
 	if over.size:
 		issues.append(f'Output exceeded the {rating} kW rating in {over.size} outage {"hour" if over.size == 1 else "hours"}. '
-			f'Peak output was {over.max()} kW, an excess of {over.max() - rating} kW. '
+			f'Peak output was {round(float(over.max()), 5)} kW, an excess of {round(float(over.max() - rating), 5)} kW. '
 			'Check dispatch or add capacity.')
 	if reverse.size:
 		issues.append(f'The simulation required reverse power in {reverse.size} outage {"hour" if reverse.size == 1 else "hours"}. '
-			f'Peak absorption was {reverse.max()} kW. Check curtailment, storage or generator dispatch.')
+			f'Peak absorption was {round(float(reverse.max()), 5)} kW. Check curtailment, storage or generator dispatch.')
 	if issues and logger:
 		message = f'{mg} generator {name} cannot follow the simulated outage dispatch. ' + ' '.join(issues)
 		if os.path.exists('user_warnings.txt'):
@@ -1607,6 +1576,7 @@ def play(data, outage_start, outage_length, logger):
 	rengen_fnames = []
 	meters = {name for mg in microgrids.values() for name in mg['loads']}
 	_shed_loads(dssTree, meters, data['CRITICAL_LOADS'], outage_start, outage_end)
+	outage_balances = {}
 	# Add per-microgrid objects, edits and actions.
 	for mg_name, mg in microgrids.items():
 		# - Have all microgrids switch out of the circuit during fault.
@@ -1655,6 +1625,7 @@ def play(data, outage_start, outage_length, logger):
 			manual_balance_approach = True
 		# Retain the dispatch of earlier islands when adding the next one.
 		compute_result = compute_manual_balance(outage_start, outage_end, mg, dssTree, logger)
+		outage_balances[mg_name] = _outage_balance_summary(compute_result)
 		dssTree = apply_manual_balance_to_tree(compute_result, dssTree, logger)
 		new_batt_loadshape = compute_result['new_batt_loadshape_sliced']
 		cumulative_existing_batt_shapes = compute_result['cumulative_existing_batt_shapes']
@@ -1732,7 +1703,8 @@ def play(data, outage_start, outage_length, logger):
 		make_chart_from_csv(f'{FPREFIX}_load.csv', ['V1(PU)','V2(PU)','V3(PU)'], year, microgrids, "Load Voltage", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
 	if os.path.exists(f'{absolute_model_directory}/{FPREFIX}_control.csv'):
 		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
-	plot_inrush_data(path_to_dss, microgrids, f'{FPREFIX}_inrush_plot.html', outage_start, outage_end, outage_length, logger, vsource_kw_ratings=vsource_kw_ratings)
+	plot_inrush_data(new_dss_tree, microgrids, data['CRITICAL_LOADS'], f'{FPREFIX}_inrush_plot.html',
+		outage_start, outage_length, outage_balances, vsource_kw_ratings, f'{FPREFIX}_load.csv')
 	# Make land use chart.
 	make_land_use_chart(microgrids, f'{FPREFIX}_land_use_chart.html', fossil_kw_ratings, vsource_kw_ratings, rengen_kw_ratings, 
 	batt_kwh_ratings, diesel_dict, natural_gas_dict)
@@ -1773,7 +1745,7 @@ def play(data, outage_start, outage_length, logger):
 	for rengen_name in rengen_fnames:
 		# insert renewable manual balance plots.
 		output_slug += f'<iframe src="{rengen_name}"></iframe>'
-	output_slug += f'<iframe src="{FPREFIX}_inrush_plot.html" style="height: 250px"></iframe>'
+	output_slug += f'<iframe src="{FPREFIX}_inrush_plot.html" style="height: 700px"></iframe>'
 	output_slug += f'<iframe src="{FPREFIX}_land_use_chart.html" style="height: 300px"></iframe>'
 	output_slug += f'<iframe src="{FPREFIX}_sizing_chart.html" style="height: 300px"></iframe>'
 	with open('output_control.html','w') as outFile:

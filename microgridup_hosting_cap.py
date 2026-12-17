@@ -38,8 +38,8 @@ def run(data, mg_name, input_dss_filename, output_dss_filename, logger):
 	assert isinstance(output_dss_filename, str)
 	assert isinstance(logger, logging.Logger)
 	microgrid = data['MICROGRIDS'][mg_name]
-	gen_obs = _build_new_gen_ob_and_shape(data, mg_name, input_dss_filename, logger)
-	_make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename)
+	gen_obs, retired_batteries = _build_new_gen_ob_and_shape(data, mg_name, input_dss_filename, logger)
+	_make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, retired_batteries)
 	# Generate microgrid control hardware costs.
 	_mg_add_cost(data, mg_name, input_dss_filename, logger)
 	_microgrid_report_csv(data, mg_name, f'ultimate_rep_{output_dss_filename}.csv', logger)
@@ -234,7 +234,7 @@ def _storage_multiplier(dispatch, rated_kw, mg_name, logger):
 
 
 def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
-	"""Write generation.csv for all units and return the new OpenDSS objects.
+	"""Write generation.csv and return the new OpenDSS objects and retired battery names.
 
 	Generator loadshapes use actual kW. Storage FOLLOW multipliers are signed
 	fractions of the inverter nameplates, positive on discharge.
@@ -291,7 +291,7 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	# REopt reports a single AC-side kW schedule for all storage in this MG.
 	power_kw = sizes['battery_pow_total']
 	energy_kwh = sizes['battery_cap_total']
-	new_kw, new_kwh, _, _ = _battery_installation(
+	new_kw, new_kwh, installed_kw, installed_kwh = _battery_installation(
 		power_kw, energy_kwh, sizes['battery_pow_existing'], sizes['battery_cap_existing'])
 	batteries = {name: float(tree[f'storage.{name}']['kwrated'])
 		for name in existing if name.startswith('battery_')}
@@ -302,6 +302,9 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 			dispatch -= _dispatch_series(output, f'power{source}ToBattery1', optional=True)
 
 	replacement = sizes['battery_pow_new'] > 0
+	# A zero grid-connected schedule can mean standby service. Retire existing
+	# batteries only when the design replaces them or selects no storage.
+	retired_batteries = set(batteries) if replacement or (installed_kw == 0 and installed_kwh == 0) else set()
 	if new_kw > 0:
 		name = f'battery_{gen_bus}'
 		new_objects.append({
@@ -327,7 +330,7 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 			with open("user_warnings.txt", "a") as file:
 				file.write(warning)
 	pd.DataFrame(shapes).to_csv('generation.csv', index=False)
-	return new_objects
+	return new_objects, retired_batteries
 
 
 def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
@@ -396,7 +399,7 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	return {'gen_bus': gen_bus, 'phases': sorted(load_phase_list), 'kv': kv}
 
 
-def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename):
+def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, retired_batteries=()):
 	'''
 	insert generation objects into dss.
 	ASSUMPTIONS: 
@@ -411,6 +414,7 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename):
 	:type input_dss_filename: str
 	:param output_dss_filename: the name of the DSS file that contains the state of the circuit after the new REopt-recommended DSS generation objects
 		have been added
+	:param retired_batteries: existing batteries excluded by the storage installation decision
 	:rtype: None
 	'''
 	assert isinstance(microgrid, MappingProxyType)
@@ -559,11 +563,9 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename):
 				elif ob_name in microgrid['gen_obs_existing']:
 					# Storage FOLLOW uses signed fractions of kWrated, not actual kW.
 					ob.update({'dispmode': 'follow', 'yearly': shape_name, '%idlingkw': '0'})
-					# HACK implemented here to erase unused existing batteries from the dss file
-					# if the loadshape of an existing battery is populated as zeros in build_new_gen_ob_and_shape(), this object is not in use and should be erased along with its loadshape
-					if gen_df[ob_name].eq(0).all():
+					if ob_name in retired_batteries:
 						ob_deletion_list.append(ob_string)
-					# if loadshape object already exists and is not zeros, overwrite the 8760 hour data in ['mult']
+					# Overwrite any placeholder profile added while processing earlier microgrids.
 					# ASSUMPTION: Existing generators in gen_obs_existing will be reconfigured to be controlled by new microgrid
 					elif f'loadshape.{shape_name}' in load_map:
 						# print("4b_storage:", ob_name)
@@ -730,7 +732,7 @@ def _get_microgrid_load_series(data, mg_name, reopt_dirname, logger):
 def _battery_installation(power_kw, energy_kwh, existing_kw, existing_kwh):
 	'''Return new and in-service kW and kWh, matching _build_new_gen_ob_and_shape.'''
 	if power_kw <= 0 and energy_kwh <= 0:
-		# _make_full_dss removes idle storage from the simulated circuit.
+		# The design selects no storage.
 		return 0, 0, 0, 0
 	if power_kw > existing_kw:
 		# A higher-power system replaces the old battery, which is taken out of service.

@@ -10,7 +10,9 @@ import unittest
 import numpy as np
 import opendssdirect as dss
 import pandas as pd
+from omf.solvers.opendss import dssConvert
 
+from microgridup_control import apply_manual_balance_to_tree, compute_manual_balance
 from microgridup_hosting_cap import _build_new_gen_ob_and_shape, _make_full_dss
 
 
@@ -52,8 +54,14 @@ class DispatchShapeTests(unittest.TestCase):
 			'loads': ['demand'], 'gen_bus': 'mg', 'gen_obs_existing': [*self.batteries, *generators],
 		})
 		data = MappingProxyType({'MICROGRIDS': {'test': self.mg}})
-		self.added = _build_new_gen_ob_and_shape(data, 'test', 'base.dss', logging.getLogger(__name__))
+		self.added, self.retired = _build_new_gen_ob_and_shape(data, 'test', 'base.dss', logging.getLogger(__name__))
 		return pd.read_csv('generation.csv')
+
+	def assemble(self):
+		Path('loads.csv').write_text('demand\n' + '100\n' * 8760)
+		Path('production_factor_series.csv').write_text('pv_production_factor_series\n0\n')
+		_make_full_dss(self.mg, self.added, 'base.dss', 'result.dss', self.retired)
+		return dssConvert.dssToTree('result.dss')
 
 	def test_small_economic_size_uses_the_actual_fleet_nameplate(self):
 		shapes = self.build()
@@ -72,9 +80,7 @@ class DispatchShapeTests(unittest.TestCase):
 		existing_kw = sum(shapes[name] * rated for name, rated in self.batteries.items())
 		np.testing.assert_allclose(existing_kw, hourly(6, -4))
 		np.testing.assert_allclose(shapes.battery_mg * 20, hourly(3, -2))
-		Path('loads.csv').write_text('demand\n100\n100\n')
-		Path('production_factor_series.csv').write_text('pv_production_factor_series\n0\n')
-		_make_full_dss(self.mg, self.added, 'base.dss', 'result.dss')
+		self.assemble()
 		dss.Text.Command(f'redirect "{Path("result.dss").resolve()}"')
 		dss.Text.Command('set mode=yearly stepsize=1h number=1')
 		for expected in (9, -6):
@@ -94,12 +100,35 @@ class DispatchShapeTests(unittest.TestCase):
 		np.testing.assert_allclose(shapes.battery_mg * 30, hourly(25, -10))
 		for name in self.batteries:
 			self.assertFalse(shapes[name].any())
+		storage = [ob['object'] for ob in self.assemble() if ob.get('object', '').startswith('storage.')]
+		self.assertEqual(storage, ['storage.battery_mg'])
 
 	def test_unused_storage_needs_no_dispatch_arrays(self):
 		self.output = {'powerBattery1': 0, 'capacityBattery1': 0}
 		shapes = self.build()
 		self.assertEqual(list(shapes), list(self.batteries))
 		self.assertFalse(shapes.to_numpy().any())
+		self.assertFalse(any(ob.get('object', '').startswith('storage.') for ob in self.assemble()))
+
+	def test_standby_storage_with_zero_grid_dispatch_can_supply_an_outage(self):
+		self.output.update(powerBattery1=20, capacityBattery1=100,
+			powerBatteryToLoad1=hourly(), powerGridToBattery1=hourly())
+		self.assertFalse(self.build().to_numpy().any())
+		tree = self.assemble()
+		logger = logging.getLogger(__name__)
+		result = compute_manual_balance(1, 2, self.mg, tree, logger)
+		self.assertEqual((result['batt_kw'], result['batt_kwh']), (20, 100))
+		dssConvert.treeToDss(apply_manual_balance_to_tree(result, tree, logger), 'control.dss')
+		dss.Text.Command(f'redirect "{Path("control.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		for expected in (0, 20, 0):
+			dss.Solution.Solve()
+			self.assertTrue(dss.Solution.Converged())
+			actual = 0
+			for name in self.batteries:
+				self.assertGreater(dss.Circuit.SetActiveElement('storage.' + name), 0)
+				actual -= sum(dss.CktElement.Powers()[::2])
+			self.assertAlmostEqual(actual, expected, delta=0.01)
 
 	def test_rounding_cannot_command_more_than_rated_power(self):
 		self.output.update(powerBattery1=20, capacityBattery1=100,

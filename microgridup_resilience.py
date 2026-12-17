@@ -1,5 +1,8 @@
 import random, json, os, csv
 from calendar import isleap
+from html import escape
+from math import isfinite
+from pathlib import Path
 from random import randint
 from datetime import datetime as dt
 from datetime import timedelta as td
@@ -29,6 +32,36 @@ def _internal_components(tree, microgrids):
 		components[name] = {key for key, (source, target) in edges.items()
 			if key not in switches.values() and source in buses and target in buses}
 	return components
+
+
+def _critical_survival_profile(name):
+	"""Return REopt hours of critical service for each start hour and flag legacy averages."""
+	def valid(hours):
+		return type(hours) in (int, float) and isfinite(hours) and hours >= 0
+
+	folder = Path(f'reopt_{name}')
+	path = folder / 'resultsResilience.json'
+	if path.is_file():
+		results = json.loads(path.read_text())
+		if not isinstance(results, dict):
+			raise ValueError(f'{path} must contain a JSON object with REopt resilience results.')
+		if 'resilience_by_time_step' in results:
+			values = results['resilience_by_time_step']
+			if not isinstance(values, list) or len(values) != 8760 or not all(map(valid, values)):
+				raise ValueError(f'{path} must contain 8760 finite, nonnegative hours in resilience_by_time_step.')
+			return values, False
+	# Older saved projects may only have the annual mean.
+	average = json.loads((folder / 'allOutputData.json').read_text()).get('avgOutage1')
+	if not valid(average):
+		raise ValueError(f'Microgrid {name} has neither hourly survival data nor a valid avgOutage1.')
+	return [average] * 8760, True
+
+
+def _start_hour(timestamp):
+	"""Return the zero-based local hour in a nonleap year, mapping February 29 to February 28."""
+	day = 28 if (timestamp.month, timestamp.day) == (2, 29) else timestamp.day
+	days = (dt(2001, timestamp.month, day) - dt(2001, 1, 1)).days
+	return days * 24 + timestamp.hour
 
 
 def _sustained_minutes(events):
@@ -91,11 +124,9 @@ def main(in_csv, data, in_dss, out_html):
 	noncritical_mg = atomic_outages[(atomic_outages['Criticality'] == False) & (~pd.isna(atomic_outages['Microgrid']))]
 	critical_without_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (pd.isna(atomic_outages['Microgrid']))]
 	critical_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (~pd.isna(atomic_outages['Microgrid']))]
-	# Adjust each meter according to fault location and its island's average survival time.
-	mg_average_hours_survived = {}
-	for mg_name in data['MICROGRIDS'].keys():
-		with open(f'reopt_{mg_name}/allOutputData.json') as f:
-			mg_average_hours_survived[mg_name] = json.load(f)['avgOutage1']
+	# The control simulation sheds noncritical loads. REopt's survival profile only covers critical loads.
+	profiles = {}
+	legacy = []
 	tree = dssConvert.dssToTree(in_dss)
 	internal = _internal_components(tree, data['MICROGRIDS'])
 
@@ -105,8 +136,15 @@ def main(in_csv, data, in_dss, out_html):
 		mg = series['Microgrid']
 		if series['ComponentAff'].casefold() in internal[mg]:
 			return series
-		# For external faults, supply each meter until its microgrid's survival time runs out.
-		start = series['Start'] + pd.Timedelta(hours=mg_average_hours_survived[mg])
+		if mg not in profiles:
+			profiles[mg], used_average = _critical_survival_profile(mg)
+			if used_average:
+				legacy.append(mg)
+		# Coverage starts at the actual fault timestamp, using REopt's containing-hour estimate.
+		hours = profiles[mg][_start_hour(series['Start'])]
+		if hours == 0:
+			return series
+		start = series['Start'] + pd.Timedelta(hours=hours)
 		if start >= series['Finish']:
 			series['ComponentAff'] = None
 		else:
@@ -114,10 +152,8 @@ def main(in_csv, data, in_dss, out_html):
 			series['Duration_min'] = (series['Finish'] - start).total_seconds() / 60
 		return series
 
-	noncritical_mg = noncritical_mg.apply(adjust_outage_duration, axis=1)
 	critical_mg = critical_mg.apply(adjust_outage_duration, axis=1)
 	# Remove interruptions that were fully mitigated.
-	noncritical_mg = noncritical_mg[~pd.isna(noncritical_mg['ComponentAff'])]
 	critical_mg = critical_mg[~pd.isna(critical_mg['ComponentAff'])]
 	# A load may also have edit commands. Count its definition only once.
 	load_count = len({x['object'] for x in tree if x.get('!CMD') == 'new' and x.get('object', '').startswith('load.')})
@@ -219,10 +255,15 @@ def main(in_csv, data, in_dss, out_html):
 <html><head><meta charset="utf-8"><title>Historical outage replay</title>
 <style>body {font-family: sans-serif} table {border-collapse: collapse} th, td {padding: .4em}</style>
 </head><body>
+<p>Noncritical loads are shed. Meters outside an island stay interrupted, as do critical loads affected by a fault inside their island.
+For external faults, critical loads receive REopt survival hours from the recorded start month, day and hour.
+February 29 uses February 28. Coverage begins at the recorded minute and second.</p>
 <p>Each meter counts once per event. Sustained interruptions exceed 200 seconds.
 SAIDI and CAIDI use minutes, SAIFI and MAIFI use interruptions per customer, and ASAI is the fraction of time service was available.
 The timeline includes momentary interruptions. Each interruption counts in its start month and year.</p>
 """)
+		if legacy:
+			report.write(f'<p>Legacy average survival used for {escape(", ".join(sorted(legacy)))} because hourly profiles were unavailable.</p>')
 		report.write('\n'.join([caidi_groupings_html, years_grouping_html, outage_timeline_html, table_html, '</body></html>']))
 
 

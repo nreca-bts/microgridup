@@ -819,15 +819,31 @@ Control tab says so instead. The Control tab includes graphics depicting:
   needed, which impacts price as well as land required to develop the
   microgrid.
 
-- Inrush Current Report— predicted inrush current required to black
-  start each microgrid. In the case of a renewable-only microgrid,
-  inrush cannot be supplied by generators or economically via storage,
-  so MicrogridUP calculates a capacitor bank size and adds it to the
-  total cost of the microgrid. Inrush calculations use circuit
-  information from the user inputs.
+- The control report lists the minimum monitored voltage on critical
+  loads and the hours when renewables and storage alone fall short.
+  The simultaneous control outage uses the first island's sizing
+  window. An ideal source can absorb excess output or supply more than its
+  rating. Check the Overview warnings for these hours before accepting
+  a design. A renewable-only manual power balance cannot verify voltage.
+
+- The motor current table estimates nominal line current in amperes,
+  assuming 50% motor load and unity power factor. Hourly power flow
+  cannot determine black-start inrush or size a capacitor bank. Those
+  estimates require starting currents, start sequencing and transient
+  voltage limits.
 
 <img src="./media/image14.png"/>
 <caption><p>Figure 4. Screenshot of sample graphs from Control tab</p></caption>
+
+### Historical outage replay
+
+The replay assumes noncritical meters are shed. For an external fault it
+credits each assigned critical meter with the island's simulated survival
+at the fault's starting month, day and hour. February 29 uses February 28.
+A fault inside an island receives no local generation credit. Older runs
+without an hourly survival series use their reported mean and the report
+identifies those cases. Check unknown component warnings before relying
+on the comparison.
 
 ### Microgrids
 
