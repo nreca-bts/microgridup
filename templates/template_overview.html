@@ -37,6 +37,17 @@
         {{chart_html}}
         <div class="tableDiv">
             <h3>Overview of Microgrid Results</h3>
+            <p>Each island uses its assigned meters. Summary peaks use the combined hourly profiles.
+                {% if summary['Microgrid Name']|length > 2 %}Each island has a separate bill in the model.
+                The shared-meter portfolio NPV requires a joint dispatch and is omitted.{% endif %}</p>
+            {% if central_available %}
+            <p><b>mgCentral</b> pools the assigned loads and existing equipment for one outage at the combined critical peak.
+                It uses one set of resource limits and the first island’s weather. This sizing estimate excludes
+                switching, network feasibility and distribution upgrade costs.</p>
+            {% endif %}
+            {% if economic_available %}
+            <p><b>mgEconomic</b> optimizes the full site without an outage requirement. Use it only to assess bill savings.</p>
+            {% endif %}
             <table>
                 {% for k in summary.keys() %} <th>{{k}}</th>{% endfor %}
                 {% for i in range(summary["Microgrid Name"] | length) %}
@@ -44,7 +55,7 @@
                         {% for k in summary.keys() %}
                             {% if summary[k][i] is string %}<td>{{ summary[k][i] }}</td>
                             {% elif summary[k][i] is not none %}<td>{{ '{:,}'.format(summary[k][i]) }}</td>
-                            {% else %}<td>{{ summary[k][i] }}</td>
+                            {% else %}<td>&mdash;</td>
                             {% endif %}
                         {% endfor %}
                     </tr>

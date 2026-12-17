@@ -57,9 +57,9 @@ new object=generator.solar_634_existing bus1=634.1 phases=1 kv=0.277 kw=440 pf=1
 new object=storage.battery_634_existing bus1=634.1 phases=1 kv=0.277 kwrated=79 kwhstored=307 kwhrated=307 dispmode=default %charge=100 %discharge=100 %effcharge=100 %effdischarge=100 %idlingkw=1 %r=0 %x=50
 
 ! microgrid m1 generator definitions
-new object=generator.solar_675_existing bus1=675.1.2.3 phases=3 kv=2.4 kw=800 pf=1
-! new object=generator.fossil_675_existing bus1=675.1.2.3 phases=3 kw=265 pf=1 kv=2.4 xdp=0.27 xdpp=0.2 h=2
-! new object=storage.battery_675_existing bus1=675.1.2.3 phases=3 kv=2.4 kwrated=198 kwhstored=553 kwhrated=553 dispmode=default %charge=100 %discharge=100 %effcharge=100 %effdischarge=100 %idlingkw=1 %r=0 %x=50
+new object=generator.solar_675_existing bus1=675.1.2.3 phases=3 kv=4.16 kw=800 pf=1
+! new object=generator.fossil_675_existing bus1=675.1.2.3 phases=3 kw=265 pf=1 kv=4.16 xdp=0.27 xdpp=0.2 h=2
+! new object=storage.battery_675_existing bus1=675.1.2.3 phases=3 kv=4.16 kwrated=198 kwhstored=553 kwhrated=553 dispmode=default %charge=100 %discharge=100 %effcharge=100 %effdischarge=100 %idlingkw=1 %r=0 %x=50
 
 ! microgrid m2 generator definitions
 ! new object=generator.solar_684_existing bus1=684.3 kv=2.4 kw=432 pf=1

@@ -244,6 +244,43 @@ def run_reopt(data, logger, invalidate_cache):
 			raise Exception('\n'.join(errors)) from unexpected_error
 
 
+def create_central_microgrid(data, logger, invalidate_cache):
+	'''Run one pooled resilience benchmark for the same loads and assets as the islands.
+
+	Use the first generator bus for weather and the pooled critical peak for outage
+	timing. This is a sizing comparison only, not a proposed switching configuration.
+	Return True when the comparison is available for the report.
+	'''
+	microgrids = data['MICROGRIDS']
+	if len(microgrids) < 2:
+		return False
+	if any(name.lower() == 'mgcentral' for name in microgrids):
+		microgridup._warn_user('Skipping the central comparison because an island already uses the name mgCentral.', logger)
+		return False
+	first_name = next(iter(microgrids))
+	common_inputs = _get_mg_specific_reopt_inputs(data, first_name)
+	if any(_get_mg_specific_reopt_inputs(data, name) != common_inputs for name in microgrids):
+		microgridup._warn_user('Skipping the central comparison because the islands have different REopt settings. A single pooled design cannot apply all the overrides.', logger)
+		return False
+	first = microgrids[first_name]
+	central = MappingProxyType({
+		'loads': tuple(dict.fromkeys(load for mg in microgrids.values() for load in mg['loads'])),
+		'gen_obs_existing': tuple(dict.fromkeys(gen for mg in microgrids.values() for gen in mg['gen_obs_existing'])),
+		'gen_bus': first['gen_bus'],
+		'parameter_overrides': first['parameter_overrides'],
+	})
+	central_data = MappingProxyType({**data, 'MICROGRIDS': MappingProxyType({'mgCentral': central})})
+	try:
+		# A previous failed comparison may have left an incomplete cache directory.
+		cached = Path('reopt_mgCentral/cleanMicrogridDesign.html').is_file()
+		_run(central_data, 'mgCentral', logger, invalidate_cache or not cached)
+	except ReoptRunError as error:
+		logger.warning('Central comparison failed: %s', error)
+		microgridup._warn_user('REopt could not solve the central comparison. See logs.log for details. The individual island results are still available.', logger)
+		return False
+	return True
+
+
 def create_economic_microgrid(data, logger, invalidate_cache):
 	'''
 	Simulate an extra "economic" microgrid to see if there's additional peak-shaving potential
@@ -262,7 +299,8 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 	assert isinstance(data, MappingProxyType)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
-	if not Path('reopt_mgEconomic').exists() or invalidate_cache:
+	if not Path('reopt_mgEconomic/cleanMicrogridDesign.html').is_file() or invalidate_cache:
+		shutil.rmtree('reopt_mgEconomic', ignore_errors=True)
 		economic_microgrid = {
 			'loads': [],
 			'gen_obs_existing': [],
@@ -345,6 +383,7 @@ def _multiprocessing_run(data, mg_name, logger, invalidate_cache):
 	This function calls _run() with the expected argument types
 	'''
 	immutable_data = microgridup.get_immutable_dict(data)
+	logger = microgridup.setup_logging('logs.log', mg_name)
 	_run(immutable_data, mg_name, logger, invalidate_cache)
 
 
@@ -366,7 +405,6 @@ def _run(data, mg_name, logger, invalidate_cache):
 	assert isinstance(mg_name, str)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
-	logger = microgridup.setup_logging('logs.log', mg_name)
 	# - Our convention for reopt folder names could change, so keep this variable even though it's effectively a constant right now
 	reopt_dirname = f'reopt_{mg_name}'
 	if os.path.isdir(reopt_dirname) and not invalidate_cache:
@@ -442,13 +480,8 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 
 def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger):
 	'''
-	- Write loadShape.csv. loadShape.csv contains a single column that is the sum of every load that is in loads.csv (i.e. it is the sum of all the
-	  loads across entire installation)
-		- Previously, loadShape.csv used to contain a single column that was only the sum of the loads (both critical and non-critical) in the given
-		  microgrid
-	- Set allInputData['loadShape'] equal to the contents of loadShape.csv
-	- Set allInputData['criticalLoadShape'] equal to the sum of the columns in loads.csv that correspond to critical loads in the given microgrid
-		- Previously, allInputData['criticalLoadFactor'] was used instead, but this parameter is no longer used
+	Use the meters assigned to this island for both normal operation and outage sizing.
+	Crediting a feeder's entire normal load to each island duplicates bill savings.
 
 	:param data: the data
 	:type data: MappingProxyType (an immutable dict)
@@ -465,12 +498,12 @@ def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger
 	assert isinstance(reopt_dirname, str)
 	assert isinstance(logger, logging.Logger)
 	load_df = pd.read_csv('loads.csv')
-	# - Remove any columns that contain hourly indicies instead of kW values
-	load_df = load_df.iloc[:, load_df.apply(is_not_timeseries_column).to_list()]
-	# - Write loadShape.csv
-	load_shape_series = load_df.apply(sum, axis=1)
-	# TEMPORARY: clamp negative load values to 0 to diagnose REopt infeasibility
-	load_shape_series = load_shape_series.clip(lower=0)
+	# OpenDSS names are case insensitive. Selecting by meter also excludes any time index.
+	load_df.columns = load_df.columns.str.lower()
+	assigned = list(dict.fromkeys(name.lower() for name in data['MICROGRIDS'][mg_name]['loads']))
+	critical = {name.lower() for name in data['CRITICAL_LOADS']}
+	column_selection = [name for name in assigned if name in critical]
+	load_shape_series = load_df[assigned].sum(axis=1).clip(lower=0)
 	load_shape_series.to_csv(reopt_dirname + '/loadShape.csv', header=False, index=False)
 	# - <reopt_dirname>/allInputData.json was already created by microgridDesign.new, so read it
 	with open(reopt_dirname + '/allInputData.json') as f:
@@ -478,19 +511,7 @@ def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger
 	allInputData['fileName'] = 'loadShape.csv'
 	with open(reopt_dirname + '/loadShape.csv') as f:
 		allInputData['loadShape'] = f.read()
-	# - Write criticalLoadshape.csv
-	# Convert dataframe column names to lowercase for consistent lookup
-	load_df.columns = [str(x).lower() for x in load_df.columns]
-	column_selection = []
-	for load_name in data['MICROGRIDS'][mg_name]['loads']:
-		if load_name in data['CRITICAL_LOADS']:
-			column_selection.append(load_name.lower())
-	# - /jsonToDss writes load names as they are to the DSS file, which is fine since OpenDSS is case-insensitive. However, our microgrid generation
-	#   code always outputs microgrid load names in lowercase, so I have to convert the DataFrame column names to lowercase if I want to access data
-	#   in the microgrid object without crashing due to a key error
-	critical_load_shape_series = load_df[column_selection].apply(sum, axis=1)
-	# TEMPORARY: clamp negative critical load values to 0 to diagnose REopt infeasibility
-	critical_load_shape_series = critical_load_shape_series.clip(lower=0)
+	critical_load_shape_series = load_df[column_selection].sum(axis=1).clip(lower=0)
 	critical_load_shape_series.to_csv(reopt_dirname + '/criticalLoadShape.csv', header=False, index=False)
 	with open(reopt_dirname + '/criticalLoadShape.csv') as f:
 		allInputData['criticalLoadShape'] = f.read()
@@ -513,22 +534,13 @@ def _set_allinputdata_outage_parameters(reopt_dirname, outage_duration):
 	assert isinstance(outage_duration, int)
 	with open(reopt_dirname + '/allInputData.json') as f:
 		allInputData = json.load(f)
-	# - Set the REopt outage to be centered around the max load in the loadshape
+	# REopt uses one-based inclusive hours. Keep the full duration at either year boundary.
 	mg_load_series = pd.read_csv(f'{reopt_dirname}/criticalLoadShape.csv', header=None)[0]
-	max_load_index = int(mg_load_series.idxmax())
-	# - Set the outage timing such that half of the outage occurs before the hour of the max load and half of the outage occurs after the hour of the
-	#   max load
-	if max_load_index + outage_duration/2 > 8760:
-		# - REopt seems not to allow an outage DURING the last hour of the year
-		#   - E.g. 8760 - 48 = 8712. ["outage_start_time_step"] = 8712 and ["outage_end_time_step"] = 8760, so the outage will start at the beginning
-		#     of hour 8712 and finish at the beginning of hour 8760
-		outage_start_hour = 8760 - outage_duration
-	elif max_load_index - outage_duration/2 < 1:
-		# - Idk why this is 2 and not 1 but it probably doesn't make a huge difference
-		outage_start_hour = 2
-	else:
-		outage_start_hour = max_load_index - outage_duration/2
-	allInputData['outage_start_hour'] = outage_start_hour
+	if not 1 <= outage_duration <= len(mg_load_series):
+		raise ValueError('Outage duration must be positive and fit in the critical load profile.')
+	peak_hour = int(mg_load_series.idxmax()) + 1
+	latest_start = len(mg_load_series) - outage_duration + 1
+	allInputData['outage_start_hour'] = min(latest_start, max(1, peak_hour - outage_duration // 2))
 	with open(reopt_dirname + '/allInputData.json', 'w') as f:
 		json.dump(allInputData, f, indent=4)
 
@@ -599,14 +611,17 @@ def _set_allinputdata_battery_parameters(reopt_dirname, battery_kw_existing, bat
 	allInputData['batteryKwExisting'] = battery_kw_existing
 	if allInputData['battery']:
 		critical_load_series = pd.read_csv(reopt_dirname + '/criticalLoadShape.csv', header=None)[0]
-		outage_start_hour = int(allInputData['outage_start_hour'])
+		start_index = int(allInputData['outage_start_hour']) - 1
 		outage_duration = int(allInputData['outageDuration'])
 		soc_min_fraction = float(allInputData.get('batterySocMinFraction', 0.2))
-		# REopt reserves soc_min_fraction of installed capacity as an untouchable floor during outages.
-		# Divide by the usable fraction so the cap always covers the full critical load after the floor is applied.
-		calculated_max_kwh = float(critical_load_series[outage_start_hour:outage_start_hour + outage_duration].sum()) / (1.0 - soc_min_fraction)
-		if calculated_max_kwh < float(allInputData['batteryCapacityMax']):
-			allInputData['batteryCapacityMax'] = calculated_max_kwh
+		if not 0 <= soc_min_fraction <= 1:
+			raise ValueError('Battery minimum state of charge must be between 0 and 1.')
+		# A 100% reserve leaves no usable energy. In that case the outage cannot
+		# imply a finite sizing limit, so retain the user cap and pass the reserve to REopt.
+		if soc_min_fraction < 1:
+			outage_kwh = critical_load_series.iloc[start_index:start_index + outage_duration].sum()
+			calculated_max_kwh = float(outage_kwh) / (1.0 - soc_min_fraction)
+			allInputData['batteryCapacityMax'] = min(calculated_max_kwh, float(allInputData['batteryCapacityMax']))
 		# - allInputData['batteryPowerMax'] is set in set_allinputdata_user_parameters()
 	else:
 		allInputData['batteryCapacityMax'] = battery_kwh_existing
@@ -709,6 +724,32 @@ def _set_allinputdata_generator_parameters(reopt_dirname, fossil_kw_existing):
 		json.dump(allInputData, f, indent=4)
 
 
+def _generation_overview(all_input_data, all_output_data, electric_load):
+	'''Return the equipment in service under the same installation rules as the DSS model.'''
+	def generation(existing_key, size_key):
+		existing = float(all_input_data[existing_key])
+		added = max(0, float(all_output_data.get(size_key, 0)) - existing)
+		return [existing, added, existing + added, 0, 0]
+
+	def load(series):
+		return [0, 0, 0, statistics.mean(series), max(series)]
+
+	existing_kw = float(all_input_data['batteryKwExisting'])
+	existing_kwh = float(all_input_data['batteryKwhExisting'])
+	new_kw, new_kwh, total_kw, total_kwh = microgridup_hosting_cap._battery_installation(
+		float(all_output_data.get('powerBattery1', 0)), float(all_output_data.get('capacityBattery1', 0)),
+		existing_kw, existing_kwh)
+	return pd.DataFrame({
+		'Solar kW': generation('solarExisting', 'sizePV1'),
+		'Wind kW': generation('windExisting', 'sizeWind1'),
+		'Storage kW': [existing_kw, new_kw, total_kw, 0, 0],
+		'Storage kWh': [existing_kwh, new_kwh, total_kwh, 0, 0],
+		'Fossil kW': generation('genExisting', 'sizeDiesel1'),
+		'Load kW': load(electric_load['load_series_kw']),
+		'Critical Load kW': load(electric_load['critical_load_series_kw'])
+	}, index=['Existing', 'New', 'Total', 'Average', 'Peak'], dtype=np.float64)
+
+
 def _microgrid_design_output(reopt_dirname, logger):
 	''' Generate a clean microgridDesign output with edge-to-edge design. '''
 	assert isinstance(reopt_dirname, str)
@@ -785,34 +826,11 @@ def _microgrid_design_output(reopt_dirname, logger):
 		all_input_data = json.load(f)
 	with open(f'{reopt_dirname}/results.json') as f:
 		results = json.load(f)
-	df = pd.DataFrame({
-		'Solar kW': [all_input_data['solarExisting'], 0, all_input_data['solarExisting'], 0, 0],
-		'Wind kW': [all_input_data['windExisting'], 0, all_input_data['windExisting'], 0, 0],
-		'Storage kW': [all_input_data['batteryKwExisting'], 0, all_input_data['batteryKwExisting'], 0, 0],
-		'Storage kWh': [all_input_data['batteryKwhExisting'], 0, all_input_data['batteryKwhExisting'], 0, 0],
-		'Fossil kW': [all_input_data['genExisting'], 0, all_input_data['genExisting'], 0, 0],
-		'Load kW': [0, 0, 0, round(statistics.mean(results['ElectricLoad']['load_series_kw'])), round(max(results['ElectricLoad']['load_series_kw']))],
-		'Critical Load kW': [0, 0, 0, round(statistics.mean(results['ElectricLoad']['critical_load_series_kw'])), round(max(results['ElectricLoad']['critical_load_series_kw']))]
-	}, index=['Existing', 'New', 'Total', 'Average', 'Peak'], dtype=np.float64)
-	if 'sizePV1' in allOutData:
-		df.loc['Total', 'Solar kW'] = round(allOutData['sizePV1'])
-		df.loc['New', 'Solar kW'] = round(allOutData['sizePV1'] - float(all_input_data['solarExisting']))
-	if 'sizeWind1' in allOutData:
-		df.loc['Total', 'Wind kW'] = round(allOutData['sizeWind1'])
-		df.loc['New', 'Wind kW'] = round(allOutData['sizeWind1'] - float(all_input_data['windExisting']))
-	if 'powerBattery1' in allOutData:
-		df.loc['Total', 'Storage kW'] = round(allOutData['powerBattery1'])
-		df.loc['New', 'Storage kW'] = round(allOutData['powerBattery1'] - float(all_input_data['batteryKwExisting']))
-	if 'capacityBattery1' in allOutData:
-		df.loc['Total', 'Storage kWh'] = round(allOutData['capacityBattery1'])
-		df.loc['New', 'Storage kWh'] = round(allOutData['capacityBattery1'] - float(all_input_data['batteryKwhExisting']))
-	if 'sizeDiesel1' in allOutData:
-		df.loc['Total', 'Fossil kW'] = round(allOutData['sizeDiesel1'])
-		df.loc['New', 'Fossil kW'] = round(allOutData['sizeDiesel1'] - float(all_input_data['genExisting']))
+	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round()
 	generation_fig = go.Figure(data=[
-		go.Bar(name='Existing Generation (kW)', x=df.columns.to_series(), y=df.loc['Existing']),
-		go.Bar(name='New Generation (kW)', x=df.columns.to_series(), y=df.loc['New']),
-		go.Bar(name='Total Generation (kW)', x=df.columns.to_series(), y=df.loc['Total']),
+		go.Bar(name='Existing equipment', x=df.columns.to_series(), y=df.loc['Existing']),
+		go.Bar(name='New equipment', x=df.columns.to_series(), y=df.loc['New']),
+		go.Bar(name='Equipment in service', x=df.columns.to_series(), y=df.loc['Total']),
 		go.Bar(name='Average Load (kW)', x=df.columns.to_series(), y=df.loc['Average']),
 		go.Bar(name='Peak Load (kW)', x=df.columns.to_series(), y=df.loc['Peak']),
 	])
@@ -820,8 +838,8 @@ def _microgrid_design_output(reopt_dirname, logger):
 		title='Generation Overview',
 		font=dict(family="sans-serif",
 		color="black"),
-		xaxis_title='Generation Type',
-		yaxis_title='kW',
+		xaxis_title='Generation, storage and load',
+		yaxis_title='kW or kWh as indicated',
 		legend=dict(orientation='h'))
 	max_ = df.max().max()
 	if 'fuelUsedDieselRounded1' in allOutData:

@@ -242,7 +242,8 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	mg_num = 1
 	microgrid = data['MICROGRIDS'][mg_name]
 	#print("microgrid:", microgrid)
-	phase_and_kv = _mg_phase_and_kv(data, mg_name, dss_filename, logger)
+	if any(gen_sizes[key] > 0 for key in ('solar_size_new', 'fossil_size_new', 'wind_size_new', 'battery_pow_new', 'battery_cap_new')):
+		phase_and_kv = _mg_phase_and_kv(data, mg_name, dss_filename, logger)
 	tree = dssConvert.dssToTree(dss_filename)
 	gen_map = {x.get('object',''):i for i, x in enumerate(tree)}\
 	# Build new solar gen objects and loadshapes
@@ -450,7 +451,7 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	:type dss_filename: str
 	:param logger: a logger
 	:type logger: Logger
-	:return: dict with the phases at the gen_bus and kv of the loads for a given microgrid.
+	:return: bus, phase nodes and nominal OpenDSS kV rating for new wye generators and storage.
 	:rtype: dict
 	'''
 	assert isinstance(data, MappingProxyType)
@@ -467,13 +468,12 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 		ob = tree[load_map[f'load.{load_name}']]
 		# print("mg_phase_and_kv ob:", ob)
 		bus_name = ob.get('bus1','')
-		bus_name_list = bus_name.split('.')
-		load_phases = []
-		load_phases = bus_name_list[-(len(bus_name_list)-1):]
-		print("load_phases on bus_name: phases", load_phases, "on bus", bus_name)
-		logger.warning(f"load_phases on bus_name: phases {load_phases} on bus {bus_name}")
+		# OpenDSS numbers implicit bus nodes from 1. Exclude the wye neutral.
+		phase_count = int(ob.get('phases', 3))
+		terminals = phase_count + int(phase_count < 3 and ob.get('conn', '').startswith('d'))
+		load_phases = bus_name.split('.')[1:1 + terminals] or [str(i + 1) for i in range(phase_count)]
 		for phase in load_phases:
-			if phase not in load_phase_list:
+			if phase != '0' and phase not in load_phase_list:
 				load_phase_list.append(phase)
 		# set the voltage for the gen_bus and check that all loads match in voltage
 		load_kv = ob.get('kv','')
@@ -491,31 +491,16 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 		else:
 			with open("user_warnings.txt", "a") as myfile:
 				myfile.write(gen_bus_kv_message)
-	# print("gen_bus_kv_list:",gen_bus_kv_list)
-	out_dict = {}
-	out_dict['gen_bus'] = microgrid["gen_bus"]
-	load_phase_list.sort()
-	# neutral phase is assumed, and should not be explicit in load_phase_list
-	if load_phase_list[0] == '0':
-		load_phase_list = load_phase_list[1:]
-		print(f"load_phase_list after removal of ground phase: {load_phase_list}")
-		logger.warning(f"load_phase_list after removal of ground phase: {load_phase_list}")
-	out_dict['phases'] = load_phase_list
-	# Kv selection method prior to January 2022:
-	# Choose the maximum voltage based upon the phases that are supported, assuming all phases in mg can be supported from gen_bus and that existing tranformers will handle any kv change
-	# out_dict['kv'] = max(gen_bus_kv_list)
-	# Retrieve the calculated line to neutral kv from the gen_bus itself (January 2022):
-	kv_mappings = opendss.get_bus_kv_mappings(dss_filename)
-	# print('kv_mappings:',kv_mappings)
-	gen_bus_kv = kv_mappings.get(microgrid["gen_bus"])
-	# if 3 phases are supported at the gen_bus, convert the kv rating to line to line voltage
-	# if len(load_phase_list) == 3:
-	# 	gen_bus_kv = gen_bus_kv * math.sqrt(3)
-	# TODO: match up the calculated kv at the gen_bus with the appropriate line to neutral or line to line kv from voltagebases from the BASE_NAME dss file so that PU voltages compute accurately
-	out_dict['kv'] = gen_bus_kv
-	print('mg_phase_and_kv out_dict:', out_dict)
-	logger.warning(f'mg_phase_and_kv out_dict: {out_dict}')
-	return out_dict
+	gen_bus = microgrid['gen_bus']
+	if not 1 <= len(load_phase_list) <= 3:
+		raise ValueError(f'Cannot determine one to three phases for microgrid {mg_name} at bus {gen_bus}.')
+	# OMF reports line-to-neutral kV. OpenDSS Generator and Storage require
+	# line-to-line kV for two or three phases, even with a wye connection.
+	kv_ln = opendss.get_bus_kv_mappings(dss_filename).get(gen_bus.lower())
+	if kv_ln is None or not np.isfinite(kv_ln) or kv_ln <= 0:
+		raise ValueError(f'No valid base voltage for microgrid {mg_name} at bus {gen_bus}. Check the circuit voltage bases.')
+	kv = kv_ln if len(load_phase_list) == 1 else kv_ln * np.sqrt(3)
+	return {'gen_bus': gen_bus, 'phases': sorted(load_phase_list), 'kv': kv}
 
 
 def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename):
@@ -859,6 +844,67 @@ def _get_microgrid_load_series(data, mg_name, reopt_dirname, logger):
 	return pd.read_csv(reopt_dirname + '/loadShape.csv', header=None, dtype=np.float64)[0]
 
 
+def _battery_installation(power_kw, energy_kwh, existing_kw, existing_kwh):
+	'''Return new and in-service kW and kWh, matching _build_new_gen_ob_and_shape.'''
+	if power_kw <= 0 and energy_kwh <= 0:
+		# _make_full_dss removes idle storage from the simulated circuit.
+		return 0, 0, 0, 0
+	if power_kw > existing_kw:
+		# A higher-power system replaces the old battery, which is taken out of service.
+		return power_kw, energy_kwh, power_kw, energy_kwh
+	if energy_kwh > existing_kwh:
+		# Energy-only expansions have a second inverter rated like the existing one.
+		return existing_kw, energy_kwh - existing_kwh, 2 * existing_kw, energy_kwh
+	return 0, 0, existing_kw, existing_kwh
+
+
+def _storage_upfront_rate(storage, financial, unit, year_field, fallback):
+	"""Recover REopt's after-incentive purchase cost per kW or kWh."""
+	rate = storage.get(f'net_present_cost_per_{unit}')
+	if rate is None:
+		return fallback
+	# REopt's net present unit costs include future replacements. Existing
+	# equipment avoids today's purchase but still requires those replacements.
+	year = storage[year_field]
+	if year < financial['analysis_years']:
+		rate -= (storage[f'replace_cost_per_{unit}'] * (1 - financial['owner_tax_rate_fraction'])
+			/ (1 + financial['owner_discount_rate_fraction']) ** year)
+	return max(0, rate)
+
+
+def _existing_generation_credits(reopt_dirname, output, battery_kw, battery_kwh, wind_kw):
+	"""Gross and after-incentive credits for variable costs REopt charged for reused equipment."""
+	if not (battery_kw or battery_kwh or wind_kw):
+		return 0, 0
+	kw_rate = output.get('batteryPowerCost1', 0)
+	kwh_rate = output.get('batteryCapacityCost1', 0)
+	wind_rate = output.get('windCost1', 0)
+	gross = battery_kw * kw_rate + battery_kwh * kwh_rate + wind_kw * wind_rate
+	# Prefer the optimizer's actual tax and incentive treatment. Older saved
+	# projects may only have the configured investment tax credits available.
+	inputs = {}
+	if path.isfile(f'{reopt_dirname}/REoptInputs.json'):
+		with open(f'{reopt_dirname}/REoptInputs.json') as file:
+			inputs = json.load(file)
+	scenario = inputs.get('s', {})
+	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
+	financial = scenario.get('financial', {})
+	battery_factor = 1 - output.get('batteryItcFraction1', 0)
+	net_kw = _storage_upfront_rate(storage, financial, 'kw', 'inverter_replacement_year', kw_rate * battery_factor)
+	net_kwh = _storage_upfront_rate(storage, financial, 'kwh', 'battery_replacement_year', kwh_rate * battery_factor)
+	net_wind = inputs.get('cap_cost_slope', {}).get('Wind')
+	if wind_kw and not isinstance(net_wind, (int, float)):
+		wind_itc = 0
+		if path.isfile(f'{reopt_dirname}/allInputData.json'):
+			with open(f'{reopt_dirname}/allInputData.json') as file:
+				wind_itc = float(json.load(file).get('windItcPercent', 0))
+		net_wind = wind_rate * (1 - wind_itc)
+	net = battery_kw * net_kw + battery_kwh * net_kwh + (wind_kw * net_wind if wind_kw else 0)
+	# Rounding and older outputs must never wipe out unrelated microgrid hardware costs.
+	return (min(gross, max(0, output.get('initial_capital_costs1', 0))),
+		min(net, max(0, output.get('initial_capital_costs_after_incentives1', 0))))
+
+
 def _microgrid_report_csv(data, mg_name, outputCsvName, logger):
 	'''
 	Generate a report on each microgrid
@@ -892,66 +938,29 @@ def _microgrid_report_csv(data, mg_name, outputCsvName, logger):
 	wind_size_new = gen_sizes.get('wind_size_new')
 	wind_size_existing = gen_sizes.get('wind_size_existing')
 	battery_cap_total = gen_sizes.get('battery_cap_total')
-	battery_cap_new = gen_sizes.get('battery_cap_new')
 	battery_cap_existing = gen_sizes.get('battery_cap_existing')
 	battery_pow_total = gen_sizes.get('battery_pow_total')
-	battery_pow_new = gen_sizes.get('battery_pow_new')
 	battery_pow_existing = gen_sizes.get('battery_pow_existing')
-	# if additional battery capacity is being recomended, update kw of new battery to that of existing battery
-	if battery_cap_new > 0 and battery_pow_new == 0:
-		battery_pow_new = battery_pow_existing
-	total_gen = fossil_size_total + solar_size_total + battery_pow_total + wind_size_total
+	battery_pow_new, battery_cap_new, installed_kw, _ = _battery_installation(
+		battery_pow_total, battery_cap_total, battery_pow_existing, battery_cap_existing)
+	total_gen = fossil_size_total + solar_size_total + installed_kw + wind_size_existing + wind_size_new
 	with open(f'{reopt_dirname}/allOutputData.json') as file:
 		output_data = json.load(file)
 	# calculate added year 0 costs from mg_add_cost()
 	mg_add_cost_df = pd.read_csv(f'mg_add_cost_{mg_name}.csv')
 	mg_add_cost = mg_add_cost_df['Cost Estimate ($)'].sum()
-	#TODO: Redo post-REopt economic calculations to match updated discounts, taxations, etc
-	npv = output_data.get(f'savings1', 0.0) - mg_add_cost # overall npv against the business as usual case from REopt
-	cap_ex = output_data.get(f'initial_capital_costs1', 0.0) + mg_add_cost# description from REopt: Up-front capital costs for all technologies, in present value, excluding replacement costs and incentives
-	cap_ex_after_incentives = output_data.get(f'initial_capital_costs_after_incentives1', 0.0) + mg_add_cost # description from REopt: Up-front capital costs for all technologies, in present value, excluding replacement costs, including incentives
-	#years_of_analysis = output_data.get(f'analysisYears1', 0.0)
-	battery_replacement_year = output_data.get(f'batteryCapacityReplaceYear1', 0.0)
-	inverter_replacement_year = output_data.get(f'batteryPowerReplaceYear1', 0.0)
-	discount_rate = output_data.get(f'discountRate1', 0.0)
-	# TODO: Once incentive structure is finalized, update NPV and cap_ex_after_incentives calculation to include depreciation over time if appropriate
-	# economic outcomes with the capital costs of existing wind and batteries deducted:
-	npv_existing_gen_adj = npv \
-		+ wind_size_existing * output_data.get(f'windCost1', 0.0) * .82 \
-		+ battery_cap_existing * output_data.get(f'batteryCapacityCost1', 0.0) \
-		+ battery_cap_existing * output_data.get(f'batteryCapacityCostReplace1', 0.0) * ((1+discount_rate)**-battery_replacement_year) \
-		+ battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-		+ battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-	cap_ex_existing_gen_adj = cap_ex \
-		- wind_size_existing * output_data.get(f'windCost1', 0.0) \
-		- battery_cap_existing * output_data.get(f'batteryCapacityCost1', 0.0) \
-		- battery_cap_existing * output_data.get(f'batteryCapacityCostReplace1', 0.0) * ((1+discount_rate)**-battery_replacement_year) \
-		- battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-		- battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-	#TODO: UPDATE cap_ex_after_incentives_existing_gen_adj in 2022 to erase the 18% cost reduction for wind above 100kW as it will have ended
-	# TODO: Update the cap_ex_after_incentives_existing_gen_adj with ITC if it becomes available for batteries
-	cap_ex_after_incentives_existing_gen_adj = cap_ex_after_incentives \
-		- wind_size_existing * output_data.get(f'windCost1', 0.0)*.82 \
-		- battery_cap_existing * output_data.get(f'batteryCapacityCost1', 0.0) \
-		- battery_cap_existing * output_data.get(f'batteryCapacityCostReplace1', 0.0) * ((1+discount_rate)**-battery_replacement_year) \
-		- battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-		- battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-	year_one_OM = output_data.get(f'yearOneOMCostsBeforeTax1', 0.0)
-	# When an existing battery and new battery are suggested by the model, need to add back in the existing inverter cost:
-	if battery_pow_new == battery_pow_existing and battery_pow_existing != 0:
-		npv_existing_gen_adj = npv_existing_gen_adj \
-			- battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-			- battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-		cap_ex_existing_gen_adj = cap_ex_existing_gen_adj \
-			+ battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-			+ battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-		cap_ex_after_incentives_existing_gen_adj = cap_ex_after_incentives_existing_gen_adj \
-			+ battery_pow_existing * output_data.get(f'batteryPowerCost1', 0.0) \
-			+ battery_pow_existing * output_data.get(f'batteryPowerCostReplace1', 0.0) * ((1+discount_rate)**-inverter_replacement_year)
-	# min_outage = output_data.get(f'minOutage1')
-	# if min_outage is not None:
-	# 	min_outage = int(round(min_outage))
-	# print(f'Minimum Outage Survived (h) for {mg_name}:', min_outage)
+	# REopt models all storage and wind as new. Credit only modeled
+	# equipment that the project won't buy. An energy-only expansion may
+	# require a larger inverter than modeled, making the kW adjustment negative.
+	# REopt already handles existing PV and diesel.
+	gross_credit, net_credit = _existing_generation_credits(
+		reopt_dirname, output_data, battery_pow_total - battery_pow_new,
+		battery_cap_total - battery_cap_new, wind_size_total - wind_size_new)
+	npv_existing_gen_adj = output_data.get('savings1', 0) - mg_add_cost + net_credit
+	cap_ex_existing_gen_adj = output_data.get('initial_capital_costs1', 0) + mg_add_cost - gross_credit
+	cap_ex_after_incentives_existing_gen_adj = (
+		output_data.get('initial_capital_costs_after_incentives1', 0) + mg_add_cost - net_credit)
+	year_one_OM = output_data.get('yearOneOMCostsBeforeTax1', 0)
 	year_one_emissions_reduced = output_data.get(f'yearOneEmissionsReducedPercent1', 0)
 	load_series = _get_microgrid_load_series(data, mg_name, reopt_dirname, logger)
 	critical_load_series = pd.read_csv(reopt_dirname + '/criticalLoadShape.csv', header=None, dtype=np.float64)[0]
@@ -1012,7 +1021,7 @@ def _get_gen_ob_from_reopt(reopt_dirname):
 		 gen_sizes will show new batteries with kwh>0 but kw = 0. Is this side effect handled?'''
 	solar_size_total = reopt_out.get(f'sizePV{mg_num}', 0.0)
 	solar_size_existing = reopt_out.get(f'sizePVExisting{mg_num}', 0.0)
-	solar_size_new = solar_size_total - solar_size_existing
+	solar_size_new = max(0.0, solar_size_total - solar_size_existing)
 	wind_size_total = reopt_out.get(f'sizeWind{mg_num}', 0.0)
 	wind_size_existing = reopt_out.get(f'windExisting{mg_num}', 0.0)
 	if wind_size_total - wind_size_existing > 0:

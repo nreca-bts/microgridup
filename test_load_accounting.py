@@ -1,0 +1,79 @@
+"""Regression tests for the distinction between island and portfolio quantities."""
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+import microgridup as mgu
+import microgridup_design as design
+
+
+EXAMPLE = Path(__file__).resolve().parent / 'data' / 'projects' / 'lehigh4mgs'
+
+
+class LoadAccountingTests(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.addCleanup(os.chdir, Path.cwd())
+		os.chdir(tmp.name)
+		self.logger = logging.getLogger(__name__)
+		self.data = mgu.get_immutable_dict({
+			'MICROGRIDS': {'mg_a': {'loads': ['a', 'Lights']}, 'mg_b': {'loads': ['B']}},
+			'CRITICAL_LOADS': ['A', 'b'],
+		})
+
+	def prepare(self, names):
+		# Stagger the two peaks and leave a large meter outside all islands.
+		pd.DataFrame({'hour': range(24), 'A': [3, 1] * 12, 'lights': 1,
+			'b': [2, 5] * 12, 'outside': 1000}).to_csv('loads.csv', index=False)
+		for name in names:
+			folder = Path('reopt_' + name)
+			folder.mkdir()
+			(folder / 'allInputData.json').write_text('{}')
+			design._set_allinputdata_load_shape_parameters(self.data, name, str(folder), self.logger)
+		reports = pd.read_csv(EXAMPLE / 'ultimate_rep_circuit_plus_mg0.dss.csv')
+		rows = pd.concat([reports] * len(names), ignore_index=True)
+		rows['Microgrid Name'] = names
+		rows['Net Present Value ($)'] = 42
+		return rows.to_dict(orient='list')
+
+	def test_coincident_peaks_and_no_shared_bill_npv(self):
+		rows = self.prepare(['mg_a', 'mg_b'])
+		a = json.loads(Path('reopt_mg_a/allInputData.json').read_text())
+		self.assertEqual(list(map(float, a['loadShape'].splitlines())), [4, 2] * 12)
+		self.assertEqual(list(map(float, a['criticalLoadShape'].splitlines())), [3, 1] * 12)
+		rows['Emissions Reduction (Yr 1 % CO2)'][0] = 100
+		rows['Average Outage Survived (h)'][1] = float('nan')
+		summary = mgu.summary_stats(rows)
+		self.assertEqual(summary['Maximum 1 hr Load (kW)'][-1], 7)
+		self.assertEqual(summary['Maximum 1 hr Critical Load (kW)'][-1], 6)
+		self.assertEqual(summary['Minimum 1 hr Critical Load (kW)'][-1], 5)
+		self.assertIsNone(summary['Net Present Value ($)'][-1])
+		self.assertIsNone(summary['Average Outage Survived (h)'][-1])
+		self.assertIsNone(summary['Emissions Reduction (Yr 1 % CO2)'][-1])
+
+	def test_one_island_retains_its_npv(self):
+		summary = mgu.summary_stats(self.prepare(['mg_a']))
+		self.assertEqual(summary['Net Present Value ($)'], [42, 42])
+
+	def test_diagnostic_includes_first_hour(self):
+		self.prepare(['mg_a'])
+		Path('reopt_mg_a/allInputData.json').write_text('{"outage_start_hour":1,"outageDuration":1}')
+		result = mgu._get_outage_feasibility_diagnostics('reopt_mg_a')
+		self.assertEqual(result['outage_energy_kwh'], 3)
+
+	def test_failed_and_stale_comparisons_do_not_replace_results(self):
+		for folder in ['reopt_mgCentral', 'reopt_mgEconomic', 'reopt_stale']:
+			Path(folder).mkdir()
+		with patch.object(design, 'create_central_microgrid', return_value=False), \
+				patch.object(design, 'create_economic_microgrid', side_effect=design.ReoptRunError()):
+			folders, central, economic = mgu._comparison_folders(self.data, self.logger, True)
+		self.assertEqual(folders, {'mg_a': 'reopt_mg_a', 'mg_b': 'reopt_mg_b'})
+		self.assertFalse(central or economic)
+		self.assertIn('economic comparison', Path('user_warnings.txt').read_text())
