@@ -6,7 +6,7 @@ import networkx as nx
 from collections import defaultdict
 from plotly import graph_objects, offline, subplots
 from scipy.interpolate import RegularGridInterpolator
-from omf.solvers.opendss import dssConvert, _getByName, newQstsPlot
+from omf.solvers.opendss import dssConvert, get_obj_by_name, newQstsPlot
 import microgridup
 import microgridup_validation
 from microgridup_qsts import normalize_monitors
@@ -1582,7 +1582,7 @@ def play(data, outage_start, outage_length, logger):
 		# - Have all microgrids switch out of the circuit during fault.
 		switch_name = mg['switch']
 		# HACK: we don't store whether the switch is a line or transformer in the microgrid dict, so make a best guess
-		switch_type = _getByName(dssTree, switch_name)['object'].split('.')[0]
+		switch_type = get_obj_by_name(switch_name, dssTree, cmd='new')['object'].split('.')[0]
 		actions[actions_outage_start] += f'''
 			open object={switch_type}.{switch_name} term=1
 		'''
