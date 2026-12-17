@@ -254,6 +254,7 @@ def main(data, invalidate_cache=True, open_results=False):
 			central_available=central_available,
 			economic_available=economic_available,
 			resilience_show = (data['OUTAGE_CSV'] is not None),
+			timeseries_gen_csv_plot_html_show = os.path.isfile('timeseries_gen.csv.plot.html'),
 			timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
 		with open('output_final.html','w') as outFile:
 			outFile.write(out)

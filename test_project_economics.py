@@ -99,7 +99,7 @@ class ProjectEconomicsTests(unittest.TestCase):
 		self.save_run('mgCentral', 12345, 8000, -1234,
 			fuelUsedDieselRounded1=2500, demandCostBAU1=1, demandCost1=2,
 			energyCostBAU1=3, energyCost1=4, totalCostBAU1=5, totalCost1=6,
-			powerGenerationData1='[]', solarData1='[]', windData1='[]', dieselData1='[]')
+			solverStatus1='timed-out', powerGenerationData1='[]', solarData1='[]', windData1='[]', dieselData1='[]')
 		folder = Path('reopt_mgCentral')
 		(folder / 'allInputData.json').write_text(json.dumps({
 			'solarExisting': 0, 'windExisting': 0, 'genExisting': 0,
@@ -109,6 +109,8 @@ class ProjectEconomicsTests(unittest.TestCase):
 			'ElectricLoad': {'load_series_kw': [3], 'critical_load_series_kw': [2]}}))
 		mgu.microgridup_design._microgrid_design_output(str(folder), self.logger)
 		html = (folder / 'cleanMicrogridDesign.html').read_text()
+		self.assertIn('mgCentral reached the REopt time limit', html)
+		self.assertIn('mgCentral reached the REopt time limit', Path('user_warnings.txt').read_text())
 		self.assertIn('Annual diesel use (thousand gal): 2.5', html)
 		self.assertIn('12,345', html)
 		self.assertIn('-1,234', html)

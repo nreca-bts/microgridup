@@ -27,6 +27,14 @@ def load_kvar_profile(load, kw_series):
 	return '[' + ','.join(str(float(kw) * ratio) for kw in kw_series) + ']'
 
 
+def clear_optional_monitors(prefix):
+	"""OMF only exports the generator and control groups when they have monitors."""
+	for group in ('gen', 'control'):
+		csv = Path(f'{prefix}_{group}.csv')
+		csv.unlink(missing_ok=True)
+		csv.with_suffix('.csv.plot.html').unlink(missing_ok=True)
+
+
 def normalize_monitors(prefix, tree):
 	"""Recover phase-voltage pu and signed source output kW from OMF's raw phasors."""
 	load_file = Path(f'{prefix}_load.csv')
@@ -35,12 +43,24 @@ def normalize_monitors(prefix, tree):
 		# Monitors measure phase-to-ground volts. Multiphase DSS loads are
 		# rated line-to-line. Single-phase wye loads are already phase-neutral.
 		bases = {}
+		samples = {row['Name'].lower(): row for row in loads.drop_duplicates('Name').to_dict('records')}
 		for ob in tree:
 			if ob.get('object', '').startswith('load.'):
 				kv = float(ob.get('kv', 1))
-				if int(ob.get('phases', 3)) > 1 or ob.get('conn', '').lower() in ('delta', 'd', 'll'):
+				name = 'monload-' + ob['object'][5:].lower()
+				nodes = ob.get('bus1', '').split('.')[1:]
+				if int(ob.get('phases', 3)) > 1:
 					kv /= math.sqrt(3)
-				bases['monload-' + ob['object'][5:].lower()] = 1000 * kv
+				elif (ob.get('conn', '').lower() in ('delta', 'd', 'll')
+						or (len(nodes) == 2 and all(n in ('1', '2', '3') for n in nodes))):
+					# A line-to-line load can span two phases (120 degrees)
+					# or opposite legs of a split-phase service (180 degrees).
+					sample = samples.get(name, {})
+					angles = [sample[f'VAngle{n}'] for n in (1, 2, 3)
+						if sample.get(f'V{n}', 0) > 0 and f'VAngle{n}' in sample]
+					split = len(angles) == 2 and abs(math.remainder(angles[0] - angles[1], 360)) > 150
+					kv /= 2 if split else math.sqrt(3)
+				bases[name] = 1000 * kv
 		base_volts = loads['Name'].str.lower().map(bases)
 		for n in (1, 2, 3):
 			if f'V{n}' in loads:

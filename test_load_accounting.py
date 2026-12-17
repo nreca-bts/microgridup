@@ -11,6 +11,7 @@ import pandas as pd
 
 import microgridup as mgu
 import microgridup_design as design
+import microgridup_hosting_cap as hosting
 
 
 EXAMPLE = Path(__file__).resolve().parent / 'data' / 'projects' / 'lehigh4mgs'
@@ -70,6 +71,21 @@ class LoadAccountingTests(unittest.TestCase):
 	def test_one_island_retains_its_npv(self):
 		summary = mgu.summary_stats(self.prepare(['mg_a']))
 		self.assertEqual(summary['Net Present Value ($)'], [42, 42])
+
+	def test_hosting_limit_reaches_omf_without_counting_the_hour_column(self):
+		# OMF accepts an integer kW ceiling. Round the sum of meter peaks up.
+		pd.DataFrame({'hour': range(24), 'a': [3.1, 1] * 12, 'b': [2, 5] * 12}).to_csv('loads.csv', index=False)
+		folder = Path('hosting_capacity')
+		folder.mkdir()
+		(folder / 'default.omd').touch()
+		inputs = folder / 'allInputData.json'
+		inputs.write_text(json.dumps({'feederName1': 'default', 'modelBasedHCMaxTestKw': 50000}))
+		with patch.object(hosting.omf.models.hostingCapacity, 'new'), \
+				patch.object(hosting.dssConvert, 'dssToOmd'), \
+				patch.object(hosting.omf.models.__neoMetaModel__, 'runForeground', side_effect=StopIteration):
+			with self.assertRaises(StopIteration):
+				hosting.run_hosting_capacity()
+		self.assertEqual(json.loads(inputs.read_text())['modelBasedHCMaxTestKw'], 33)
 
 	def test_diagnostic_includes_first_hour(self):
 		self.prepare(['mg_a'])

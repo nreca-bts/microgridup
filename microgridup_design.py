@@ -362,8 +362,7 @@ def _run(data, mg_name, logger, invalidate_cache):
 		_set_allinputdata_user_parameters(fresh, mg_specific_reopt_inputs, lat, lon)
 		input_path = Path(fresh, 'allInputData.json')
 		inputs = json.loads(input_path.read_text())
-		critical_peak = float(pd.read_csv(Path(fresh, 'criticalLoadShape.csv'), header=None)[0].max())
-		_set_technology_parameters(inputs, existing, critical_peak)
+		_set_technology_parameters(inputs, existing)
 		if not _prepare_reopt_run(fresh, reopt_dirname, inputs, invalidate_cache, logger):
 			return
 	# - Run REopt
@@ -378,6 +377,8 @@ def _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
 	'''Install refreshed model inputs unless a matching completed solve can be used.'''
 	if not invalidate_cache and _reopt_cache_matches(directory, inputs):
 		logger.info('Using cached REopt results for %s', directory)
+		# Render again so cached designs also show current costs and solver warnings.
+		_microgrid_design_output(directory, logger)
 		return False
 	Path(fresh, 'allInputData.json').write_text(json.dumps(inputs, indent=4))
 	if Path(directory).is_dir():
@@ -400,21 +401,129 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 		for key in ('loadShape', 'criticalLoadShape'):
 			if (folder / (key + '.csv')).read_text() != inputs[key]:
 				return False
-		results = json.loads((folder / 'results.json').read_text())
-		outputs = json.loads((folder / 'allOutputData.json').read_text())
-		if results['status'] not in ('optimal', 'timed-out') or outputs['solverStatus1'] != results['status']:
-			return False
-		# An interrupted rerun can leave old result files alongside new inputs.
-		for key, series in (('loadShape', results['ElectricLoad']['load_series_kw']),
-							('criticalLoadShape', results['ElectricLoad']['critical_load_series_kw']),
-							('loadShape', outputs['load1'])):
-			expected = np.fromstring(inputs[key], sep='\n')
-			actual = np.asarray(series, dtype=float)
-			if expected.shape != actual.shape or not np.allclose(expected, actual, rtol=1e-9, atol=1e-8):
-				return False
-	except (OSError, ValueError, KeyError, TypeError):
+		_check_solution(folder, inputs)
+	except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
 		return False
 	return True
+
+
+def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
+	"""Check hourly AC power and equipment limits before accepting a time-limited solution."""
+	# REopt rounds equipment ratings to hundredths of a kW and dispatch to
+	# thousandths. This tolerance covers the accumulated rounding at each bus.
+	tol = 0.01
+
+	def series(device, key):
+		values = microgridup_hosting_cap._dispatch_series(device, key)
+		if np.any(values < -tol):
+			raise ValueError(f'Negative REopt flow in {key}.')
+		return values
+
+	def rating(device, key):
+		value = float(device[key])
+		if not np.isfinite(value) or value < 0:
+			raise ValueError(f'Invalid REopt {key}.')
+		return value
+
+	start = int(inputs['outage_start_hour']) - 1
+	duration = int(inputs['outageDuration'])
+	window = slice(start, start + duration) if duration else slice(0, 0)
+	target = load.copy()
+	target[window] = critical[window]
+	grid = results['ElectricUtility']
+	served = series(grid, 'electric_to_load_series_kw')
+	from_grid = series(grid, 'electric_to_storage_series_kw')
+	charging = from_grid.copy()
+	if np.any(served[window] + charging[window] > 0.001):
+		raise ValueError('Grid imports during the specified outage.')
+	for source, label in (('PV', 'PV'), ('Wind', 'Wind'), ('Generator', 'Diesel')):
+		unit = results.get(source)
+		power = rating(unit, 'size_kw') if unit else 0
+		if not np.isclose(power, float(outputs.get(f'size{label}1', 0)), rtol=0, atol=tol):
+			raise ValueError(f'{source} capacity does not match the dispatch report.')
+		if not unit:
+			continue
+		to_load = series(unit, 'electric_to_load_series_kw')
+		to_storage = series(unit, 'electric_to_storage_series_kw')
+		to_grid = series(unit, 'electric_to_grid_series_kw')
+		if np.any(to_grid[window] > 0.001):
+			raise ValueError(f'{source} exports power during the specified outage.')
+		# OpenDSS reads OMF's report, which includes curtailed generation.
+		if power:
+			reported = series(outputs, f'power{label}1')
+			if source != 'Generator':
+				reported -= series(outputs, f'power{label}Curtailed1')
+			if np.any(np.abs(reported - to_load - to_storage - to_grid) > tol):
+				raise ValueError(f'{source} output does not match the dispatch report.')
+		if source == 'Generator':
+			if rating(unit, 'annual_fuel_consumption_gal') > float(inputs['fuelAvailable']) + tol:
+				raise ValueError('Generator fuel use exceeds the available fuel.')
+		else:
+			power *= series(unit, 'production_factor_series')
+		if np.any(to_load + to_storage + to_grid > power + tol):
+			raise ValueError(f'{source} output exceeds available power.')
+		served += to_load
+		charging += to_storage
+	battery = results.get('ElectricStorage')
+	kw = rating(battery, 'size_kw') if battery else 0
+	if not np.isclose(kw, float(outputs.get('powerBattery1', 0)), rtol=0, atol=tol) or np.any(charging > kw + tol):
+		raise ValueError('Battery charging or reported power is inconsistent with its rating.')
+	# A disabled battery has an empty discharge and state of charge series.
+	if kw or (battery and battery.get('storage_to_load_series_kw')):
+		discharge = series(battery, 'storage_to_load_series_kw')
+		kwh = rating(battery, 'size_kwh')
+		if not kwh or np.any(discharge + charging > kw + tol):
+			raise ValueError('Invalid battery capacity or dispatch.')
+		reported = series(outputs, 'powerBatteryToLoad1')
+		for source in ('Grid', 'PV', 'Diesel', 'Wind'):
+			reported -= microgridup_hosting_cap._dispatch_series(outputs, f'power{source}ToBattery1', optional=True)
+		if not np.isclose(kwh, float(outputs['capacityBattery1']), rtol=0, atol=tol) or np.any(np.abs(reported - discharge + charging) > tol):
+			raise ValueError('Battery capacity or dispatch does not match the report.')
+		soc = series(battery, 'soc_series_fraction')
+		if np.any(soc > 1.001) or np.any(soc < float(inputs['batterySocMinFraction']) - 0.001):
+			raise ValueError('Battery state of charge is outside the operating range.')
+		# Match REopt's hourly energy balance. The reported SOC at both
+		# endpoints is rounded to 0.001 of capacity.
+		attr = scenario['storage']['attr']['ElectricStorage']
+		initial = soc[-1] if attr.get('optimize_soc_init_fraction') else attr['soc_init_fraction']
+		change = ((charging - from_grid) * attr['charge_efficiency'] + from_grid * attr['grid_charge_efficiency']
+				  - discharge / attr['discharge_efficiency'])
+		if not np.allclose(np.diff(soc, prepend=initial) * kwh, change, rtol=0, atol=kwh * .001 + tol):
+			raise ValueError('Battery dispatch does not match its stored energy.')
+		served += discharge
+	if np.any(np.abs(served - target) > tol):
+		raise ValueError('Hourly dispatch does not meet the requested load.')
+
+
+def _check_solution(folder, inputs):
+	"""Validate the same result files for fresh solves and cache hits."""
+	results = json.loads((folder / 'results.json').read_text())
+	outputs = json.loads((folder / 'allOutputData.json').read_text())
+	status = results['status']
+	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
+		raise ValueError(f'No consistent solution (REopt status {status}).')
+	cost = float(results['Financial']['lcc'])
+	if not np.isfinite(cost) or not np.isclose(cost, float(outputs['totalCost1']), rtol=0, atol=.01):
+		raise ValueError('Missing or inconsistent lifecycle cost.')
+	# An interrupted rerun can leave old result files alongside new inputs.
+	load = np.fromstring(inputs['loadShape'], sep='\n')
+	critical = np.fromstring(inputs['criticalLoadShape'], sep='\n')
+	for expected, series in ((load, results['ElectricLoad']['load_series_kw']),
+							(critical, results['ElectricLoad']['critical_load_series_kw']),
+							(load, outputs['load1'])):
+		actual = np.asarray(series, dtype=float)
+		if expected.shape != (8760,) or actual.shape != expected.shape or not np.isfinite(actual).all() or not np.allclose(expected, actual, rtol=1e-9, atol=1e-8):
+			raise ValueError('REopt load profile differs from the requested profile.')
+	scenario = json.loads((folder / 'REoptInputs.json').read_text())['s']
+	if inputs['outageDuration']:
+		grid = scenario['electric_utility']
+		start = int(inputs['outage_start_hour'])
+		end = start + int(inputs['outageDuration']) - 1
+		if not 1 <= start <= end <= 8760 or (grid['outage_start_time_step'], grid['outage_end_time_step']) != (start, end):
+			raise ValueError('REopt outage differs from the requested window.')
+	if status == 'timed-out':
+		_validate_dispatch(inputs, results, outputs, scenario, load, critical)
+	return status
 
 
 def _raise_for_failed_reopt_run(reopt_dirname):
@@ -428,6 +537,11 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 	'''
 	assert isinstance(reopt_dirname, str)
 	if os.path.isfile(f'{reopt_dirname}/allOutputData.json'):
+		folder = Path(reopt_dirname)
+		try:
+			_check_solution(folder, json.loads((folder / 'allInputData.json').read_text()))
+		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
 	# - REopt reports status "error" when it didn't find a solution. omf then fails reading the missing results, so stderr.txt doesn't help
 	try:
@@ -556,13 +670,14 @@ def _set_allinputdata_user_parameters(reopt_dirname, mg_specific_reopt_inputs, l
 		json.dump(allInputData, f, indent=4)
 
 
-def _set_technology_parameters(inputs, existing, critical_peak=None):
+def _set_technology_parameters(inputs, existing):
 	'''Apply existing assets, technology choices and user limits before OMF builds the REopt scenario.
 
-	Only outage designs use generation caps based on the critical peak. An automatic
-	cap cannot override an explicit minimum. A disabled technology permits no additions.
+	Critical peak demand does not bound generator nameplate capacity. Solar and
+	wind may produce a fraction of their rating during the outage, and normal
+	operation may serve additional loads. Preserve the user's capacity limits.
 	'''
-	def set_bounds(key, enabled, peak_multiplier=None, existing_limit=0):
+	def set_bounds(key, enabled, existing_limit=0):
 		min_key, max_key = key + 'Min', key + 'Max'
 		if not enabled:
 			inputs[min_key] = 0
@@ -571,8 +686,6 @@ def _set_technology_parameters(inputs, existing, critical_peak=None):
 		minimum, maximum = float(inputs[min_key]), float(inputs[max_key])
 		if not (0 <= minimum <= maximum and np.isfinite(maximum)):
 			raise ReoptRunError(f'Check {min_key} and {max_key}. Both must be finite and nonnegative, with minimum no larger than maximum.')
-		if critical_peak is not None and peak_multiplier is not None:
-			maximum = min(maximum, max(minimum, critical_peak * peak_multiplier))
 		inputs[max_key] = maximum
 
 	inputs['solarExisting'] = existing['solar_kw_existing']
@@ -580,11 +693,11 @@ def _set_technology_parameters(inputs, existing, critical_peak=None):
 	inputs['genExisting'] = existing['fossil_kw_existing']
 	inputs['batteryKwExisting'] = existing['battery_kw_existing']
 	inputs['batteryKwhExisting'] = existing['battery_kwh_existing']
-	set_bounds('solar', inputs['solar'], 4)
-	set_bounds('diesel', inputs['fossil'], 1)
+	set_bounds('solar', inputs['solar'])
+	set_bounds('diesel', inputs['fossil'])
 	# OMF adds windExisting to windMax itself, including in older versions
 	# that do so even when wind is disabled.
-	set_bounds('wind', inputs['wind'], 2)
+	set_bounds('wind', inputs['wind'])
 	# Storage limits are total ratings. REopt models initial SOC and discharge
 	# losses, so outage kWh divided by the usable fraction is not an upper bound.
 	if 'batterySocMinFraction' in inputs and not 0 <= float(inputs['batterySocMinFraction']) <= 1:
@@ -762,7 +875,14 @@ def _microgrid_design_output(reopt_dirname, logger):
 		mgd_template = j2.Template(inFile.read())
 	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(reopt_dirname, allOutData)
 	financials = microgridup_hosting_cap._generation_financials(reopt_dirname, allOutData, sizes)
+	warning = None
+	if allOutData.get('solverStatus1') == 'timed-out':
+		name = Path(reopt_dirname).name.removeprefix('reopt_')
+		warning = (f'{name} reached the REopt time limit. The reported design meets the modeled load '
+			'and dispatch checks. A lower-cost design may exist.')
+		microgridup._warn_user(warning, logger)
 	mgd = mgd_template.render(
+		solver_warning=warning,
 		chart_html=all_html,
 		allInputData=allInputData,
 		financials=financials,

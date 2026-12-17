@@ -1346,12 +1346,14 @@ def raise_for_invalid_run_inputs(data):
 	growth, the additional load shape, the historical outages CSV and each REopt run's electricity rate. The GUI's Run calls it after the microgrids
 	are made and their parameter overrides are attached, and microgridup.main() calls it through raise_for_invalid_inputs()
 
-	:param data: the run's inputs: BASE_DSS, FAULTED_LINES, LOAD_CSV, LOAD_GROWTH_SPECIFIC, ADDITIONAL_LOADSHAPE_CSV, ADDITIONAL_LOADSHAPE_METER,
+	:param data: the run's inputs: QSTS_STEPS, BASE_DSS, FAULTED_LINES, LOAD_CSV, LOAD_GROWTH_SPECIFIC, ADDITIONAL_LOADSHAPE_CSV, ADDITIONAL_LOADSHAPE_METER,
 		OUTAGE_CSV, REOPT_INPUTS and MICROGRIDS with their parameter overrides attached
 	:type data: dict or MappingProxyType
 	:rtype: None
 	'''
 	raise_for_unassigned_critical_loads(data['MICROGRIDS'], data['CRITICAL_LOADS'])
+	if int(data['QSTS_STEPS']) < 1:
+		raise ValueError('Interconnection analysis needs at least one hourly time step.')
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	raise_for_invalid_outage_locations(data['FAULTED_LINES'], omd)

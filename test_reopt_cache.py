@@ -15,6 +15,21 @@ import microgridup
 import microgridup_design as design
 
 
+def write_solved_profiles(directory):
+	"""Provide consistent load, cost and outage metadata for the input staging tests."""
+	folder = Path(directory)
+	inputs = json.loads((folder / 'allInputData.json').read_text())
+	normal = pd.read_csv(folder / 'loadShape.csv', header=None)[0].tolist()
+	critical = pd.read_csv(folder / 'criticalLoadShape.csv', header=None)[0].tolist()
+	load = dict(load_series_kw=normal, critical_load_series_kw=critical)
+	start = int(inputs['outage_start_hour'])
+	grid = dict(outage_start_time_step=start, outage_end_time_step=start + int(inputs['outageDuration']) - 1)
+	(folder / 'REoptInputs.json').write_text(json.dumps({'s': {'electric_utility': grid}}))
+	(folder / 'allOutputData.json').write_text(json.dumps(dict(solverStatus1='optimal', totalCost1=42, load1=normal)))
+	(folder / 'results.json').write_text(json.dumps(dict(status='optimal', Financial={'lcc':42}, ElectricLoad=load)))
+	(folder / 'cleanMicrogridDesign.html').write_text('<html></html>')
+
+
 class ReoptCacheTests(unittest.TestCase):
 	def setUp(self):
 		folder = tempfile.TemporaryDirectory()
@@ -30,19 +45,9 @@ class ReoptCacheTests(unittest.TestCase):
 		report = patch.object(design, '_microgrid_design_output')
 		report.start()
 		self.addCleanup(report.stop)
-		solve = patch.object(design.__neoMetaModel__, 'runForeground', side_effect=self.solve)
+		solve = patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
 		self.solver = solve.start()
 		self.addCleanup(solve.stop)
-
-	@staticmethod
-	def solve(directory):
-		folder = Path(directory)
-		normal = pd.read_csv(folder / 'loadShape.csv', header=None)[0].tolist()
-		critical = pd.read_csv(folder / 'criticalLoadShape.csv', header=None)[0].tolist()
-		load = dict(load_series_kw=normal, critical_load_series_kw=critical)
-		(folder / 'allOutputData.json').write_text(json.dumps(dict(solverStatus1='optimal', load1=normal)))
-		(folder / 'results.json').write_text(json.dumps(dict(status='optimal', ElectricLoad=load)))
-		(folder / 'cleanMicrogridDesign.html').write_text('<html></html>')
 
 	def run_island(self, invalidate=False):
 		design._run(microgridup.get_immutable_dict(self.data), 'mg0', self.logger, invalidate)
@@ -83,6 +88,54 @@ class ReoptCacheTests(unittest.TestCase):
 		self.solver.reset_mock()
 		self.run_island()
 		self.solver.assert_called_once()
+
+	def test_time_limit_requires_a_usable_dispatch(self):
+		self.run_island()
+		folder = self.folder
+		inputs = json.loads((folder / 'allInputData.json').read_text())
+		results = json.loads((folder / 'results.json').read_text())
+		outputs = json.loads((folder / 'allOutputData.json').read_text())
+		results['status'] = outputs['solverStatus1'] = 'timed-out'
+		start = inputs['outage_start_hour'] - 1
+		stop = start + inputs['outageDuration']
+		grid = outputs['load1'].copy()
+		grid[start:stop] = [0] * (stop - start)
+		dispatch = [0.0] * 8760
+		dispatch[start:stop] = results['ElectricLoad']['critical_load_series_kw'][start:stop]
+		results['ElectricUtility'] = dict(electric_to_load_series_kw=grid, electric_to_storage_series_kw=[0]*8760)
+		results['Generator'] = dict(size_kw=max(dispatch), electric_to_load_series_kw=dispatch,
+			electric_to_grid_series_kw=[0]*8760, electric_to_storage_series_kw=[0]*8760, annual_fuel_consumption_gal=10)
+		results['ElectricStorage'] = dict(size_kw=0, storage_to_load_series_kw=[])
+		outputs.update(powerDiesel1=dispatch, sizeDiesel1=max(dispatch))
+		(folder / 'allOutputData.json').write_text(json.dumps(outputs))
+		path = folder / 'results.json'
+		path.write_text(json.dumps(results))
+		design._raise_for_failed_reopt_run(str(folder))
+		self.run_island()
+		self.solver.assert_called_once()
+		for obj, field, value in (
+			(dispatch, start, 0), (grid, start, 1), (grid, 0, float('nan')),
+			(results['Financial'], 'lcc', 0), (results['Generator'], 'size_kw', 0),
+			(results['Generator'], 'annual_fuel_consumption_gal', float(inputs['fuelAvailable']) + 1),
+			(results['Generator'], 'electric_to_load_series_kw', []), (results, 'status', 'error')
+		):
+			with self.subTest(field=field, value=value):
+				old = obj[field]
+				obj[field] = value
+				path.write_text(json.dumps(results))
+				self.assertFalse(design._reopt_cache_matches(folder, inputs))
+				with self.assertRaises(design.ReoptRunError):
+					design._raise_for_failed_reopt_run(str(folder))
+				obj[field] = old
+
+	def test_mismatched_outage_invalidates_cache(self):
+		self.run_island()
+		path = self.folder / 'REoptInputs.json'
+		scenario = json.loads(path.read_text())
+		scenario['s']['electric_utility']['outage_end_time_step'] -= 1
+		path.write_text(json.dumps(scenario))
+		self.run_island()
+		self.assertEqual(self.solver.call_count, 2)
 
 	def test_economic_cache_includes_unassigned_meters(self):
 		data = microgridup.get_immutable_dict(self.data)

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import opendssdirect as dss
@@ -13,6 +14,7 @@ import pandas as pd
 from omf.solvers.opendss import dssConvert
 
 import microgridup_control as control
+import microgridup_hosting_cap as hosting
 from microgridup_hosting_cap import _make_full_dss
 from microgridup_qsts import load_kvar_profile, normalize_monitors
 
@@ -52,6 +54,33 @@ class ControlTests(unittest.TestCase):
 				self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), .75 * expected, delta=.01)
 		self.assertAlmostEqual(float(load_kvar_profile({'pf': '-0.8'}, [40])[1:-1]), -30)
 
+	def test_interconnection_plots_implicit_source_and_only_observed_phases(self):
+		# OpenDSS creates vsource.source automatically for a new circuit.
+		pd.DataFrame({'Name': ['monvsource-source'] * 2, 'hour': [1, 2],
+			'P1(kW)': [np.nan, np.nan], 'P2(kW)': [0, 10]}).to_csv('source.csv', index=False)
+		with patch.object(hosting.plotly.offline, 'plot') as plot:
+			hosting._make_chart('source.csv', 'Name', 'hour', ['P1(kW)', 'P2(kW)', 'P3(kW)'],
+				2017, 2, 'Source Output', 'kW')
+		traces = plot.call_args.args[0].data
+		self.assertEqual([t.name for t in traces], ['monvsource-source_P2(kW)'])
+		np.testing.assert_allclose(traces[0].y, [0, 10])
+		self.assertEqual(pd.Timestamp(traces[0].x[0]), pd.Timestamp('2017-01-01'))
+
+	def test_rerun_discards_previous_generator_and_control_charts(self):
+		Path('circuit_plus_mgAll.dss').write_text(
+			'clear\nnew object=circuit.test basekv=4.16 phases=3 bus1=mg\n'
+			'edit object=vsource.source bus1=mg.1.2.3 basekv=4.16\n'
+			'new object=load.critical bus1=mg.1.2.3 phases=3 kv=4.16 kw=10 kvar=0\n'
+			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+		stale = [Path(f'timeseries_{group}.csv{suffix}') for group in ('gen', 'control')
+			for suffix in ('', '.plot.html')]
+		for f in stale:
+			f.write_text('stale')
+		with patch.object(hosting.plotly.offline, 'plot') as plot:
+			hosting.gen_powerflow_results(2017, 1, self.logger)
+		self.assertEqual(plot.call_count, 2)
+		self.assertFalse(any(f.exists() for f in stale))
+
 	def test_source_real_power_and_phase_voltage(self):
 		pd.DataFrame({'Name':['monload-abc','monload-single'], 'V1':[4160/math.sqrt(3), 120]}).to_csv('run_load.csv',index=False)
 		pd.DataFrame({'V1':[1000]*3, 'I1':[50]*3, 'VAngle1':[0]*3, 'IAngle1':[180,90,0]}).to_csv('run_source.csv',index=False)
@@ -59,6 +88,20 @@ class ControlTests(unittest.TestCase):
 		normalize_monitors('run',tree)
 		np.testing.assert_allclose(pd.read_csv('run_load.csv')['V1(PU)'], [1,1])
 		np.testing.assert_allclose(pd.read_csv('run_source.csv')['P1(kW)'], [50,0,-50], atol=1e-8)
+
+	def test_switch_plot_uses_command_hours_and_holds_position(self):
+		# OMF emits only the commands, with one-based step numbers. Two
+		# objects can request the same faulted switch open at the same hour.
+		pd.DataFrame({
+			'Name': ['line.main'] * 3 + ['line.backup'] * 3,
+			'Type': 'Switch', 'hour': [25, 25, 28, 1, 25, 28], 'Tap(pu)': [0, 0, 1, 0, 1, 0]
+		}).to_csv('control.csv', index=False)
+		*_, traces = control.extract_charting_data(
+			'control.csv', {}, ['Tap(pu)'], 500, 3, {}, {}, 2017, {}, {}, {}, {}, self.logger)
+		self.assertEqual(len(traces), 2)
+		np.testing.assert_array_equal(traces[0].y, [1]*24 + [0]*3 + [1]*24)
+		np.testing.assert_array_equal(traces[1].y, [0]*24 + [1]*3 + [0]*24)
+		self.assertEqual(traces[0].line.shape, 'hv')
 
 	def test_one_fuel_curve_per_machine_and_hour(self):
 		# A three-phase 100 kW machine delivers 75 kW, is off, then absorbs 30 kW.
@@ -152,6 +195,30 @@ class ControlTests(unittest.TestCase):
 		np.testing.assert_allclose(control._parse_mult_field(out,'batt'), [.8,.8,0,-1])
 		np.testing.assert_allclose(control._parse_mult_field(tree,'batt'), [.8,0,0,0])
 		self.assertEqual(result['total_surplus'],[0,0,10])
+
+	def test_january_warmup_cannot_drain_the_opening_storage_charge(self):
+		# December ends with a discharge. The January outage needs the
+		# 10 kWh specified at the start of the model year.
+		demand = '[10,' + '0,' * 8758 + '0]'
+		schedule = '[' + '0,' * 8756 + '1,1,1,1]'
+		Path('input.dss').write_text(
+			'clear\nnew object=circuit.test basekv=4.16 phases=3 bus1=a\n'
+			f'new object=loadshape.demand npts=8760 interval=1 useactual=yes mult={demand}\n'
+			f'new object=loadshape.batt npts=8760 interval=1 mult={schedule}\n'
+			'new object=load.critical bus1=a.1.2.3 phases=3 kv=4.16 kw=10 kvar=0 yearly=demand\n'
+			'new object=storage.battery_a bus1=a.1.2.3 phases=3 kv=4.16 kwrated=10 kwhrated=10 '
+			'kwhstored=10 %reserve=0 %effcharge=100 %effdischarge=100 %idlingkw=0 dispmode=follow yearly=batt\n'
+			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+		tree = dssConvert.dssToTree('input.dss')
+		result = control.compute_manual_balance(0, 1, {'gen_bus':'a', 'loads':['critical']}, tree, self.logger)
+		dssConvert.treeToDss(control.apply_manual_balance_to_tree(result, tree, self.logger), 'control.dss')
+		actions = {1: 'set hour=8736\n', 25: 'calcv\n'}
+		control._restore_january_storage(actions, result)
+		self.assertIn('calcv', actions[25])
+		control.newQstsPlot('control.dss', 60, 49, actions=actions, filePrefix='warmup')
+		sample = pd.read_csv('warmup_gen.csv').iloc[24]
+		self.assertEqual(sample['hour'], 8761)
+		self.assertAlmostEqual(-sum(sample[f'P{n}(kW)'] for n in (1,2,3)), 10, delta=.001)
 
 	def test_land_units(self):
 		land = control.estimate_generation_land_use({}, {'mg':{'leadgen':1000}}, {}, {'mg':{'bat':1000}})

@@ -9,7 +9,7 @@ from types import MappingProxyType
 import unittest
 
 import opendssdirect as dss
-from omf.solvers.opendss import dssConvert
+from omf.solvers.opendss import check_hosting_capacity_of_single_bus, dssConvert
 
 from microgridup_control import _leadgen_objects
 from microgridup_hosting_cap import _build_new_gen_ob_and_shape, _make_full_dss, _mg_phase_and_kv
@@ -34,6 +34,23 @@ class DERVoltageTests(unittest.TestCase):
 			f'new object=load.demand bus1=mg{nodes} phases={phases} conn={conn} kv={kv} kw=50 pf=1\n'
 			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n'
 		)
+
+	def test_hosting_capacity_trial_injects_requested_kw_on_actual_phases(self):
+		for nodes in ('.1.2.3', '.2'):
+			with self.subTest(nodes=nodes):
+				phases = nodes.count('.')
+				Path('base.dss').write_text(
+					'clear\nnew object=circuit.test basekv=4.16 phases=3 bus1=source pu=1\n'
+					f'new object=line.feeder bus1=source{nodes} bus2=mg{nodes} phases={phases} length=0.01\n'
+					f'new object=load.demand bus1=mg{nodes} phases={phases} kw=50 pf=1 kv={4.16 if phases == 3 else 2.4}\n'
+					'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n'
+				)
+				check_hosting_capacity_of_single_bus('base.dss', 'mg', 100)
+				self.assertTrue(dss.Solution.Converged())
+				self.assertGreater(dss.Generators.First(), 0)
+				self.assertEqual(dss.CktElement.NumPhases(), phases)
+				self.assertAlmostEqual(-sum(dss.CktElement.Powers()[::2]), 100, delta=0.01)
+				self.assertEqual(dss.Error.Description(), '')
 
 	def test_power_delivered_by_generated_dss(self):
 		# A nominal 759 kW schedule used to deliver over 1.8 MW at this bus.

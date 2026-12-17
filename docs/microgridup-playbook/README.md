@@ -798,9 +798,9 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 - Load Voltage—maximum voltage of critical loads.
 
-- Tap Position—tap setting on voltage regulators on the circuit. This
-  can be used to verify new generation does not lead to excessive tap
-  changer operation.
+- Tap Position and Switching shows regulator taps and switch commands.
+  The switch trace holds each commanded state until the next change.
+  A value of 1 means closed and 0 means open.
 
 - Battery Cycles During Analysis Period—number of battery cycles during
   the critical outage.
@@ -808,10 +808,9 @@ Control tab says so instead. The Control tab includes graphics depicting:
 - Fossil Genset Loading Percentage—fossil generator loading during the
   critical outage.
 
-  - Note: If battery cycles or generator loading exceed the limits of
-    the hardware during a critical outage, MicrogridUP modifies the
-    generator design to modify expected battery lifetime or increase
-    minimum generator size.
+  - Check the simulated loading against equipment ratings. The control
+    simulation flags generator overload and reverse power. Revise the
+    equipment or dispatch assumptions and rerun the design as needed.
 
 - Diesel and Natural Gas Equivalent Consumption During Outage by
   Microgrid—fuel requirements for the fossil generators on the
@@ -863,6 +862,11 @@ REopt treats storage as new. The Overview credits existing storage only up
 to the selected power and energy ratings. This accounting adjustment does
 not model existing storage as a free asset in the optimization. Rerun saved
 projects to regenerate outputs from the corrected inputs.
+
+MicrogridUP passes the configured PV, wind and generator capacity limits
+to REopt. The outage peak alone cannot determine these limits. For example,
+a 10 kW load needs at least 50 kW of PV at a 20% production factor if no
+other resource can serve it.
 
 The Microgrids tab includes detailed annual results for the generation
 additions and annual energy consumption and generation. Because outages
@@ -1257,9 +1261,12 @@ href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">
 <tr class="odd">
 <td><strong>Maximum REopt Run-time (seconds)</strong></td>
 <td>240</td>
-<td>Please enter a number 30-86400. A greater maximum REopt run-time
-could result in more precise REopt results. A maximum REopt run-time
-that is too short could result in an error.</td>
+<td>Enter 30 to 86,400 seconds. If REopt reaches the time limit with
+a solution, MicrogridUP checks its hourly load balance, outage dispatch,
+generator and battery limits, and fuel use. The Overview and individual
+report flag a time-limited result. A longer run may find a lower cost.
+If no usable solution exists, check the outage and technology limits
+before increasing the run time.</td>
 </tr>
 <tr class="even">
 <td><strong>Value of Lost Load ($/kWh)</strong></td>

@@ -1,0 +1,51 @@
+"""Verify dispatch and power-flow data for time-limited REopt designs."""
+import unittest
+
+import numpy as np
+
+from microgridup_design import _validate_dispatch
+
+
+def series(*values):
+	return list(values) + [0.] * (8760 - len(values))
+
+
+class IncumbentBatteryTests(unittest.TestCase):
+	def setUp(self):
+		# Charge from the grid for one hour, then island for one hour.
+		self.inputs = dict(outage_start_hour=2, outageDuration=1, batterySocMinFraction=0.2)
+		self.scenario = {'storage': {'attr': {'ElectricStorage': dict(soc_init_fraction=.5,
+			charge_efficiency=.9, grid_charge_efficiency=.8, discharge_efficiency=.9)}}}
+		self.load = np.array(series(2, 10))
+		self.critical = np.array(series(1, 3.6))
+		self.storage = dict(size_kw=5, size_kwh=10, storage_to_load_series_kw=series(0, 3.6),
+			soc_series_fraction=[.9] + [.5] * 8759)
+		self.grid = dict(electric_to_load_series_kw=series(2), electric_to_storage_series_kw=series(5))
+		self.outputs = dict(powerBattery1=5, capacityBattery1=10,
+			powerBatteryToLoad1=series(0, 3.6), powerGridToBattery1=series(5))
+
+	def validate(self):
+		_validate_dispatch(self.inputs, dict(ElectricStorage=self.storage, ElectricUtility=self.grid),
+			self.outputs, self.scenario, self.load, self.critical)
+
+	def test_usable_storage(self):
+		self.validate()
+
+	def test_inconsistent_energy_or_soc(self):
+		self.outputs['capacityBattery1'] = self.storage['size_kwh'] = 1
+		with self.assertRaisesRegex(ValueError, 'stored energy'):
+			self.validate()
+		self.storage['soc_series_fraction'][1] = .15
+		with self.assertRaisesRegex(ValueError, 'state of charge'):
+			self.validate()
+
+	def test_combined_power_bound(self):
+		self.storage['storage_to_load_series_kw'][0] = self.outputs['powerBatteryToLoad1'][0] = 1
+		self.grid['electric_to_load_series_kw'][0] = 1
+		with self.assertRaisesRegex(ValueError, 'capacity or dispatch'):
+			self.validate()
+
+	def test_stale_report_dispatch(self):
+		self.outputs['powerBatteryToLoad1'][1] = 0
+		with self.assertRaisesRegex(ValueError, 'does not match the report'):
+			self.validate()

@@ -9,7 +9,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, get_obj_by_name, newQstsPlot
 import microgridup
 import microgridup_validation
-from microgridup_qsts import normalize_monitors
+from microgridup_qsts import clear_optional_monitors, normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -932,7 +932,13 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 				continue
 
 		frame = gen_data[gen_data['Name'] == monitor_name_phases]
-		manual = bool(rengen_mgs) and legend_group in rengen_mgs
+		is_switch = 'Type' in frame and frame['Type'].eq('Switch').all()
+		if is_switch:
+			# OMF records switch actions at one-based simulation steps. Grid
+			# switches start closed. Lead generators open at the first step.
+			events = frame.drop_duplicates('hour', keep='last').set_index('hour')['Tap(pu)']
+			frame = events.reindex(range(1, expected_len + 1)).ffill().fillna(1).to_frame()
+		manual = not is_switch and bool(rengen_mgs) and legend_group in rengen_mgs
 		if generator_type in {'fossil', 'leadgen', 'battery'}:
 			# Fuel and battery throughput are whole-machine quantities.
 			output = frame.reindex(columns=y_list).apply(pd.to_numeric, errors='coerce').sum(axis=1).to_numpy(dtype=float)
@@ -1045,17 +1051,23 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			if manual:
 				label = 'Outage load balance (1 = met, 0 = shortfall), voltage unavailable' if monitor == 'monload' else 'Manual outage dispatch'
 				plot_legend_group = f'{legend_group} – {label}'
+			trace_name = monitor_name_phases + '_' + y_name
+			if is_switch:
+				trace_name = monitor_name_phases + ' (1 = closed)'
+			elif trace_name in unreasonable_voltages:
+				trace_name += '_[voltage_violation]'
 			# Final trace - only add if we have finite numeric data
 			try:
 				graph_start_time = pd.Timestamp(f'{year}-01-01') + pd.Timedelta(hours=outage_start-24)
 				trace = graph_objects.Scatter(
 					x = pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
 					y = y_axis_sanitized,
+					line_shape = 'hv' if is_switch else 'linear',
 					legendgroup = plot_legend_group,
 					legendgrouptitle_text = plot_legend_group,
 					showlegend = True,
-					name = monitor_name_phases + '_' + y_name + (('_[voltage_violation]') if (monitor_name_phases + '_' + y_name) in unreasonable_voltages else ''),
-                    hoverlabel = dict(namelength = -1)
+					name = trace_name,
+					hoverlabel = dict(namelength = -1)
 				)
 				glc_traces.append(trace)
 			except Exception as e:
@@ -1521,6 +1533,18 @@ def _shed_loads(tree, names, critical, start, end):
 		tree[first_load:first_load] = overrides
 
 
+def _restore_january_storage(actions, result):
+	"""Start January with the same stored energy as the annual simulation."""
+	# The 24 pre-outage hours wrap into December only on January 1.
+	# December dispatch must not change the specified opening state of charge.
+	start = result['outage_start']
+	if start < 24 and result['initial_energy']:
+		step = 25 - start
+		reset = ''.join(f'edit {device} kwhstored={energy}\n'
+			for device, energy in result['initial_energy'].items())
+		actions[step] = reset + actions.get(step, '')
+
+
 def play(data, outage_start, outage_length, logger):
 	'''
 	Run a control simulation on circuit_plug_mgAll.dss
@@ -1625,6 +1649,7 @@ def play(data, outage_start, outage_length, logger):
 			manual_balance_approach = True
 		# Retain the dispatch of earlier islands when adding the next one.
 		compute_result = compute_manual_balance(outage_start, outage_end, mg, dssTree, logger)
+		_restore_january_storage(actions, compute_result)
 		outage_balances[mg_name] = _outage_balance_summary(compute_result)
 		dssTree = apply_manual_balance_to_tree(compute_result, dssTree, logger)
 		new_batt_loadshape = compute_result['new_batt_loadshape_sliced']
@@ -1652,6 +1677,7 @@ def play(data, outage_start, outage_length, logger):
 	element_to_mg = precompute_mg_element_mapping('circuit_control.dss', microgrids, logger)
 	# Run the simulation.  can hang, so wait at most 4 minutes for it to complete
 	FPREFIX = 'timezcontrol'
+	clear_optional_monitors(FPREFIX)
 	newQstsPlot(
 		'circuit_control.dss',
 		stepSizeInMinutes=60, 
@@ -1702,7 +1728,7 @@ def play(data, outage_start, outage_length, logger):
 	if os.path.exists(f'{FPREFIX}_load.csv'):
 		make_chart_from_csv(f'{FPREFIX}_load.csv', ['V1(PU)','V2(PU)','V3(PU)'], year, microgrids, "Load Voltage", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
 	if os.path.exists(f'{absolute_model_directory}/{FPREFIX}_control.csv'):
-		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
+		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position and Switching", "Tap (pu) or switch state", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
 	plot_inrush_data(new_dss_tree, microgrids, data['CRITICAL_LOADS'], f'{FPREFIX}_inrush_plot.html',
 		outage_start, outage_length, outage_balances, vsource_kw_ratings, f'{FPREFIX}_load.csv')
 	# Make land use chart.
