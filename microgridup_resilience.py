@@ -1,7 +1,7 @@
 import random, json, os, csv
 from calendar import isleap
 from html import escape
-from math import fsum, isfinite
+from math import fsum
 from pathlib import Path
 from random import randint
 from datetime import datetime as dt
@@ -36,7 +36,8 @@ def _internal_components(omd, microgrids, branches):
 
 
 def _valid_hours(hours):
-	return type(hours) in (int, float) and isfinite(hours) and hours >= 0
+	# REopt stops at one full year even when backup is still available.
+	return type(hours) in (int, float) and 0 <= hours <= 8760
 
 
 def hourly_survival(folder, outputs=None):
@@ -56,7 +57,7 @@ def hourly_survival(folder, outputs=None):
 			continue
 		values = record[field]
 		if not isinstance(values, list) or len(values) != 8760 or not all(map(_valid_hours, values)):
-			raise ValueError(f'{source} must contain 8760 finite, nonnegative hours in {field}.')
+			raise ValueError(f'{source} must contain 8760 values between 0 and 8760 hours in {field}.')
 		if profile is not None and profile != values:
 			raise ValueError('REopt survival hours differ from the report.')
 		profile = values
@@ -74,7 +75,8 @@ def _critical_survival_profile(name):
 	if profile is not None:
 		return profile, False
 	# Older saved projects may only have the annual mean.
-	average = json.loads((folder / 'allOutputData.json').read_text()).get('avgOutage1')
+	report = folder / 'allOutputData.json'
+	average = json.loads(report.read_text()).get('avgOutage1') if report.is_file() else None
 	if not _valid_hours(average):
 		raise ValueError(f'Microgrid {name} has neither hourly survival data nor a valid avgOutage1.')
 	return [average] * 8760, True
@@ -90,17 +92,17 @@ def _start_hour(timestamp, load_year=None):
 	return days * 24 + timestamp.hour if days < 365 else None
 
 
-def _interruption_groups(events):
-	"""Group overlapping intervals per meter. A backup cutoff is not a restoration."""
-	ordered = events.sort_values(['Meter', 'Start', 'Finish'], ascending=[True, True, False])
+def _interruption_groups(events, key='Meter'):
+	"""Group overlapping intervals by meter for service loss or island for backup use."""
+	ordered = events.sort_values([key, 'Start', 'Finish'], ascending=[True, True, False])
 	# The immediately preceding fault may have ended while an earlier fault is still active.
-	ends = ordered.groupby('Meter')['Finish'].cummax()
+	ends = ordered.groupby(key)['Finish'].cummax()
 	adjacent = ordered['Start'].eq(ends.shift())
 	if 'Backup expired' in ordered:
 		# If a previous fault clears just as backup expires, service never resumed.
 		# Another record may also start at this instant and sort before the clipped interval.
-		adjacent &= ~ordered.groupby(['Meter', 'Start'])['Backup expired'].transform('any')
-	first = ordered['Meter'].ne(ordered['Meter'].shift()) | ordered['Start'].gt(ends.shift()) | adjacent
+		adjacent &= ~ordered.groupby([key, 'Start'])['Backup expired'].transform('any')
+	first = ordered[key].ne(ordered[key].shift()) | ordered['Start'].gt(ends.shift()) | adjacent
 	return ordered.groupby(first.fillna(True).cumsum(), sort=False)
 
 
@@ -140,17 +142,22 @@ def _replay_critical(events, internal, data):
 				return start
 			return start + pd.Timedelta(hours=hours[index])
 
-		starts = _interruption_groups(rows)['Start'].transform('min').reindex(rows.index)
+		# REopt simulates all critical loads together. A later fault affecting
+		# another meter cannot replenish the island's fuel or battery.
+		starts = _interruption_groups(rows, 'Microgrid')['Start'].transform('min').reindex(rows.index)
 		cutoffs = starts.map(backup_cutoff)
 		# An event starting after backup ran out retains its original start.
 		covered = cutoffs > rows['Start']
-		restored = cutoffs >= rows['Finish']
+		# The CSV can retain fractional customer minutes past a finish
+		# timestamp truncated to whole seconds, even right at the cutoff.
+		covered_minutes = (cutoffs - rows['Start']).dt.total_seconds() / 60
+		remaining = (rows['Duration_min'] - covered_minutes).clip(lower=0)
+		restored = (cutoffs >= rows['Finish']) & (remaining == 0)
 		residual.drop(index=rows.index[covered & restored], inplace=True)
-		shifted = cutoffs[covered & ~restored]
-		residual.loc[shifted.index, 'Backup expired'] = True
-		residual.loc[shifted.index, 'Start'] = shifted
-		covered_minutes = (shifted - rows.loc[shifted.index, 'Start']).dt.total_seconds() / 60
-		residual.loc[shifted.index, 'Duration_min'] = (rows.loc[shifted.index, 'Duration_min'] - covered_minutes).clip(lower=0)
+		shifted = rows.index[covered & ~restored]
+		residual.loc[shifted, 'Backup expired'] = True
+		residual.loc[shifted, 'Start'] = cutoffs.clip(upper=rows['Finish']).loc[shifted]
+		residual.loc[shifted, 'Duration_min'] = remaining.loc[shifted]
 	return residual, legacy, unmodeled
 
 
@@ -193,7 +200,9 @@ def _annual_stats(events, year, load_count, downtime=None):
 	saidi = minutes.sum() / load_count
 	saifi = len(minutes) / load_count
 	asai = 1 - downtime.get(year, 0) / (load_count * (366 if isleap(year) else 365) * 1440)
-	maifi = (len(rows) - len(minutes)) / load_count
+	# A zero-duration record belongs in the history, not the interruption count.
+	interrupted = (rows['Finish'] > rows['Start']) | (rows['Duration_min'] > 0)
+	maifi = (interrupted.sum() - len(minutes)) / load_count
 	return [round(saidi, 3), round(saifi, 3), _caidi(minutes), round(asai, 8), round(maifi, 3)]
 
 
@@ -248,6 +257,7 @@ def main(in_csv, data, in_dss, out_html):
 	critical_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (~pd.isna(atomic_outages['Microgrid']))]
 	# The control simulation sheds noncritical loads. REopt's survival profile only covers critical loads.
 	internal = _internal_components(omd, data['MICROGRIDS'], branches)
+	unknown = critical_mg.loc[critical_mg['Component'].isna(), 'Event'].nunique()
 	critical_mg, legacy, unmodeled = _replay_critical(critical_mg, internal, data)
 	# A load may also have edit commands. Count its definition only once.
 	load_count = len({x['object'] for x in tree if x.get('!CMD') == 'new' and x.get('object', '').startswith('load.')})
@@ -361,7 +371,8 @@ Coverage begins at the recorded minute and second. Nonleap or unspecified load y
 Leap load years include February 29 and end on December 30.</p>
 <p>The history retains each fault record. Where records overlap, use the charts for totals.
 The charts count overlapping intervals for the same meter once.
-Overlapping external faults for a meter share the survival estimate at their first start. Adjacent fault records remain separate.
+Overlapping external faults affecting critical meters on the same island share the survival estimate at their first start.
+Adjacent fault records remain separate.
 If an internal fault clears just as external backup expires, the interruption continues.
 The reliability indices use elapsed time from the timestamps. Sustained interruptions exceed 200 seconds.
 Customer-minute totals retain fractional durations that agree with the timestamps to within one second.
@@ -373,6 +384,10 @@ using the start timestamp's time zone. Rates per customer use the circuit's load
 		if mismatch:
 			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
 				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>')
+		if unknown:
+			report.write(f'<p>The replay found an unknown or blank ComponentAff in {unknown} fault '
+				f'{"record" if unknown == 1 else "records"} affecting critical microgrid loads. '
+				'It assumes these faults are external and may overestimate backup service. Check the circuit names.</p>')
 		if unmodeled:
 			report.write(f'<p>REopt has no December 31 start hours for {escape(", ".join(sorted(unmodeled)))}. '
 				'Interruptions starting that day remain unchanged in the replay.</p>')
