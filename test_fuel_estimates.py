@@ -144,3 +144,11 @@ class FuelEstimateTests(unittest.TestCase):
 		# A partially filled medium tank suffices for the last 7,000 gallons.
 		self.assertAlmostEqual(control.calculate_land_for_diesel_storage_optimized(76 * 18175 + 7000),
 			76 * 320 + 239 * 96 / 144)
+
+	def test_report_preserves_sub_hundredth_acre_tank_footprints(self):
+		self.sources['small']['leadgen_1'] = 100
+		_, diesel, gas, _ = self.extract({'monvsource-leadgen_1': [50]})
+		_, land = self.tables(diesel, gas)
+		for col in ('small', 'Total'):
+			self.assertAlmostEqual(land.loc['Diesel fuel storage land use (acres)', col] * 43560, 118 * 96 / 144, places=3)
+			self.assertAlmostEqual(land.loc['Natural gas fuel storage land use (acres)', col] * 43560, 84, places=3)

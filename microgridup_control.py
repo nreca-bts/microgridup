@@ -354,17 +354,22 @@ def _parse_mult_field(dss_tree, mult_name):
                 return None
     return None
 
+def _enabled_devices(tree):
+    """The sizing tables and the outage dispatch must use the same equipment."""
+    for ob in tree:
+        if ob.get('!CMD', 'new') != 'new' or not ob.get('object', '').startswith(('generator.', 'storage.')):
+            continue
+        # OpenDSS tests the first character for Yes or True. Even "1" is disabled.
+        if str(ob.get('enabled', 'yes')).strip().casefold().startswith(('y', 't')):
+            yield ob
+
+
 def _island_devices(mg, tree):
     """Include existing units anywhere in the island and new units at the DER bus."""
     bus = mg['gen_bus'].casefold()
     existing = {name.casefold() for name in mg.get('gen_obs_existing', ())}
-    for ob in tree:
-        kind, _, name = ob.get('object', '').partition('.')
-        if ob.get('!CMD', 'new') != 'new' or kind not in ('generator', 'storage'):
-            continue
-        # OpenDSS tests the first character for Yes or True. Even "1" is disabled.
-        if not str(ob.get('enabled', 'yes')).strip().casefold().startswith(('y', 't')):
-            continue
+    for ob in _enabled_devices(tree):
+        name = ob['object'].partition('.')[2]
         if name.casefold() in existing or ob.get('bus1', '').partition('.')[0].casefold() == bus:
             yield ob
 
@@ -1502,9 +1507,10 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 		]
 	# Add totals to final column
 	df['Total'] = df.sum(axis=1, skipna=False)
-	df = df.round(2)
 	df = df.rename_axis('Microgrid ID').reset_index()
-	table_html = '<h1>Land Use for Generation and Storage</h1>' + df.to_html(justify='left', na_rep='Unavailable').replace('border="1"','border="0"')
+	# A single diesel or CNG tank occupies less than 0.005 acres.
+	table_html = '<h1>Land Use for Generation and Storage</h1>' + df.to_html(
+		justify='left', na_rep='Unavailable', border=0, float_format='{:.6g}'.format)
 	with open(out_html,'w') as outFile:
 		outFile.write('<style>* {font-family:sans-serif}</style>' + '\n' + table_html)
 
@@ -1820,16 +1826,16 @@ def play(data, outage_start, outage_length, logger):
 	# Collect fossil_kw_ratings, batt_kwh_ratings, and rengen_kw_ratings.
 	batt_kwh_ratings, fossil_kw_ratings, rengen_kw_ratings = defaultdict(dict), defaultdict(dict), defaultdict(dict)
 	# Info we need from tree: every battery by name with corresponding kwhrated, every fossil gen by name with corresponding kw, every rengen by name with corresponding kw rated.
-	for item in new_dss_tree:
-		if "generator.fossil" in item.get("object","x.x"):
-			mg = _get_mg_from_element_name(item.get('object').split('.')[1], element_to_mg)
-			fossil_kw_ratings[mg][item.get("object").split(".")[1]] = item.get("kw")
-		if "storage.battery" in item.get("object","x.x"):
-			mg = _get_mg_from_element_name(item.get('object').split('.')[1], element_to_mg)
-			batt_kwh_ratings[mg][item.get("object").split(".")[1]] = item.get("kwhrated")
-		if "generator.solar" in item.get("object","x.x") or "generator.wind" in item.get("object","x.x"):
-			mg = _get_mg_from_element_name(item.get('object').split('.')[1], element_to_mg)
-			rengen_kw_ratings[mg][item.get("object").split(".")[1]] = item.get("kw")
+	for item in _enabled_devices(new_dss_tree):
+		obj = item['object']
+		name = obj.partition('.')[2]
+		mg = _get_mg_from_element_name(name, element_to_mg)
+		if obj.startswith('generator.fossil'):
+			fossil_kw_ratings[mg][name] = item.get('kw')
+		elif obj.startswith('storage.battery'):
+			batt_kwh_ratings[mg][name] = item.get('kwhrated')
+		elif obj.startswith(('generator.solar', 'generator.wind')):
+			rengen_kw_ratings[mg][name] = item.get('kw')
 	# Generate the output charts.
 	diesel_dict, natural_gas_dict = {}, {}
 	if os.path.exists(f'{FPREFIX}_source_and_gen.csv'):

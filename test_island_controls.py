@@ -182,3 +182,19 @@ class IslandControlsTests(unittest.TestCase):
 			'kv': '4.16', 'phases': '1', 'conn': 'll'})
 		self.assertEqual(switch['bus1'], 'a.1.2')
 		self.assertEqual(source['bus2'], 'bus_for_leadgen_a.2')
+
+	def test_control_sizing_excludes_disabled_equipment(self):
+		self.run_island([50],
+			'new object=generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n'
+			'new object=generator.fossil_backup_existing bus1=remote phases=3 kv=4.16 kw=40 pf=1 enabled=n\n'
+			'new object=generator.wind_turbine_existing bus1=remote phases=3 kv=4.16 kw=70 pf=1 enabled=no\n'
+			'new object=generator.solar_panel_existing bus1=remote phases=3 kv=4.16 kw=25 pf=1 enabled=false\n'
+			'new object=storage.battery_store_existing bus1=remote phases=3 kv=4.16 kwrated=25 kwhrated=50 enabled=no\n',
+			['fossil_backup_existing', 'wind_turbine_existing', 'solar_panel_existing', 'battery_store_existing'])
+		size = pd.read_html('timezcontrol_sizing_chart.html', index_col=1)[0]
+		self.assertEqual(size.loc['Fossil generation size (kW)', 'mg'], 100)
+		for row in ('Wind generation size (kW)', 'Solar generation size (kW)', 'Battery storage size (kWh)'):
+			self.assertEqual(size.loc[row, 'mg'], 0)
+		land = pd.read_html('timezcontrol_land_use_chart.html', index_col=1)[0]
+		for row in ('Wind generation', 'Solar generation', 'Battery storage'):
+			self.assertEqual(land.loc[f'{row} land use (acres)', 'mg'], 0)
