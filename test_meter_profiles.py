@@ -1,4 +1,5 @@
 """Verify the final meter profiles with OpenDSS, including on repeated circuit builds."""
+import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ import unittest
 import opendssdirect as dss
 from omf.solvers.opendss import dssConvert
 
+from microgridup_control import _shed_loads, compute_manual_balance
 from microgridup_hosting_cap import _make_full_dss
 
 
@@ -57,3 +59,59 @@ class MeterProfileTests(unittest.TestCase):
 	def test_editing_kw_alone_retains_power_factor(self):
 		self.build(edit='edit load.clinic kw=50\n')
 		self.check_power(.75)
+
+	def test_edited_kw_after_kvar_retains_previous_power_factor(self):
+		# In a load edit, kW after kvar restores the preceding power factor.
+		self.build(edit='edit load.clinic kvar=10 kw=50\n')
+		self.check_power(.75)
+
+	def test_quoted_meter_and_underscored_meter_get_distinct_profiles(self):
+		Path('loads.csv').write_text('east wing,east_wing\n40,15\n80,25\n')
+		Path('base.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+			'new "load.east wing" bus1=mg phases=3 kv=4.16 kw=100 pf=1\n'
+			'new load.east_wing bus1=mg phases=3 kv=4.16 kw=100 pf=1\n'
+			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+		_make_full_dss(MappingProxyType({'gen_obs_existing': []}), [], 'base.dss', 'built.dss')
+		dss.Text.Command(f'redirect "{Path("built.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		for pair in ((40, 15), (80, 25)):
+			dss.Solution.Solve()
+			for meter, expected in zip(('east wing', 'east_wing'), pair):
+				dss.Loads.Name(meter)
+				self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), expected, delta=.01)
+
+	def test_shedding_does_not_replace_a_critical_profile(self):
+		for meter in ('clinic', 'clinic south'):
+			with self.subTest(meter=meter):
+				tree = dssConvert.dssToTree(
+					'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+					'new loadshape.clinic_shape npts=3 interval=1 useactual=yes mult=[40,80,20]\n'
+					'new loadshape.shed_clinic_shape npts=3 interval=1 useactual=yes mult=[10,15,30]\n'
+					f'new "load.{meter}" bus1=mg kv=4.16 kw=100 pf=1 yearly=clinic_shape\n'
+					'new load.shed_clinic bus1=mg kv=4.16 kw=100 pf=1 yearly=shed_clinic_shape\n',
+					is_path=False)
+				_shed_loads(tree, [meter, 'shed_clinic'], ['shed_clinic'], 1, 2)
+				dssConvert.treeToDss(tree, 'outage.dss')
+				dss.Text.Command(f'redirect "{Path("outage.dss").resolve()}"')
+				dss.Text.Command('set mode=yearly stepsize=1h number=1')
+				for shed, critical in [(40, 10), (0, 15), (20, 30)]:
+					dss.Solution.Solve()
+					for name, kw in ((meter, shed), ('shed_clinic', critical)):
+						dss.Loads.Name(name)
+						self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+
+	def test_enable_command_is_not_a_meter_to_shed(self):
+		self.build(edit='disable load.clinic\nenable load.clinic\n')
+		tree = dssConvert.dssToTree('second.dss')
+		_shed_loads(tree, ['clinic'], [], 1, 2)
+		mg = {'loads': ['clinic'], 'gen_bus': 'mg'}
+		balance = compute_manual_balance(1, 2, mg, tree, logging.getLogger(__name__))
+		self.assertEqual(balance['all_loads_shapes_kw'].tolist(), [40, 0, 20])
+		dssConvert.treeToDss(tree, 'outage.dss')
+		dss.Text.Command(f'redirect "{Path("outage.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		for kw in (40, 0, 20):
+			dss.Solution.Solve()
+			dss.Loads.Name('clinic')
+			self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)

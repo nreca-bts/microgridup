@@ -1575,7 +1575,8 @@ def _shed_loads(tree, names, critical, start, end):
 	shapes = {ob.get('object'): ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
 	overrides = []
 	for ob in tree:
-		if not ob.get('object', '').startswith('load.') or ob['object'][5:].casefold() not in names:
+		if (ob.get('!CMD', 'new') != 'new' or not ob.get('object', '').startswith('load.')
+				or ob['object'][5:].casefold() not in names):
 			continue
 		original = shapes.get('loadshape.' + ob.get('yearly', ''))
 		if not original:
@@ -1590,8 +1591,17 @@ def _shed_loads(tree, names, critical, start, end):
 					raise ValueError(f"Invalid {key} profile for {ob['object']}.")
 				values[start:end] = 0
 				override[key] = '[' + ','.join(map(str, values.tolist())) + ']'
-		ob['yearly'] = 'shed_' + ob['object'][5:] + '_shape'
-		override['object'] = 'loadshape.' + ob['yearly']
+		# The generated profile is a safe DSS token even for quoted meter
+		# names. Never replace another meter's profile, including critical loads.
+		base = 'shed_' + ob['yearly']
+		candidate = base
+		suffix = 0
+		while 'loadshape.' + candidate in shapes:
+			suffix += 1
+			candidate = f'{base}_{suffix}'
+		ob['yearly'] = candidate
+		override['object'] = 'loadshape.' + candidate
+		shapes[override['object']] = override
 		overrides.append(override)
 	if overrides:
 		first_load = next(i for i, ob in enumerate(tree) if ob.get('object', '').startswith('load.'))
