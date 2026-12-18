@@ -595,28 +595,31 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	assert isinstance(mg_name, str)
 	assert isinstance(dss_filename, str)
 	assert isinstance(logger, logging.Logger)
-	tree = dssConvert.dssToTree(dss_filename)
 	microgrid = data['MICROGRIDS'][mg_name]
 	mg_loads = microgrid['loads']
-	load_phase_list = []
-	gen_bus_kv_list = []
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-	for load_name in mg_loads:
-		ob = tree[load_map[f'load.{load_name}']]
-		# print("mg_phase_and_kv ob:", ob)
-		bus_name = ob.get('bus1','')
-		# OpenDSS numbers implicit bus nodes from 1. Exclude the wye neutral.
-		phase_count = int(ob.get('phases', 3))
-		terminals = phase_count + int(phase_count < 3 and ob.get('conn', '').startswith('d'))
-		load_phases = bus_name.split('.')[1:1 + terminals] or [str(i + 1) for i in range(phase_count)]
-		for phase in load_phases:
-			if phase != '0' and phase not in load_phase_list:
-				load_phase_list.append(phase)
-		# set the voltage for the gen_bus and check that all loads match in voltage
-		load_kv = ob.get('kv','')
-		# append all new load_kv's to the list
-		if load_kv not in gen_bus_kv_list:
-			gen_bus_kv_list.append(load_kv)
+	gen_bus = microgrid['gen_bus']
+	load_phase_list = set()
+	gen_bus_kv_list = set()
+	# Use the solved circuit for both kV and terminal nodes. OpenDSS fills
+	# partial terminal lists and applies edits, LIKE and property abbreviations.
+	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
+	try:
+		opendss.runDSS(dss_filename, strict=True)
+		kv_ln = dss.Bus.kVBase() if dss.Circuit.SetActiveBus(gen_bus) >= 0 else None
+		for name in mg_loads:
+			dss.Loads.Name(name)
+			if not dss.CktElement.Enabled():
+				continue
+			# A wye neutral is not an additional generation phase. Delta
+			# loads use all conductors, including both ends of a single phase.
+			count = dss.CktElement.NumConductors() if dss.Loads.IsDelta() else dss.CktElement.NumPhases()
+			load_phase_list.update(str(n) for n in dss.CktElement.NodeOrder()[:count] if n != 0)
+			gen_bus_kv_list.add(dss.Loads.kV())
+	finally:
+		try:
+			dss.Basic.DataPath(data_path)
+		finally:
+			os.chdir(cwd)
 	if len(gen_bus_kv_list) > 1:
 		gen_bus_kv_message = f'More than one load voltage is specified on microgrid {mg_name}. Check Oneline diagram to verify that phases and voltages of {mg_loads} are correctly supported by gen_bus {microgrid["gen_bus"]}.\n'
 		print(gen_bus_kv_message)
@@ -628,12 +631,10 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 		else:
 			with open("user_warnings.txt", "a") as myfile:
 				myfile.write(gen_bus_kv_message)
-	gen_bus = microgrid['gen_bus']
 	if not 1 <= len(load_phase_list) <= 3:
 		raise ValueError(f'Cannot determine one to three phases for microgrid {mg_name} at bus {gen_bus}.')
-	# OMF reports line-to-neutral kV. OpenDSS Generator and Storage require
+	# Bus.kVBase reports line-to-neutral kV. Generator and Storage require
 	# line-to-line kV for two or three phases, even with a wye connection.
-	kv_ln = opendss.get_bus_kv_mappings(dss_filename).get(gen_bus.lower())
 	if kv_ln is None or not np.isfinite(kv_ln) or kv_ln <= 0:
 		raise ValueError(f'No valid base voltage for microgrid {mg_name} at bus {gen_bus}. Check the circuit voltage bases.')
 	kv = kv_ln if len(load_phase_list) == 1 else kv_ln * np.sqrt(3)
@@ -756,6 +757,30 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 	dssConvert.treeToDss(result, output_dss_filename)
 
 
+def _load_phase_counts(dss_filename):
+	"""Resolve phase settings in source order, including edits and LIKE copies."""
+	counts = {}
+	for row in dssConvert.dssToTree(dss_filename):
+		cmd = row.get('!CMD', 'new')
+		name = row.get('object', '').lower()
+		if not name.startswith('load.') or cmd not in ('new', 'edit'):
+			continue
+		# A terminal suffix alone does not override the three-phase default.
+		if cmd == 'new':
+			counts[name] = 3
+		for key, value in row.items():
+			if key and 'phases'.startswith(key):
+				# OpenDSS accepts abbreviated Phases properties, including p=1.
+				counts[name] = int(value)
+			elif key == 'like':
+				# Copy the referenced load's setting at this command, before
+				# any later edits. Keep the terminal estimate for external definitions.
+				source = 'load.' + value.lower().strip("'\"")
+				nodes = row.get('bus1', '').split('.')[1:]
+				counts[name] = counts.get(source, sum(n != '0' for n in nodes) or 3)
+	return counts
+
+
 def _mg_add_cost(data, mg_name, dss_filename, logger):
 	'''
 	Write a costed csv of all switches and other upgrades needed to allow the microgrid to operate in islanded mode to support critical loads
@@ -787,10 +812,7 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 	overrides = data['MICROGRIDS'][mg_name]['parameter_overrides']
 	single_cost = float(overrides.get('singlePhaseRelayCost', data['singlePhaseRelayCost']))
 	three_cost = float(overrides.get('threePhaseRelayCost', data['threePhaseRelayCost']))
-	# Match the circuit used for dispatch. A partial edit or an enable
-	# command does not reset the load's phase count or service connection.
-	tree, _ = _dispatch_tree(dss_filename)
-	load_map = {ob.get('object', '').lower(): ob for ob in tree if ob.get('!CMD', 'new') == 'new'}
+	load_phases = _load_phase_counts(dss_filename)
 	composites = {}
 	if 'jsCircuitModel' in data:
 		for encoded in json.loads(data['jsCircuitModel']):
@@ -812,11 +834,7 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 				singles = int(composite.get('singlePhaseLoadCount', 0))
 				threes = int(composite.get('threePhaseLoadCount', 0))
 			else:
-				ob = load_map[f'load.{load.lower()}']
-				# DSS defaults to three phases. An explicit phase count also
-				# distinguishes single-phase delta and line-neutral connections.
-				nodes = [node for node in ob.get('bus1', '').split('.')[1:] if node != '0']
-				phases = int(ob.get('phases', len(nodes) or 3))
+				phases = load_phases[f'load.{load.lower()}']
 				singles, threes = (1, 0) if phases == 1 else (0, 1)
 			if min(singles, threes) < 0:
 				raise ValueError(f'Negative load count for {load}.')
