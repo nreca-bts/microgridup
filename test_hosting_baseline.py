@@ -58,6 +58,23 @@ class HostingBaselineTests(unittest.TestCase):
 		self.assertIn('Thermally limited', bar.name)
 		self.assertIn('capacity', bar.hovertemplate)
 
+	def test_allocated_loads_without_explicit_kw_reach_hosting_chart(self):
+		Path('loads.csv').write_text('clinic,school\n' + '264,40\n' * 24)
+		Path('circuit.dss').write_text('clear\nnew object=circuit.test basekv=12.47 bus1=source\n'
+			'new object=line.main phases=3 bus1=source bus2=bus length=1.333 units=kft normamps=60\n'
+			'new object=load.clinic bus1=bus phases=3 kv=12.47 xfkva=500 allocationfactor=.6 pf=.88\n'
+			'new object=load.school bus1=bus phases=3 kv=12.47 kwh=14400 kwhdays=30 cfactor=2 pf=.8\n'
+			'set voltagebases=[12.47]\ncalcvoltagebases\n')
+		dss.Text.Command(f'redirect "{Path("circuit.dss").resolve()}"')
+		demand = 0
+		for name in ('clinic', 'school'):
+			dss.Loads.Name(name)
+			demand += dss.Loads.kW()
+		with patch.object(hosting.go.Figure, 'write_html', autospec=True) as write:
+			hosting.run_hosting_capacity()
+		bar = next(trace for trace in write.call_args.args[0].data if trace.name == 'Bus Existing kW Load')
+		self.assertAlmostEqual(sum(bar.y), demand)
+
 	def test_shunts_are_excluded_from_opendss_overload_export(self):
 		self.folder.mkdir()
 		self.snapshot.write_text('clear\nnew circuit.test basekv=12.47 bus1=source\n'

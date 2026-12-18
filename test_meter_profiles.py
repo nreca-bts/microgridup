@@ -222,6 +222,34 @@ class MeterProfileTests(unittest.TestCase):
 		tree = dssConvert.dssToTree('second.dss')
 		self.assertEqual(_shed_loads(tree, ['clinic'], [], 1, 2), [])
 
+	def test_allocated_load_profiles_follow_native_power_factor(self):
+		for settings in ('xfkva=120 allocationfactor=.5', 'kwh=14400 kwhdays=30',
+				'xf=60 alloc=.8\nedit load.clinic alloc=.6',
+				'kwh=3600 kwhd=30 cf=2\nedit load.clinic kwh=7200'):
+			self.check_native_load_rating(settings)
+
+	def test_allocated_loads_keep_fixed_kvar_after_meter_updates(self):
+		for model in (6, 7):
+			for settings in ('xfkva=120 allocationfactor=.5 pf=.8', 'kwh=14400 kwhdays=30 cfactor=2 pf=.8'):
+				with self.subTest(model=model, settings=settings):
+					Path('base.dss').write_text(
+						'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+						f'new load.clinic bus1=mg kv=4.16 model={model} {settings}\n')
+					dss.Text.Command(f'redirect "{Path("base.dss").resolve()}"')
+					dss.Loads.Name('clinic')
+					rated_kvar = dss.Loads.kvar()
+					mg = MappingProxyType({'gen_obs_existing': []})
+					_make_full_dss(mg, [], 'base.dss', 'first.dss')
+					_make_full_dss(mg, [], 'first.dss', 'second.dss')
+					dss.Text.Command(f'redirect "{Path("second.dss").resolve()}"')
+					dss.Text.Command('set mode=yearly stepsize=1h number=1')
+					for kw in (40, 80, 20):
+						dss.Solution.Solve()
+						self.assertTrue(dss.Solution.Converged())
+						dss.Loads.Name('clinic')
+						self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+						self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), rated_kvar, delta=.02)
+
 	def test_power_edits_follow_native_kw_and_pf_selection(self):
 		for settings in (
 				'kw=100 kvar=75\nedit load.clinic kw=50\nedit load.clinic pf=-.88',

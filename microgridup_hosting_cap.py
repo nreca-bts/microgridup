@@ -372,6 +372,16 @@ def _rating_context():
 	return ratings
 
 
+# OpenDSS accepts property prefixes. kWh itself is a separate property
+# from kWhDays, and the shorter kW must remain an explicit power rating.
+_LOAD_ALLOCATION_FIELDS = {
+	name[:length]
+	for name, shortest in (('xfkva', 'xf'), ('allocationfactor', 'a'), ('kwhdays', 'kwh'), ('cfactor', 'cf'))
+	for length in range(len(shortest), len(name) + 1)
+}
+_LOAD_POWER_FIELDS = {'kw', 'kva', 'kvar', 'pf'} | _LOAD_ALLOCATION_FIELDS
+
+
 def _dispatch_tree(filename):
 	"""Apply static device edits before building the feeder and its profiles."""
 	tree = []
@@ -393,7 +403,7 @@ def _dispatch_tree(filename):
 			if 'enabled' in row:
 				# DSS tests the first letter for Y or T. Even enabled=1 is off.
 				row['enabled'] = 'yes' if row['enabled'].strip("'\"").lower().startswith(('y', 't')) else 'no'
-			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in ('kw', 'kva', 'kvar', 'pf')})
+			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in _LOAD_POWER_FIELDS})
 		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
 		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):
 			# With kvar before kW, DSS uses the load's prior PF or the
@@ -457,7 +467,7 @@ def _dispatch_tree(filename):
 				continue
 		tree.append(row)
 	# UseActual meter profiles suppress the default reactive demand. Let
-	# DSS resolve its own power factor and any kVA-based rating, including
+	# DSS resolve its own power factor, allocation and energy-based ratings, including
 	# edits that depend on the previous command's effective kW and kvar.
 	for i, (obj, load) in enumerate(loads.items()):
 		implicit = 'pf' not in load and 'kvar' not in load
@@ -465,11 +475,11 @@ def _dispatch_tree(filename):
 		# A later PF can then override the original kvar, including its sign.
 		# Preserve command boundaries when resolving mixed or edited ratings.
 		power_rows = load_power[obj]
-		replay = ('kva' in load or any(power_rows[1:])
+		replay = ('kva' in load or not _LOAD_ALLOCATION_FIELDS.isdisjoint(load) or any(power_rows[1:])
 			or ('kvar' in load and ('kw' not in power_rows[0] or 'pf' in load)))
 		if 'kw' in load and not replay and not implicit:
 			continue
-		if any(k in load for k in ('like', 'xfkva', 'kwh')):
+		if 'like' in load:
 			continue
 		if ratings is None:
 			ratings = _rating_context()
@@ -493,7 +503,7 @@ def _dispatch_tree(filename):
 				ratings.Text.Command(f'{command} {power}')
 		if not np.isfinite([ratings.Loads.kW(), ratings.Loads.kvar()]).all():
 			raise ValueError(f'Invalid power factor or load rating for {obj}.')
-		for field in ('kw', 'kva', 'kvar', 'pf'):
+		for field in _LOAD_POWER_FIELDS:
 			load.pop(field, None)
 		load['kw'] = str(ratings.Loads.kW())
 		if ratings.Loads.kW() or ratings.Loads.kvar():
