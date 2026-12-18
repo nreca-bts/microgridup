@@ -1836,6 +1836,21 @@ def _custom_rate_text(inputs):
 # - Whole-run checks: what the GUI's Run checks before it starts microgridup.main(), and what main() checks and warns about for callers that skip the GUI
 #########################################################################################################################################################
 
+def interconnection_steps(value):
+	"""Preserve whole hours when converting project or form values."""
+	steps = _input_number(value)
+	if not steps.is_integer() or steps < 1:
+		raise ValueError('Interconnection analysis needs a positive whole number of hourly time steps.')
+	return int(steps)
+
+
+def relay_cost(value, key):
+	cost = _input_number(value)
+	if not 0 <= cost < math.inf:
+		raise ValueError(f'{key} must be a finite nonnegative cost.')
+	return cost
+
+
 def _check_design_settings(data):
 	"""Catch infeasible limits and invalid costs before the independent solves start."""
 	problems = []
@@ -1851,8 +1866,10 @@ def _check_design_settings(data):
 			return _input_number(settings.get(key, default))
 
 		for key in relay_keys:
-			if not 0 <= _input_number(costs.get(key, 0)) < math.inf:
-				problems.append(f'{label}: {key} must be a finite nonnegative cost.')
+			try:
+				relay_cost(costs.get(key, 0), key)
+			except ValueError as exc:
+				problems.append(f'{label}: {exc}')
 		for key in ('fossil', 'solar', 'wind', 'battery', 'solarCanCurtail', 'solarCanExport', 'dieselOnlyRunsDuringOutage'):
 			if key in settings and not isinstance(settings[key], bool):
 				problems.append(f'{label}: {key} must be a Boolean (true or false).')
@@ -1904,8 +1921,7 @@ def raise_for_invalid_run_inputs(data):
 	:rtype: None
 	'''
 	raise_for_unassigned_critical_loads(data['MICROGRIDS'], data['CRITICAL_LOADS'])
-	if int(data['QSTS_STEPS']) < 1:
-		raise ValueError('Interconnection analysis needs at least one hourly time step.')
+	interconnection_steps(data['QSTS_STEPS'])
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
 	_check_design_settings(data)
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)

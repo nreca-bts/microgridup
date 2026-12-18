@@ -73,9 +73,9 @@ def main(data, invalidate_cache=True, open_results=False):
 	# - Format a copy so failed input conversion cannot partially update a caller's project.
 	data = data.copy()
 	#   - TODO: move maxRuntimeSeconds out of REOPT_INPUTS
-	data['QSTS_STEPS'] = int(data['QSTS_STEPS'])
-	data['singlePhaseRelayCost'] = float(data['singlePhaseRelayCost'])
-	data['threePhaseRelayCost'] = float(data['threePhaseRelayCost'])
+	data['QSTS_STEPS'] = microgridup_validation.interconnection_steps(data['QSTS_STEPS'])
+	for key in ('singlePhaseRelayCost', 'threePhaseRelayCost'):
+		data[key] = microgridup_validation.relay_cost(data[key], key)
 	absolute_model_directory = f'{PROJ_DIR}/{data["MODEL_DIR"]}'
 	inputs = {
 		'MODEL_DIR': data['MODEL_DIR'],

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import opendssdirect as dss
 
@@ -31,6 +32,18 @@ class SiteInputTests(unittest.TestCase):
 		self.data = dict(MICROGRIDS={'east': self.mg}, CRITICAL_LOADS=['clinic'], QSTS_STEPS='24',
 			BASE_DSS='circuit.dss', LOAD_CSV='loads.csv', LOAD_GROWTH_SPECIFIC={},
 			ADDITIONAL_LOADSHAPE_CSV=None, OUTAGE_CSV=None, FAULTED_LINES=[], REOPT_INPUTS=self.settings)
+
+	@patch.object(microgridup, 'PROJ_DIR', 'projects')
+	def test_invalid_numbers_fail_before_writing_project_files(self):
+		project = dict(self.data, MODEL_DIR='west', DESCRIPTION='', singlePhaseRelayCost='5',
+			threePhaseRelayCost='15', LOAD_GROWTH_PERCENT=0, ADDITIONAL_LOADSHAPE_METER='')
+		for key, value, message in [('QSTS_STEPS', 1.5, 'Interconnection'), ('QSTS_STEPS', True, 'Interconnection'),
+				('singlePhaseRelayCost', True, 'singlePhaseRelayCost'), ('threePhaseRelayCost', 'inf', 'threePhaseRelayCost')]:
+			with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
+				microgridup.main({**project, key: value})
+		self.assertFalse(Path('projects').exists())
+		self.assertEqual(validation.interconnection_steps('480'), 480)
+		self.assertEqual(validation.relay_cost('1.25', 'singlePhaseRelayCost'), 1.25)
 
 	def test_site_includes_unassigned_active_loads_only(self):
 		for command, kw in [('disable load.spare', 35), ('enable load.spare', 85),

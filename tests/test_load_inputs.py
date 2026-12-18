@@ -34,7 +34,7 @@ class MeterInputTests(unittest.TestCase):
 			validation.raise_for_loads_in_multiple_microgrids(self.islands)
 
 	def test_empty_interconnection_window_rejected_before_optimization(self):
-		for steps in ('0', 0, -1):
+		for steps in ('0', 0, -1, 1.5, True, 'nan', float('inf'), None):
 			with self.subTest(steps=steps), self.assertRaisesRegex(ValueError, 'Interconnection'):
 				validation.raise_for_invalid_run_inputs({
 					'MICROGRIDS': self.islands, 'CRITICAL_LOADS': ['clinic'], 'QSTS_STEPS': steps})
