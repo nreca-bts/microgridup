@@ -8,6 +8,7 @@ import networkx as nx
 from omf.solvers.opendss import dssConvert, get_obj_by_name
 
 import microgridup_gen_mgs as partition
+import microgridup_validation as validation
 from microgridup_gui import _get_microgrids
 
 
@@ -127,6 +128,22 @@ class AutomaticBoundaryTests(unittest.TestCase):
 		groups = _get_microgrids(critical, 'criticalLoads', 3, path, '{}')
 		self.assertEqual({mg['switch'] for mg in groups.values()}, {'t_2002', 'cb_1', 'l_2002_2003'})
 		self.assertCountEqual([name for mg in groups.values() for name in mg['loads']], critical)
+
+	def test_critical_meters_on_one_bus_cannot_be_separate_islands(self):
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		omd = dssConvert.dssToOmd(path, '', write_out=False)
+		same_bus = ['634a_data_center', '634b_radar', '634c_atc_tower']
+		for other in ([], ['611_runway']):
+			with self.subTest(other=other):
+				critical = same_bus + other
+				groups = _get_microgrids(critical, 'criticalLoads', len(critical), path, '{}')
+				validation.raise_for_invalid_microgrids(groups, omd)
+				self.assertEqual(len(groups), 1 + len(other))
+				island = next(mg for mg in groups.values() if mg['gen_bus'] == '634')
+				self.assertEqual(island['switch'], 'xfm1')
+				self.assertCountEqual(island['loads'], same_bus)
+				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
+				self.assertTrue(validation.get_microgrid_count_warnings(groups, 'criticalLoads', len(critical)))
 
 	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
 		path = str(FIXTURES / 'wizard_base_3mg.dss')

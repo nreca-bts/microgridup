@@ -379,7 +379,21 @@ def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large')
 		counter += 1
 		if len(mgs) == num_mgs and large_or_small == 'small':
 			break
-	return parts[len(parts)-1]
+	# If the requested count prevented the first merge, multiple critical
+	# meters at one bus can still be singleton groups. All use the same
+	# upstream switch. Keep only one island there and let the existing
+	# count warning report the shortfall.
+	groups = []
+	by_bus = {}
+	for group in parts[len(parts)-1]:
+		if len(group) == 1 and G.in_degree(group[0]) == 1 and G.out_degree(group[0]) == 0:
+			bus = next(G.predecessors(group[0]))
+			if bus in by_bus:
+				by_bus[bus].extend(group)
+				continue
+			by_bus[bus] = group
+		groups.append(group)
+	return groups
 
 def _ordered_pairings(pairings):
 	"""Groups are positional downstream. A gap would shift names, switches and overrides."""
