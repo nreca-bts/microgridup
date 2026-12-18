@@ -141,7 +141,7 @@ def run_hosting_capacity():
 	# - Create and set the new omd file
 	dssConvert.dssToOmd('circuit.dss', f'hosting_capacity/circuit.dss.omd')
 	all_input_data['feederName1'] = 'circuit.dss'
-	load_df = microgridup_validation.read_meter_loads('loads.csv')
+	load_df = microgridup_validation.read_project_loads()
 	# OMF casts the search ceiling to an integer. Keep its default if no
 	# meter has positive load, otherwise test four times the sum of meter peaks.
 	ceiling = int(np.ceil(4 * load_df.max().clip(lower=0).sum()))
