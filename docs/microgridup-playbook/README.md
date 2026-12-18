@@ -568,6 +568,18 @@ match exactly.
     are loads which must be powered during outages or other resiliency
     events.
 
+The Circuit Builder assumes three-phase service at each substation's
+line-to-line voltage. Each feeder is 1,333 ft long and uses the
+[OpenDSS default line impedance](https://opendss.epri.com/Line.html)
+per 1,000 ft. Each load starts with a fixed 660 kvar rating. Check bus
+voltages and delivered power before relying on results. A converged
+solution can still serve much less than the specified kW at low voltage.
+Upload a circuit file if these assumptions do not match your system.
+
+For older manually built projects, reopen the Circuit Builder and
+resubmit the circuit to regenerate the feeder units and voltage bases.
+Existing files do not change automatically.
+
 <img src="./media/image8.png"/>
 
 **To choose an outage location**
