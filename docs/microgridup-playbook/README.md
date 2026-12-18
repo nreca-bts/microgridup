@@ -400,6 +400,13 @@ before deleting the old container.
 
 ## Using MicrogridUP
 
+[Watch the NRECA Research walkthrough (5:20)](https://microgridup.org/walkthrough/)
+and [download the Lehigh practice files](https://microgridup.org/walkthrough/Lehigh-Example.zip)
+to follow along. The example compares one central microgrid with four local
+microgrids for a 48-hour outage. See the
+[transcript and study assumptions](https://microgridup.org/walkthrough/MicrogridUP-Transcript.txt)
+for the standby generator settings used in the video.
+
 ### General Guidance/Tips
 
 MicrogridUP is a robust optimization model that incorporates a wide
@@ -497,6 +504,10 @@ To add a circuit file to MicrogridUP, you can either upload an existing
 values in the circuit. To gain familiarity with the software, we
 recommend manually building a simplified circuit file with a single
 substation and feeder.
+
+In the video, you can skip to
+[building a circuit with the wizard (1:11)](https://microgridup.org/walkthrough/#t=71)
+or [uploading a circuit and selecting critical loads (1:40)](https://microgridup.org/walkthrough/#t=100).
 
 **Note**: Whether a .dss file is imported or manually generated, each
 load described in the file must have a corresponding column in the Load

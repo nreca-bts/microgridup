@@ -1,0 +1,183 @@
+MicrogridUP walkthrough
+Designing backup power for Lehigh Air Force Base
+
+Transcript · 5 minutes, 20 seconds
+Brackets describe sounds or visuals. Setup commands and study assumptions follow the narration.
+
+
+00:00   The 48-hour challenge
+
+[Soft piano plays. At dusk, the hospital and nearby buildings are lit. Lehigh is a fictional test site.]
+
+Welcome to Lehigh Air Force Base.
+
+[A relay clicks. The lights go out.]
+
+The grid just went down. The hospital and nine other critical loads need power for the next 48 hours.
+
+[The map shows one boundary around the site, then four separate boundaries.]
+
+Would you build one large microgrid, or split the base into four separate islands? Let’s compare both designs in MicrogridUP.
+
+
+00:25   Start a project
+
+Start with the data you have. A list of buildings and their hourly loads is enough to begin. If you have a circuit model, you can upload it. Otherwise, use the built-in wizard.
+
+Follow the setup guide at microgridup.org. Start the Docker container and open the local address in your browser. Click the plus sign to create a project. Give it a name you’ll recognize.
+
+
+00:50   Match meter names to the circuit
+
+Under Load Profile, choose a CSV file with one year of hourly power readings, in kilowatts. Here’s Lehigh’s file. Each column after the hour represents one meter. Look for the hospital in the header.
+
+[The hospital column is labeled 675a_hospital.]
+
+That name connects the meter readings to the hospital on the circuit. Use the same spelling in both places.
+
+
+01:11   Build a simple circuit with the wizard
+
+In Step 2, let’s try the wizard first. Select Build circuit manually to start with a simple feeder. The starter circuit includes sample equipment. Remove anything you don’t have on site.
+
+Under Add new, choose a load. Select the hospital from the file, then choose the feeder that supplies it.
+
+Click Add Element. Repeat for the remaining loads and submit the circuit. That gives you a first design to refine with your utility.
+
+
+01:40   Upload an existing circuit and select critical loads
+
+For the full Lehigh study, we already have a circuit model. Choose Upload circuit from file, select it, and click Upload.
+
+Now we can see the loads on the circuit. Mark the hospital and every other meter that needs backup. Lehigh has 15 meters. We need 10 during an outage. The warehouse, for example, can go offline.
+
+
+02:00   Set the outage location and duration
+
+Go back to Resilience. Once the circuit is in place, you can pick the line that loses power. Set a 48-hour outage on the incoming feeder. Choosing None skips the control simulation.
+
+[The full Lehigh model uses line 650632 for the incoming feeder outage.]
+
+You can also load an outage history. Here we’ll use 100 simulated faults to test our designs.
+
+
+02:20   Compare one microgrid with four
+
+Step 3 sets the electrical boundaries. Choose a method and preview the proposed groups on the map. Trace the hospital back to its switch. Everything behind that switch shares an island when the switch opens.
+
+To compare specific layouts, choose Manual. For one large microgrid, assign the loads to a single group. In a second project, keep the same 10 critical meters. This time, create four groups.
+
+For each group, enter the existing generation, the connection point for new equipment, and the switch that isolates it.
+
+The hospital shares its island with two residential meters and the warehouse. Only the first three need backup.
+
+
+03:01   Choose equipment and run the model
+
+In Step 4, allow solar, batteries, and generators. Check prices against local quotes. Review your electricity rates and fuel assumptions, then click Run Project.
+
+MicrogridUP sizes the equipment, checks how it affects the feeder, and simulates the outage. A full run can take hours.
+
+
+03:21   Read the first results
+
+Let’s open the completed study. On Overview, compare the upfront cost with the net present value over the life of the project. The first four-island design costs about $6 million. Let’s see what that buys the hospital.
+
+The hospital group averages more than 3,000 hours of backup. But an outage can start at any hour. We checked every possible starting hour in the year. In 240 cases, the group fell short of two days.
+
+
+03:49   Test a standby design
+
+Keep the existing equipment. Add diesel generators that run only during outages. In Step 5, override the generator size for each island. For the hospital, set both limits to 800 kilowatts.
+
+We allowed about 10% above each group’s peak, including existing generators. Now rerun both layouts with standby power. With fuel and working generators, both cover two days for all 8,760 starts.
+
+
+04:18   Compare costs and hospital downtime
+
+One microgrid costs $2.76 million. Four cost $3.61 million. Why pay more?
+
+Look at this fault. A broken line between the generator and the hospital cuts off central power for over four hours.
+
+Put the generator on the hospital side, and power stays on. The outage history shows why that matters.
+
+Across 100 simulated faults, the hospital loses 37 hours with central backup, and just over seven with local backup.
+
+
+04:48   Recommendation for Lehigh
+
+I’d advance four microgrids for Lehigh. The extra $850,000 buys protection from faults on base. Before construction, resolve the feeder overloads, confirm fuel storage, and price the upgrades separately.
+
+[A standby generator stands on a concrete pad at dusk. A switch clicks and the hospital lights come back on.]
+
+Start with the hospital. Its 800-kilowatt generator keeps backup power close to the patients who depend on it.
+
+
+05:11   Try the example
+
+Download MicrogridUP and try the Lehigh example at microgridup.org.
+
+[The music fades.]
+
+
+Supplemental notes
+
+Setup commands
+
+Install and start Docker, then run these commands in a terminal the first time you set up MicrogridUP. This example binds the app to the local computer.
+
+docker pull ghcr.io/nreca-bts/microgridup:main
+docker run -d -p 127.0.0.1:5001:5000 --name mgucont ghcr.io/nreca-bts/microgridup:main
+
+Open http://127.0.0.1:5001 in your browser.
+
+To stop MicrogridUP, run the following command.
+
+docker stop mgucont
+
+To restart it later, use the same container.
+
+docker start mgucont
+
+Project page
+https://microgridup.org/
+
+Installation instructions and sample files
+https://github.com/nreca-bts/microgridup
+
+User guide
+https://github.com/nreca-bts/microgridup/blob/main/docs/microgridup-playbook/README.md
+
+
+Reading the Lehigh study
+
+The wizard illustrates how to build a simplified circuit. The cost and outage comparisons use the full Lehigh circuit. The same ten critical meters need backup in both layouts.
+
+The first four-island run allowed new solar, batteries and generators. It permitted generator operation outside outages and used a deliberately high fuel limit of 1,000,000 gallons per island. This assumption contributes to the unusually long average backup time. Its estimated capital cost was $6,035,224. The hospital group averaged 3,095 hours of backup, yet met the 48-hour target for only 8,520 of the 8,760 possible starting hours.
+
+The standby alternatives retained the existing equipment. The study set the minimum and maximum new generator capacities to the same value for each group. It allowed the generators to run only during outages and added no solar or storage.
+
+Central standby
+One new 2,425 kW generator at bus 670. Estimated capital cost was $2,757,400. This unit exceeds the 2,250 kW maximum in the Control fuel table for this software version. Verify actual fuel consumption with the manufacturer.
+
+Four local standby microgrids
+New standby capacity by group of critical meters
+
+• Data center, radar and control tower (bus 634) — 350 kW
+• Hospital and two residential meters (bus 675) — 800 kW
+• Command center and residential meter (bus 684) — 950 kW
+• Hangar and office (bus 646) — 425 kW
+
+The four units total 2,525 kW. Estimated capital cost was $3,607,400, or $850,000 more than central standby.
+
+Two tests answer different questions
+
+1. Can the equipment supply critical loads for 48 hours? Both standby layouts passed the energy test at every hourly start. The study assumed working generators and 10,000 gallons of available diesel per island. That amounts to 10,000 gallons in the central case and 40,000 gallons across the four islands. These are modeling assumptions. Actual fuel use and tank sizes require separate checks.
+
+2. Can power reach the hospital when an internal line fails? A simulated fault on line 670671 cut the hospital off from the central generator for about 265 minutes. Local generation kept it supplied in that event. Across 100 simulated faults, cumulative hospital downtime fell from 37.0 to 7.4 hours, about 80%. These totals cover the entire sample and do not predict annual downtime.
+
+The estimates exclude repairs to existing feeder overloads. Before committing funds, verify equipment ratings, switching, protection, load shedding and fuel availability with the utility. Three residential meters at bus 670 sit within the central island but were omitted from its sizing. Confirm how they will be disconnected during an outage or include them in a revised design.
+
+
+NRECA Research
+Supported by the U.S. Department of Defense Environmental Security Technology Certification Program (ESTCP), award EW20-5055.

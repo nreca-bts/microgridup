@@ -2,7 +2,13 @@
 
 MicrogridUP is planning software that quickly identifies detailed microgrid investment options across a distribution system to improve resilience for critical facilities. The software uses distribution data utilities commonly use in their day-to-day operations to calculate a cost-optimal set of microgrids, and provides detailed analysis of generation mix, interconnection requirements, distribution upgrades, control characteristics, and backup survivability of the proposed systems. The ultimate goal of the software is to reduce the planning costs for microgrid deployments, which are currently much higher than other hardware deployments on the distribution system.
 
-![Screenshot 2023-06-12 at 11 21 51 AM](https://github.com/nreca-bts/microgridup/assets/2131438/234b01c3-04ab-4b14-8fd2-b5debc74d502)
+### [Watch the MicrogridUP walkthrough (5:20)](https://microgridup.org/walkthrough/)
+
+[![Watch One microgrid or four? A MicrogridUP walkthrough by NRECA Research](docs/walkthrough/MicrogridUP-Poster.jpg)](https://microgridup.org/walkthrough/)
+
+How would you keep a hospital and nine other critical loads running through a 48-hour outage? Follow NRECA Research through the fictional Lehigh Air Force Base example. Build a circuit with the wizard or upload an existing model, then compare the cost and hospital downtime for one central microgrid and four local microgrids.
+
+[Download the Lehigh example](https://microgridup.org/walkthrough/Lehigh-Example.zip) · [Read the transcript and study assumptions](docs/walkthrough/MicrogridUP-Transcript.txt)
 
 ## Installation
 
@@ -30,6 +36,8 @@ Because financial and engineering design isn’t the only consideration when pla
 -	Operations and Maintenance (O&M) of the assets.
 
 ## How it Works
+
+![MicrogridUP reports for costs, generation sizing, circuit segmentation, controls and resilience](https://github.com/nreca-bts/microgridup/assets/2131438/234b01c3-04ab-4b14-8fd2-b5debc74d502)
 
 Our microgrid planning process, in the order we perform it, goes as follows:
 - Data Import – Import comprehensive data sets from distribution operators to give a full picture of historical reliability and costs across tens of thousands of components.
@@ -59,4 +67,4 @@ We have developed this software in partnership with three cooperatives that serv
 -	[1] “Department of Defense Annual Energy Management and Resilience Report (AEMRR),” Fiscal Year 2018
 -	[2] “Phase I Microgrid Cost Study: Data Collection and Analysis of Microgrid Costs in the United States,” Giraldez et al., NREL, 2018
 -	[3] “Power Begins at Home: Assured Energy for US Military Bases,” Noblis commissioned by the PEW Charitable Trust, 2017
-- [4] The MicrogridUP Planning Playbook (coming soon).
+- [4] [MicrogridUP Planning Playbook](docs/microgridup-playbook/README.md).
