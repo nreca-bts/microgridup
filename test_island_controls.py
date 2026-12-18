@@ -22,7 +22,7 @@ class IslandControlsTests(unittest.TestCase):
 		self.logger = logging.getLogger(__name__)
 
 	def run_island(self, load_kw, devices, existing, profiles=None,
-			connection='bus1=remote.1.2.3 phases=3', kvar=0, switch='island'):
+			connection='bus1=remote.1.2.3 phases=3', kvar=0, switch='island', noncritical=()):
 		# The feeder switch and the generator can be on different buses.
 		shapes = []
 		for name, values in {'demand': load_kw, **(profiles or {})}.items():
@@ -45,7 +45,7 @@ class IslandControlsTests(unittest.TestCase):
 			'MODEL_DIR': Path.cwd().name, 'FAULTED_LINES': ['island'],
 			'REOPT_INPUTS': {'year': 2017}, 'CRITICAL_LOADS': ['critical'],
 			'MICROGRIDS': {'mg': {'switch': switch, 'gen_bus': 'pcc',
-				'loads': ['critical'], 'gen_obs_existing': existing}}})
+				'loads': ['critical', *noncritical], 'gen_obs_existing': existing}}})
 		with patch.object(microgridup, 'PROJ_DIR', str(Path.cwd().parent)), patch.object(control.offline, 'plot') as plot:
 			control.play(data, 24, len(load_kw), self.logger)
 		return {call.kwargs['filename']: call.args[0] for call in plot.call_args_list}
@@ -378,3 +378,21 @@ class IslandControlsTests(unittest.TestCase):
 		summary, motors = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')
 		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)
 		self.assertEqual(motors.loc[0, 'Nominal motor current (A)'], '—')
+
+	def test_noncritical_fixed_reactive_demand_is_disconnected_during_outage(self):
+		for model in (6, 7):
+			with self.subTest(model=model):
+				kw = [40] * 24 + [80] + [20] * 24
+				self.run_island([10],
+					'new object=generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n'
+					'new object=loadshape.npts_meter npts=49 interval=1 useactual=yes '
+					f'mult=[{",".join(map(str, kw))}] qmult=[{",".join(str(v * .75) for v in kw)}]\n'
+					f'new object=load.store bus1=remote phases=3 kv=4.16 model={model} yearly=npts_meter kw=100 kvar=75\n',
+					[], noncritical=['store'])
+				monitors = pd.read_csv('timezcontrol_source.csv')
+				lead = monitors[monitors.Name == 'monvsource-leadgen_pcc']
+				grid = monitors[monitors.Name != 'monvsource-leadgen_pcc']
+				for row, kw, kvar in [(grid.iloc[23], 50, 75), (lead.iloc[24], 10, 0), (grid.iloc[25], 30, 75)]:
+					kva = sum(row[f'V{i}'] * row[f'I{i}'] for i in (1, 2, 3)) / 1000
+					self.assertAlmostEqual(kva, np.hypot(kw, kvar), delta=.03)
+					self.assertAlmostEqual(sum(row[f'P{i}(kW)'] for i in (1, 2, 3)), kw, delta=.03)

@@ -15,7 +15,7 @@ import omf.models
 import microgridup
 import microgridup_control
 from microgridup_qsts import (
-	apply_load_edit, clear_optional_monitors, device_phases, load_kvar_profile, monitor_convergence, normalize_monitors,
+	apply_load_edit, clear_optional_monitors, device_phases, fixed_reactive_load, load_kvar_profile, monitor_convergence, normalize_monitors,
 )
 import microgridup_validation
 
@@ -821,6 +821,12 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 			candidate = f'{stem}_{role}_{suffix}_shape'
 		ob.pop('yearly', None)
 		ob['yearly'] = candidate
+		if kind == 'load' and fixed_reactive_load(ob):
+			# A UseActual assignment replaces kW and kvar with the values at
+			# peak kW. Restore explicit ratings after yearly so the fixed kvar
+			# is independent of both the meter peak and the outage window.
+			for field in [k for k in ob if k in ('kw', 'kva', 'kvar', 'pf')]:
+				ob[field] = ob.pop(field)
 
 	for ob in tree:
 		key = ob.get('object', '')

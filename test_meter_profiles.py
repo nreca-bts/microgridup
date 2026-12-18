@@ -205,3 +205,19 @@ class MeterProfileTests(unittest.TestCase):
 				self.check_power(.75)
 				load = next(row for row in dssConvert.dssToTree('second.dss') if row.get('object') == 'load.clinic')
 				self.assertEqual(load['status'], status)
+
+	def test_fixed_reactive_models_keep_rated_kvar_across_meter_updates(self):
+		for model in ('model=6', 'mod=7', 'model=6.0 pf=.8', 'model=6\nedit load.clinic mod=1\nedit load.clinic model=7'):
+			with self.subTest(model=model):
+				self.build(edit=f'edit load.clinic {model}\n')
+				for kw in (40, 80, 20):
+					dss.Solution.Solve()
+					self.assertTrue(dss.Solution.Converged())
+					dss.Loads.Name('clinic')
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), 75, delta=.02)
+
+	def test_fixed_reactive_load_shedding_does_not_enable_inactive_meters(self):
+		self.build(edit='edit load.clinic model=6\ndisable load.clinic\n')
+		tree = dssConvert.dssToTree('second.dss')
+		self.assertEqual(_shed_loads(tree, ['clinic'], [], 1, 2), [])

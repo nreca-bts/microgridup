@@ -8,6 +8,15 @@ import numpy as np
 import pandas as pd
 
 
+def fixed_reactive_load(load):
+	"""DSS models 6 and 7 use rated kvar or a fixed shunt, ignoring Qmult."""
+	model = next((load[k] for k in reversed(load) if k and 'model'.startswith(k)), '1')
+	try:
+		return float(str(model).strip("'\"")) in (6, 7)
+	except ValueError:
+		return False
+
+
 def load_kvar_profile(load, kw_series):
 	"""Apply the DSS load's power factor to an hourly actual-kW profile."""
 	# With UseActual=yes and no Qmult, OpenDSS assigns zero reactive power
@@ -95,13 +104,13 @@ def device_delta(device):
 
 
 def apply_load_edit(load, edit):
-	"""Keep the order of phase, connection and status settings across DSS edits."""
+	"""Keep the order of phase, connection, model and status settings across DSS edits."""
 	for key, value in edit.items():
 		if key in ('!CMD', 'object'):
 			continue
 		# If phases=3 is followed by ph=2 then phases=1, a plain
 		# dict.update leaves the last phases setting before ph=2.
-		if key and ('phases'.startswith(key) or 'conn'.startswith(key) or 'status'.startswith(key)):
+		if key and ('phases'.startswith(key) or 'conn'.startswith(key) or 'model'.startswith(key) or 'status'.startswith(key)):
 			load.pop(key, None)
 		load[key] = value
 

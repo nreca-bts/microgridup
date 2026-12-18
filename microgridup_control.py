@@ -11,7 +11,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
 import microgridup_validation
-from microgridup_qsts import clear_optional_monitors, device_delta, device_phases, monitor_convergence, normalize_monitors
+from microgridup_qsts import clear_optional_monitors, device_delta, device_phases, fixed_reactive_load, monitor_convergence, normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -1702,10 +1702,11 @@ def _complete_source_monitors(prefix, return_monitors, kva_ratings, outage_lengt
 
 
 def _shed_loads(tree, names, critical, start, end):
-	"""Give shed meters an outage-only override, leaving shared profiles intact."""
+	"""Override shed meters privately and return fixed-Q loads to disconnect."""
 	names = {n.casefold() for n in names} - {n.casefold() for n in critical}
 	shapes = {ob.get('object'): ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
 	overrides = []
+	disconnect = []
 	for ob in tree:
 		if (ob.get('!CMD', 'new') != 'new' or not ob.get('object', '').startswith('load.')
 				or ob['object'][5:].casefold() not in names):
@@ -1735,9 +1736,14 @@ def _shed_loads(tree, names, critical, start, end):
 		override['object'] = 'loadshape.' + candidate
 		shapes[override['object']] = override
 		overrides.append(override)
+		# Models 6 and 7 still draw reactive power with a zero Qmult.
+		# Only restore meters that were enabled in the generated circuit.
+		if fixed_reactive_load(ob) and str(ob.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
+			disconnect.append(ob['object'])
 	if overrides:
 		first_load = next(i for i, ob in enumerate(tree) if ob.get('object', '').startswith('load.'))
 		tree[first_load:first_load] = overrides
+	return disconnect
 
 
 def _restore_january_storage(actions, result):
@@ -1850,7 +1856,9 @@ def play(data, outage_start, outage_length, logger):
 	# Keep track of any renewable-only microgrids.
 	rengen_fnames = []
 	meters = {name for mg in microgrids.values() for name in mg['loads']}
-	_shed_loads(dssTree, meters, data['CRITICAL_LOADS'], outage_start, outage_end)
+	disconnect = _shed_loads(dssTree, meters, data['CRITICAL_LOADS'], outage_start, outage_end)
+	for step, command in ((actions_outage_start, 'disable'), (actions_outage_end, 'enable')):
+		actions[step] += ''.join(dssConvert.dssLines([{'!CMD': command, 'object': name} for name in disconnect]))
 	outage_balances = {}
 	# Add per-microgrid objects, edits and actions.
 	for mg_name, mg in microgrids.items():
