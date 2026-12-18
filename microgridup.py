@@ -26,7 +26,8 @@ PROJ_DIR = f'{MGU_DIR}/data/projects'
 
 def main(data, invalidate_cache=True, open_results=False):
 	'''
-	Generate a full microgrid plan from the given inputs
+	Generate a full microgrid plan from the given inputs. Relative input files
+	in the caller's directory take precedence over files in a saved project.
 
 	:param data: a dictionary that is essentially a copy of the POST-ed user-submitted data for running a model (i.e. request.form)
 	:type data: dict
@@ -109,6 +110,13 @@ def main(data, invalidate_cache=True, open_results=False):
 		with saved.open('w') as inputs_file:
 			json.dump(inputs, inputs_file, indent=4)
 		saved.replace(Path(absolute_model_directory, saved.name))
+	# Resolve caller files before entering the project. A same-named file from
+	# an earlier run must not replace a new upload. Keep project-relative
+	# reuse for old clients without a corresponding file in the caller's folder.
+	data = data.copy()
+	for key in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+		if data[key] and os.path.isfile(data[key]):
+			data[key] = os.path.abspath(data[key])
 	immutable_data = get_immutable_dict(data)
 	# HACK: work in directory because we're very picky about the current dir.
 	curr_dir = os.getcwd()
