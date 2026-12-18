@@ -60,6 +60,12 @@ class IslandBoundaryTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, 'reg1'):
 			self.validate(west=self.west)
 
+	def test_boundary_switch_names_must_identify_one_branch(self):
+		for source, target in [('632', '633'), ('633', '632'), ('671', '692')]:
+			omd = dict(self.omd, extra={'object': 'transformer', 'name': '632633', 'from': source, 'to': target})
+			with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'multiple branches.*632633'):
+				validation.raise_for_invalid_microgrids({'west': self.west}, omd)
+
 	def test_parallel_feeds_regardless_of_orientation(self):
 		for source, target in [('632', '633'), ('633', '632')]:
 			omd = dict(self.omd, extra={'object': 'line', 'name': 'parallel', 'from': source, 'to': target})

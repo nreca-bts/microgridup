@@ -369,7 +369,18 @@ def raise_for_invalid_switches(MICROGRIDS, omd):
 	'''
 	G, edges_by_name = _circuit_graph(omd)
 	substations = _substation_buses(omd, G)
-	problems = [_switch_problem(mg_name, mg, G, edges_by_name, substations) for mg_name, mg in MICROGRIDS.items()]
+	# The controller receives a bare name and cannot disambiguate a line
+	# and transformer sharing it, even if one branch is normally open.
+	from collections import Counter
+	branches = Counter(ob.get('name') for ob in omd.values() if 'from' in ob and 'to' in ob)
+	problems = []
+	for mg_name, mg in MICROGRIDS.items():
+		switch = _microgrid_switch(mg)
+		if branches[switch] > 1:
+			problems.append(f'Microgrid "{mg_name}": multiple branches share the switch name "{switch}". '
+				'Give the switch a unique name in the circuit.')
+		else:
+			problems.append(_switch_problem(mg_name, mg, G, edges_by_name, substations))
 	_raise_problems('The microgrids can\'t be run as defined:', [problem for problem in problems if problem])
 
 
