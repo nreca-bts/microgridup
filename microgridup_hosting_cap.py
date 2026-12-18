@@ -66,37 +66,44 @@ def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 		_make_chart('timeseries_control.csv', 'Name', 'hour', ['Tap(pu)'], YEAR, QSTS_STEPS, "Tap Position", "PU")
 
 
-def get_microgrid_existing_generation_dict(microgrid):
-	'''
-	:param microgrid: a micrgorid
-	:type microgrid: MappingProxyType (an immutable dict)
-	:return: a dict of floats which describe amounts of existing generation by category
-	:rtype: dict
-	'''
+def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
+	"""Sum existing DER ratings for assigned assets or the full no-outage site.
+
+	The base circuit predates the new designs. Apply subsequent DSS edits to
+	each asset before counting it so a control command cannot hide its rating.
+	"""
 	assert isinstance(microgrid, MappingProxyType)
-	tree = dssConvert.dssToTree('circuit.dss')
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-	solar_kw_existing = []
-	fossil_kw_existing = []
-	battery_kw_existing = []
-	battery_kwh_existing = []
-	wind_kw_existing = []
-	for gen_ob in microgrid['gen_obs_existing']:
-		if gen_ob.startswith('solar_'):
-			solar_kw_existing.append(float(tree[load_map[f'generator.{gen_ob}']].get('kw')))
-		elif gen_ob.startswith('fossil_'):
-			fossil_kw_existing.append(float(tree[load_map[f'generator.{gen_ob}']].get('kw')))
-		elif gen_ob.startswith('wind_'):
-			wind_kw_existing.append(float(tree[load_map[f'generator.{gen_ob}']].get('kw')))
-		elif gen_ob.startswith('battery_'):
-			battery_kw_existing.append(float(tree[load_map[f'storage.{gen_ob}']].get('kwrated')))
-			battery_kwh_existing.append(float(tree[load_map[f'storage.{gen_ob}']].get('kwhrated')))
-	return {
-		'battery_kw_existing': 0.0 if len(battery_kw_existing) == 0 else sum(battery_kw_existing),
-		'battery_kwh_existing': 0.0 if len(battery_kwh_existing) == 0 else sum(battery_kwh_existing),
-		'solar_kw_existing': 0.0 if len(solar_kw_existing) == 0 else sum(solar_kw_existing),
-		'wind_kw_existing': 0.0 if len(wind_kw_existing) == 0 else sum(wind_kw_existing),
-		'fossil_kw_existing': 0.0 if len(fossil_kw_existing) == 0 else sum(fossil_kw_existing)}
+	assets = {}
+	for row in dssConvert.dssToTree('circuit.dss'):
+		obj = row.get('object', '')
+		if not obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
+			continue
+		name = obj.partition('.')[2]
+		cmd = row['!CMD']
+		if cmd == 'new':
+			assets[name] = row.copy()
+		elif name in assets:
+			if cmd == 'edit':
+				assets[name].update(row)
+			elif cmd in ('enable', 'disable'):
+				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
+
+	totals = dict(battery_kw_existing=0.0, battery_kwh_existing=0.0,
+		solar_kw_existing=0.0, wind_kw_existing=0.0, fossil_kw_existing=0.0)
+	names = assets if full_site else dict.fromkeys(name.lower() for name in microgrid['gen_obs_existing'])
+	for name in names:
+		if not name.startswith(('solar_', 'fossil_', 'wind_', 'battery_')):
+			continue
+		asset = assets[name]
+		if asset.get('enabled', 'yes') in ('no', 'false', 'n', 'f', '0'):
+			continue
+		kind = name.partition('_')[0]
+		if kind == 'battery':
+			totals['battery_kw_existing'] += float(asset['kwrated'])
+			totals['battery_kwh_existing'] += float(asset['kwhrated'])
+		else:
+			totals[f'{kind}_kw_existing'] += float(asset['kw'])
+	return totals
 
 
 def get_microgrid_coordinates(microgrid):

@@ -196,17 +196,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		if immutable_data['OUTAGE_CSV']:
 			microgridup_resilience.main('outages.csv', immutable_data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
 		# Build Final report
-		# Only use reports generated for this run. A rerun can have fewer islands.
-		reports = [f'ultimate_rep_circuit_plus_{name}.dss.csv' for name in mg_names_sorted[:-1] + ['mgAll']]
-		reps = pd.concat([pd.read_csv(path) for path in reports]).to_dict(orient='list')
-		stats = summary_stats(reps)
-		mg_add_cost_files = [f'mg_add_cost_{name}.csv' for name in mg_names_sorted]
-		# create a row-based list of lists of mg_add_cost_files
-		add_cost_rows = []
-		for file in mg_add_cost_files:
-			df = pd.read_csv(file)
-			for row in df.values.tolist():
-				add_cost_rows.append(row)
+		stats, add_cost_rows = _project_summary(mg_names_sorted)
 		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
 		current_time = datetime.datetime.now()
 		warnings = "None"
@@ -324,15 +314,36 @@ def _walkTree(dirName):
 	return listOfFiles
 
 
-def _portfolio_emissions(names, emissions, reductions):
+def _project_summary(names):
+	"""Read just this run's reports, keeping DSS IDs and island names as text."""
+	reports, upgrades = [], []
+	for i, name in enumerate(names):
+		# The final DSS file uses mgAll even for a single island. An ID such
+		# as 001 or null must still refer to reopt_001 or reopt_null.
+		tag = name if i < len(names) - 1 else 'mgAll'
+		reports.append(pd.read_csv(f'ultimate_rep_circuit_plus_{tag}.dss.csv',
+			converters={'Microgrid Name': str, 'Generation Bus': str}))
+		costs = pd.read_csv(f'mg_add_cost_{name}.csv', converters={'Microgrid': str, 'Location': str})
+		upgrades.extend(costs.values.tolist())
+	return summary_stats(pd.concat(reports).to_dict(orient='list')), upgrades
+
+
+def _annual_results(name):
+	"""Read the annual REopt site metrics and their electric load denominator."""
+	path = Path(f'reopt_{name}', 'results.json')
+	if not path.is_file():
+		return {}, None
+	with path.open() as file:
+		result = json.load(file)
+	return result.get('Site', {}), result.get('ElectricLoad', {}).get('annual_electric_load_with_thermal_conversions_kwh')
+
+
+def _portfolio_emissions(names, emissions, reductions, sites=None):
 	"""Use the actual baseline even when one island eliminates all emissions."""
+	if sites is None:
+		sites = [_annual_results(name)[0] for name in names]
 	total = baseline = 0
-	for name, tons, reduction in zip(names, emissions, reductions):
-		result = f'reopt_{name}/results.json'
-		site = {}
-		if os.path.isfile(result):
-			with open(result) as file:
-				site = json.load(file).get('Site', {})
+	for site, tons, reduction in zip(sites, emissions, reductions):
 		actual = site.get('annual_emissions_tonnes_CO2', tons)
 		bau = site.get('annual_emissions_tonnes_CO2_bau')
 		if bau is None:
@@ -367,7 +378,10 @@ def summary_stats(reps):
 	# and unassigned meters are outside the scope of the portfolio.
 	names = reps['Microgrid Name']
 	for profile, label in [('loadShape', 'Load'), ('criticalLoadShape', 'Critical Load')]:
-		series = sum(pd.read_csv(f'reopt_{name}/{profile}.csv', header=None)[0] for name in names)
+		profiles = [pd.read_csv(f'reopt_{name}/{profile}.csv', header=None)[0] for name in names]
+		if profile == 'loadShape':
+			normal_kwh = [p.sum() for p in profiles]
+		series = sum(profiles)
 		reps[f'Minimum 1 hr {label} (kW)'].append(round(series.min()))
 		reps[f'Average 1 hr {label} (kW)'].append(round(series.mean()))
 		reps[f'Average Daytime 1 hr {label} (kW)'].append(round(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
@@ -386,12 +400,17 @@ def summary_stats(reps):
 	reps['Existing Wind (kW)'].append(round(sum(reps['Existing Wind (kW)'])))
 	reps['New Wind (kW)'].append(round(sum(reps['New Wind (kW)'])))
 	reps['Total Generation on Microgrid (kW)'].append(round(sum(reps['Total Generation on Microgrid (kW)'])))
-	weights = reps['Average 1 hr Load (kW)'][:-1]
+	# Use the same energy denominator as REopt, including load shedding
+	# during the outage. For older runs, use each unrounded normal profile.
+	sites, annual_kwh = zip(*(_annual_results(name) for name in names[:-1]))
+	weights = [normal if kwh is None else kwh for kwh, normal in zip(annual_kwh, normal_kwh)]
 	renewables = reps['Renewable Generation (% of Annual kWh)']
-	renewables.append(round(np.average(renewables, weights=weights)) if sum(weights) else None)
+	shares = [100 * site.get('onsite_and_grid_renewable_energy_fraction_of_total_load', value / 100)
+		for site, value in zip(sites, renewables)]
+	renewables.append(round(np.average(shares, weights=weights)) if sum(weights) else None)
 	emissions = reps['Emissions (Yr 1 Tons CO2)']
 	reductions = reps['Emissions Reduction (Yr 1 % CO2)']
-	total_emissions, reduction = _portfolio_emissions(names[:-1], emissions, reductions)
+	total_emissions, reduction = _portfolio_emissions(names[:-1], emissions, reductions, sites)
 	reductions[:] = [value if pd.notna(value) else None for value in reductions]
 	reductions.append(reduction)
 	emissions.append(total_emissions)

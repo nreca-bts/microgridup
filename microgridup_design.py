@@ -310,7 +310,11 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 		inputs['loadShape'] = Path(fresh, 'loadShape.csv').read_text()
 		inputs['criticalFileName'] = 'criticalLoadShape.csv'
 		inputs['criticalLoadShape'] = inputs['loadShape']
-		existing = microgridup_hosting_cap.get_microgrid_existing_generation_dict(economic)
+		# The site includes meters and existing equipment outside every island.
+		try:
+			existing = microgridup_hosting_cap.get_microgrid_existing_generation_dict(economic, full_site=True)
+		except (KeyError, TypeError, ValueError) as error:
+			raise ReoptRunError(f'Cannot determine site equipment ratings: {error}') from error
 		_set_technology_parameters(inputs, existing)
 		if not _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
 			return
