@@ -396,13 +396,16 @@ def _dispatch_tree(filename):
 			continue
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
-		if obj.startswith('load.') and cmd in ('new', 'edit'):
+		kind = obj.partition('.')[0]
+		if kind in ('load', 'generator', 'storage') and cmd in ('new', 'edit'):
 			# Fold abbreviations before merging commands. Otherwise a stale
 			# en=no can override a later ENABLE or be missed on restoration.
-			row = {('enabled' if key and 'enabled'.startswith(key) else key): value for key, value in row.items()}
+			row = {('enabled' if microgridup_validation.is_enabled_property(kind, key) else key): value
+				for key, value in row.items()}
 			if 'enabled' in row:
 				# DSS tests the first letter for Y or T. Even enabled=1 is off.
 				row['enabled'] = 'yes' if row['enabled'].strip("'\"").lower().startswith(('y', 't')) else 'no'
+		if kind == 'load' and cmd in ('new', 'edit'):
 			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in _LOAD_POWER_FIELDS})
 		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
 		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):

@@ -608,6 +608,16 @@ def _effective_connections(omd):
 	return result
 
 
+def is_enabled_property(kind, key):
+	"""DSS prefix matching depends on the device's property order."""
+	if kind in ('load', 'generator'):
+		return bool(key) and 'enabled'.startswith(key)
+	if kind in ('line', 'transformer', 'storage'):
+		# E alone selects another property, such as EffCurve on storage.
+		return len(key) >= 2 and 'enabled'.startswith(key)
+	return key == 'enabled'
+
+
 def _switch_states(omd):
 	"""Return disconnected rows, first-terminal poles to restore and isolated windings.
 
@@ -644,9 +654,10 @@ def _switch_states(omd):
 					phase_poles[row] = poles
 					opened.pop((row, '1'), None)
 					opened.pop((row, '2'), None)
-			if 'enabled' in ob:
+			enabled = next((k for k in reversed(ob) if is_enabled_property(branch.get('object'), k)), None)
+			if enabled:
 				# DSS interprets only Y(es) and T(rue) as true, even for enabled=1.
-				cmd = 'enable' if str(ob['enabled']).strip("'\"").lower().startswith(('y', 't')) else 'disable'
+				cmd = 'enable' if str(ob[enabled]).strip("'\"").lower().startswith(('y', 't')) else 'disable'
 		if cmd == 'disable':
 			disabled.add(row)
 		elif cmd == 'enable':
@@ -714,7 +725,7 @@ def storage_connections(rows):
 				enabled = cmd == 'enable'
 			elif cmd in ('new', 'edit'):
 				for key, value in row.items():
-					if key == 'enabled':
+					if is_enabled_property('storage', key):
 						enabled = str(value).strip("'\"").lower().startswith(('y', 't'))
 					elif key and 'phases'.startswith(key):
 						phases = int(_dss_position(value))

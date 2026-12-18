@@ -56,6 +56,34 @@ class FeederConnectionTests(unittest.TestCase):
 				omd['pumps'] = {'object': 'load', 'name': 'pumps', 'parent': 'mg'}
 				self.assertEqual(validation.get_outside_load_warnings(other, omd), [])
 
+	def test_load_status_aliases_follow_the_last_assignment(self):
+		for state in ('e=no', 'en=1', 'enabled=yes en=no', 'enabled=no en=yes', 'en=no enabled=true'):
+			with self.subTest(state=state):
+				omd = self.feeder('edit load.clinic ' + state)
+				if self.engine.CktElement.Enabled():
+					validation.raise_for_invalid_microgrids(self.mgs, omd)
+				else:
+					with self.assertRaisesRegex(ValueError, 'clinic.*substation'):
+						validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+	def test_line_and_transformer_status_abbreviations_match_dss(self):
+		for kind, boundary in [('line', self.line), ('transformer', 'new transformer.sw phases=3 '
+				'windings=2 buses=[a,mg] kvs=[12.47,12.47]')]:
+			for state in ('en=no', 'ena=1', 'enabled=no en=yes', 'en=no enabled=yes'):
+				with self.subTest(kind=kind, state=state):
+					omd = self.feeder(f'edit {kind}.sw {state}', boundary)
+					self.engine.Circuit.SetActiveElement(f'{kind}.sw')
+					if self.engine.CktElement.Enabled():
+						validation.raise_for_invalid_switches(self.mgs, omd)
+					else:
+						with self.assertRaisesRegex(ValueError, 'not a closed, enabled'):
+							validation.raise_for_invalid_switches(self.mgs, omd)
+		# The single-letter E on a line is not Enabled.
+		omd = self.feeder('edit line.sw e=200')
+		self.engine.Circuit.SetActiveElement('line.sw')
+		self.assertTrue(self.engine.CktElement.Enabled())
+		validation.raise_for_invalid_switches(self.mgs, omd)
+
 	def test_reenabled_meter_uses_final_open_state(self):
 		omd = self.feeder('open load.clinic 1\ndisable load.clinic\nenable load.clinic\nclose load.clinic 1')
 		self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)

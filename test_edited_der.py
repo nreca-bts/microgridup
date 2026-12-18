@@ -62,6 +62,20 @@ class EditedDERTests(unittest.TestCase):
 		], ['solar_a_existing', 'solar_b_existing', 'solar_c_existing'], sizePV1=10, sizePVExisting1=10, powerPV1=[7] * 8760)
 		self.assertAlmostEqual(self.power('generator.solar_a_existing'), 7, delta=.01)
 
+	def test_abbreviated_disable_does_not_give_missing_assets_sizing_credit(self):
+		self.assemble([
+			'new generator.solar_a_existing bus1=mg kv=12.47 kw=10 pf=1 enabled=no',
+			'edit generator.solar_a_existing en=yes',
+			'new generator.solar_b_existing bus1=mg kv=12.47 kw=50 pf=1 e=no',
+			'new storage.battery_a_existing bus1=mg kv=12.47 kwrated=40 kwhrated=200',
+			'edit storage.battery_a_existing en=no',
+		], ['solar_a_existing', 'solar_b_existing', 'battery_a_existing'],
+			sizePV1=10, sizePVExisting1=10, powerPV1=[7] * 8760)
+		self.assertAlmostEqual(self.power('generator.solar_a_existing'), 7, delta=.01)
+		for unit in ('generator.solar_b_existing', 'storage.battery_a_existing'):
+			self.assertGreater(dss.Circuit.SetActiveElement(unit), 0)
+			self.assertFalse(dss.CktElement.Enabled())
+
 	def test_edited_unassigned_pv_uses_final_nameplate_once(self):
 		tree = self.assemble([
 			'new generator.solar_a_existing bus1=mg kv=12.47 kw=10 pf=1',
