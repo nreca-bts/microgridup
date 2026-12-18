@@ -39,7 +39,13 @@ class FeederConnectionTests(unittest.TestCase):
 	def test_disconnected_meter_cannot_be_assigned_or_warn_as_an_outside_load(self):
 		for state in ('disable load.clinic', 'edit load.clinic enabled=no', 'open load.clinic 1'):
 			with self.subTest(state=state):
-				omd = self.feeder(state)
+				omd = self.feeder()
+				# Check the switch directly. Solving a circuit with an open
+				# load terminal is not a reliable indicator of its open status.
+				self.engine.Text.Command(state)
+				self.engine.Circuit.SetActiveElement('load.clinic')
+				command = dssConvert.dssToTree(state, is_path=False)
+				omd['state'] = next(iter(dssConvert.evilDssTreeToGldTree(command).values()))
 				if state.startswith('open'):
 					self.assertTrue(self.engine.CktElement.IsOpen(1, 1))
 				else:
