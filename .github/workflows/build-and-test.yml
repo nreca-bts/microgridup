@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Supersede stale PR checks without cancelling any release builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   resolve_omf:
     runs-on: ubuntu-latest
