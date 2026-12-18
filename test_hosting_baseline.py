@@ -128,3 +128,20 @@ class HostingBaselineTests(unittest.TestCase):
 		table = (self.folder / 'traditionalGraphTable.html').read_text()
 		self.assertIn('spare&lt;2&gt;', table)
 		self.assertIn('<td>80</td>', table)
+
+	def test_hosting_load_bar_excludes_disabled_meters_and_counts_restored_ones(self):
+		Path('loads.csv').write_text('clinic,offline,spare,backup,restored\n' + '70,0,0,0,20\n' * 24)
+		Path('circuit.dss').write_text(
+			'clear\nnew object=circuit.test basekv=12.47 bus1=source\n'
+			'new object=line.main phases=3 bus1=source bus2=bus length=1.333 units=kft normamps=60\n'
+			'new object=load.clinic bus1=bus phases=3 kv=12.47 kw=70 kvar=0\n'
+			'new object=load.offline bus1=bus phases=3 kv=12.47 kw=500 kvar=0 enabled=no\n'
+			'new object=load.spare bus1=bus phases=3 kv=12.47 kw=100 kvar=0\n'
+			'disable load.spare\n'
+			'new object=load.backup bus1=bus phases=3 kv=12.47 kw=200 kvar=0 en=1\n'
+			'new object=load.restored bus1=bus phases=3 kv=12.47 kw=20 kvar=0 enabled=yes\n'
+			'edit load.restored en=no\nenable load.restored\n'
+			'set voltagebases=[12.47]\ncalcvoltagebases\n')
+		with patch.object(hosting.go.Figure, 'write_html', autospec=True) as write:
+			hosting.run_hosting_capacity()
+		self.assertEqual(list(write.call_args.args[0].data[0].y), [90])

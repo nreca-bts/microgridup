@@ -281,7 +281,7 @@ def run_hosting_capacity():
 	tree, _ = _dispatch_tree('circuit.dss')
 	kw_load_and_gen_per_bus = {}
 	for d in tree:
-		if d.get('object', '').startswith('load.') and d.get('!CMD') == 'new':
+		if d.get('object', '').startswith('load.') and d.get('!CMD') == 'new' and d.get('enabled') != 'no':
 			bus_name = d['bus1'].split('.')[0]
 			if kw_load_and_gen_per_bus.get(bus_name) is None:
 				kw_load_and_gen_per_bus[bus_name] = {'load': float(d['kw']), 'generation': 0}
@@ -387,6 +387,12 @@ def _dispatch_tree(filename):
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
 		if obj.startswith('load.') and cmd in ('new', 'edit'):
+			# Fold abbreviations before merging commands. Otherwise a stale
+			# en=no can override a later ENABLE or be missed on restoration.
+			row = {('enabled' if key and 'enabled'.startswith(key) else key): value for key, value in row.items()}
+			if 'enabled' in row:
+				# DSS tests the first letter for Y or T. Even enabled=1 is off.
+				row['enabled'] = 'yes' if row['enabled'].strip("'\"").lower().startswith(('y', 't')) else 'no'
 			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in ('kw', 'kva', 'kvar', 'pf')})
 		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
 		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):

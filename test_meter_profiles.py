@@ -245,3 +245,12 @@ class MeterProfileTests(unittest.TestCase):
 		for pf in (0, 1.2, -1.2):
 			with self.subTest(pf=pf), self.assertRaisesRegex(ValueError, 'Invalid power factor'):
 				self.build(edit=f'edit load.clinic kw=50\nedit load.clinic pf={pf}\n')
+
+	def test_abbreviated_disable_is_not_undone_when_the_feeder_returns(self):
+		for edit in ('en=no', 'enabled=no\nedit load.clinic en=yes\nedit load.clinic enabled=no'):
+			with self.subTest(edit=edit):
+				self.build(edit=f'edit load.clinic model=6 {edit}\n')
+				tree = dssConvert.dssToTree('second.dss')
+				dss.Loads.Name('clinic')
+				self.assertFalse(dss.CktElement.Enabled())
+				self.assertEqual(_shed_loads(tree, ['clinic'], [], 1, 2), [])
