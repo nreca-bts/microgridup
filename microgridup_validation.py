@@ -1039,7 +1039,15 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
 	# read_meter_loads removes the optional leading index only for a complete
 	# 0- or 1-based sequence. A malformed one would otherwise add ~38 GWh.
 	assigned = {str(name).casefold() for mg in MICROGRIDS.values() for name in mg.get('loads', [])}
-	circuit = {str(name).casefold() for name in circuit_loads}
+	# DSS can keep two different loads that case-fold to the same meter
+	# name. One CSV column cannot supply both independently.
+	circuit_names = {}
+	for name in circuit_loads:
+		key = str(name).casefold()
+		previous = circuit_names.setdefault(key, str(name))
+		if previous.lower() != str(name).lower():
+			problems.append(f'The meter names "{previous}" and "{name}" are ambiguous. Use distinct names in the circuit and CSV.')
+	circuit = set(circuit_names)
 	meters = headings[-len(load_df.columns):]
 	if '' in meters:
 		problems.append('Every meter needs a heading. Only a valid leading hour index may have an empty heading.')

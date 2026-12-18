@@ -992,10 +992,10 @@ def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger
 	assert isinstance(reopt_dirname, str)
 	assert isinstance(logger, logging.Logger)
 	load_df = pd.read_csv('loads.csv')
-	# OpenDSS names are case insensitive. Selecting by meter also excludes any time index.
-	load_df.columns = load_df.columns.str.lower()
-	assigned = list(dict.fromkeys(name.lower() for name in data['MICROGRIDS'][mg_name]['loads']))
-	critical = {name.lower() for name in data['CRITICAL_LOADS']}
+	# Use the same meter aliases as validation and load shedding, including non-ASCII names.
+	load_df.columns = load_df.columns.str.casefold()
+	assigned = list(dict.fromkeys(name.casefold() for name in data['MICROGRIDS'][mg_name]['loads']))
+	critical = {name.casefold() for name in data['CRITICAL_LOADS']}
 	column_selection = [name for name in assigned if name in critical]
 	load_shape_series = load_df[assigned].sum(axis=1).clip(lower=0)
 	load_shape_series.to_csv(reopt_dirname + '/loadShape.csv', header=False, index=False)

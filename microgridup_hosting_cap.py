@@ -773,7 +773,7 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 		gen_df = pd.DataFrame()
 	gen_df.columns = [str(x).lower() for x in gen_df.columns]
 	load_df = pd.read_csv('loads.csv')
-	load_df.columns = [str(x).lower() for x in load_df.columns]
+	load_df.columns = load_df.columns.str.casefold()
 	ref_df = pd.read_csv('production_factor_series.csv')
 
 	# All devices share one OpenDSS LoadShape namespace. Reserve uploaded names
@@ -844,7 +844,7 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 			result.append(ob)
 			continue
 		if kind == 'load':
-			attach(ob, load_df[name])
+			attach(ob, load_df[name.casefold()])
 		elif kind in ('generator', 'storage') and ob.get('enabled') != 'no':
 			if key in dispatch:
 				if kind == 'storage':
@@ -973,8 +973,8 @@ def _get_microgrid_load_series(data, mg_name, reopt_dirname, logger):
 	try:
 		load_df = pd.read_csv('loads.csv')
 		# Selecting the assigned meter names excludes any hour index.
-		load_df.columns = [str(col).lower() for col in load_df.columns]
-		mg_loads = [str(load_name).lower() for load_name in data['MICROGRIDS'][mg_name].get('loads', []) if load_name]
+		load_df.columns = load_df.columns.str.casefold()
+		mg_loads = [str(load_name).casefold() for load_name in data['MICROGRIDS'][mg_name].get('loads', []) if load_name]
 		resolved_loads = [load_name for load_name in mg_loads if load_name in load_df.columns]
 		if resolved_loads:
 			load_series = load_df[resolved_loads].apply(sum, axis=1).clip(lower=0)
