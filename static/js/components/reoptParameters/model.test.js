@@ -62,6 +62,22 @@ function makeREoptBooleanParameter() {
 
 describe('REoptParametersModel', () => {
 
+    describe('getExportData', () => {
+        it('keeps both sets of overrides when microgrid names match or swap the default IDs', () => {
+            const model = makeREoptParametersModel();
+            model.addReoptParametersInstance('mg0');
+            model.addReoptParametersInstance('mg1');
+            model.getReoptParametersInstance('mg0').getReoptParameter('PV:mgu_enabled').value = false;
+            model.getReoptParametersInstance('mg1').getReoptParameter('MicrogridUp:singlePhaseRelayCost').value = 0;
+            const mg0 = { reopt_inputs: { solar: false } };
+            const mg1 = { reopt_inputs: {}, singlePhaseRelayCost: 0 };
+            expect(model.getExportData({ mg0: 'mg1', mg1: 'mg0' })).toEqual({ mg0: mg1, mg1: mg0 });
+            expect(model.getExportData({ mg0: 'mg0', mg1: '' })).toEqual({ mg0, mg1 });
+            expect(model.getExportData()).toEqual({ mg0, mg1 });
+            expect(() => model.getExportData({ mg0: 'mg1', mg1: '' })).toThrow(/Duplicate microgrid name/);
+        });
+    });
+
     describe('addReoptParametersInstance', () => {
 
         describe('given an existing name', () => {

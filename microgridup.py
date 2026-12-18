@@ -59,8 +59,9 @@ def main(data, invalidate_cache=True, open_results=False):
 	assert 'LOAD_GROWTH_SPECIFIC' in data and isinstance(data['LOAD_GROWTH_SPECIFIC'], dict)
 	assert 'ADDITIONAL_LOADSHAPE_CSV' in data
 	assert 'ADDITIONAL_LOADSHAPE_METER' in data and isinstance(data['ADDITIONAL_LOADSHAPE_METER'], str)
-	# - jsCircuitModel is an optional key
-	assert len(data.keys()) in [15, 16] or (len(data.keys()) in [16, 17] and 'jsCircuitModel' in data)
+	# Wizard projects may also specify the center used to lay out the circuit.
+	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION'}) == 16
+	assert 'WIZARD_LOCATION' not in data or 'jsCircuitModel' in data
 	assert isinstance(invalidate_cache, bool)
 	assert isinstance(open_results, bool)
 	# Quick check to ensure MODEL_DIR contains only lowercase alphanumeric and dashes. No spaces or underscores.
@@ -93,6 +94,8 @@ def main(data, invalidate_cache=True, open_results=False):
 	}
 	if 'jsCircuitModel' in data:
 		inputs['jsCircuitModel'] = data['jsCircuitModel']
+		if 'WIZARD_LOCATION' in data:
+			inputs['WIZARD_LOCATION'] = data['WIZARD_LOCATION']
 	inputs['circuitSource'] = 'wizard' if 'jsCircuitModel' in data else 'uploaded'
 	# - Set up the model directory and environment
 	# Create initial files.
