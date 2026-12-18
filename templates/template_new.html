@@ -2060,9 +2060,10 @@
 			'Global Load Growth (%)',
 			'MicrogridUp:LOAD_GROWTH_PERCENT',
 			'LOAD_GROWTH_PERCENT',
-			'Input a whole number percentage to increase all loads by. increased_load = original_load * (1 + load_growth_percentage / 100).',
+			'Enter 0–500% growth for all meters. You can also retain the saved growth rate from a Python project.',
 			500,
-			0));
+			0,
+			in_data.LOAD_GROWTH_PERCENT >= -100 ? in_data.LOAD_GROWTH_PERCENT : null));
 	validationMg.addReoptParameter(
 		'MicrogridUp:LOAD_GROWTH_SPECIFIC',
 		new REoptJsonObjectParameter(

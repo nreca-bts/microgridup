@@ -724,8 +724,9 @@ class REoptIntParameter extends REoptParameter {
 class REoptFloatParameter extends REoptParameter {
     #max;
     #min;
+    #savedValue;
 
-    constructor(displayName, parameterName, alias, tooltip, max, min) {
+    constructor(displayName, parameterName, alias, tooltip, max, min, savedValue = null) {
         if (typeof max !== 'number') {
             throw TypeError('The "max" argument must be typeof "number".');
         }
@@ -738,6 +739,9 @@ class REoptFloatParameter extends REoptParameter {
         super(displayName, parameterName, alias, tooltip);
         this.#max = max;
         this.#min = min;
+        // A backend project can contain a valid value outside the editor's entry range.
+        // Only that original value can be restored. All other edits use the normal limits.
+        this.#savedValue = Number.isFinite(savedValue) ? savedValue : null;
     }
 
     /**
@@ -758,10 +762,10 @@ class REoptFloatParameter extends REoptParameter {
         if (isNaN(value)) {
             throw TypeError(`"${this.displayName}" must not be NaN.`);
         }
-        if (value > this.#max) {
+        if (value !== this.#savedValue && value > this.#max) {
             throw Error(`"${this.displayName}" must be <= ${this.#max}.`);
         }
-        if (value < this.#min) {
+        if (value !== this.#savedValue && value < this.#min) {
             throw Error(`"${this.displayName}" must be >= ${this.#min}.`);
         }
         super.value = value;

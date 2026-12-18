@@ -385,6 +385,25 @@ describe('REoptIntParameter', () => {
 });
 
 describe('REoptFloatParameter', () => {
+    it('retains exactly the saved growth rate without widening the range for any new entry', () => {
+        for (const saved of [-100, -5.5, 650]) {
+            const rate = new REoptFloatParameter('Growth', 'MicrogridUp:LOAD_GROWTH_PERCENT', 'LOAD_GROWTH_PERCENT', '', 500, 0, saved);
+            for (const valid of [saved, 0, 500, saved]) {
+                rate.value = valid;
+                expect(rate.value).toBe(valid);
+            }
+            for (const invalid of [-5, -101, 501, 900]) {
+                expect(() => { rate.value = invalid; }).toThrow();
+            }
+        }
+        for (const saved of [null, NaN, Infinity, -Infinity]) {
+            const rate = new REoptFloatParameter('Growth', 'MicrogridUp:LOAD_GROWTH_PERCENT', 'LOAD_GROWTH_PERCENT', '', 500, 0, saved);
+            expect(() => { rate.value = saved; }).toThrow();
+            expect(() => { rate.value = -5; }).toThrow();
+            expect(() => { rate.value = 501; }).toThrow();
+        }
+    });
+
 
     describe('max argument is not typeof "number"', () => {
 
