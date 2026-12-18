@@ -26,22 +26,6 @@ class CycleDetectedError(Exception):
 class InsufficientBranchPointsError(Exception):
 	'''Used by nx_group_branch() and passed to GUI to be caught by custom Flask errorhandler.'''
 
-def detect_cycle_dfs(G, node, visited, stack, cycle_nodes):
-	'''Used by topological_sort function to identify cycles using dfs.'''
-	if node in stack: # Cycle detected.
-		cycle_start_index = stack.index(node)
-		cycle_nodes.extend(stack[cycle_start_index:])
-		return True
-	if node in visited:
-		return False # In the event that a node has multiple parents.
-	visited.add(node)
-	stack.append(node)
-	for child in G[node]:
-		if detect_cycle_dfs(G, child, visited, stack, cycle_nodes):
-			return True
-	stack.pop()
-	return False
-
 def topological_sort(G):
 	'''Standardizes topological sort across networkx versions.'''
 	in_degree = {node: 0 for node in G}
@@ -50,13 +34,6 @@ def topological_sort(G):
 			in_degree[child] += 1
 	queue = deque([node for node in in_degree if in_degree[node] == 0])
 	result = []
-	visited = set()
-	stack = []
-	cycle_nodes = []
-	for node in G:
-		if node not in visited:
-			if detect_cycle_dfs(G, node, visited, stack, cycle_nodes):
-				raise CycleDetectedError(f'Graph contains a cycle: {cycle_nodes}')
 	while queue:
 		node = queue.popleft()
 		result.append(node)
@@ -65,7 +42,10 @@ def topological_sort(G):
 			if in_degree[child] == 0:
 				queue.append(child)
 	if len(result) != len(G):
-		raise CycleDetectedError('Graph contains a cycle, but it could not be fully identified')
+		# Only trace a cycle if sorting actually found one. Both walks are
+		# iterative so even a long radial feeder fits on the Python stack.
+		cycle_nodes = [edge[0] for edge in nx.find_cycle(G)]
+		raise CycleDetectedError(f'Graph contains a cycle: {cycle_nodes}')
 	return result
 
 def remove_loops(G):
@@ -149,7 +129,7 @@ def loop_avoider(G, mgs):
 		mgs[parents[1]].extend([])
 		if isKey:
 			del mgs[node]
-		new_keys = [x for x in topological_sort(G) if x in list(mgs.keys())] 
+		new_keys = [x for x in topological_sort(G) if x in mgs]
 		for k in new_keys:
 			if k in lca_succs:
 				vals = mgs[k]
@@ -164,7 +144,7 @@ def loop_avoider(G, mgs):
 				del mgs[k]
 
 	# If a node has multiple parents, must find lowest common ancestor and make this node new key in mgs.
-	keys = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	keys = [x for x in topological_sort(G) if x in mgs]
 	for key in keys:
 		parents = list(G.predecessors(key))
 		if len(parents) > 1:
@@ -248,7 +228,7 @@ def new_nx_group_branch(G, mg_quantity, omd={}):
 
 def relatable_siblings(G, mgs, bus_nodes):
 	'''Merges neighboring microgrids in mgs defaultdict if all children of a node are buses and keys in mgs defaultdict. Helper to bottom up algorithm.'''
-	items = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	items = [x for x in topological_sort(G) if x in mgs]
 	for key in items:
 		if key not in mgs:
 			continue
@@ -326,7 +306,7 @@ def merge_mgs(G, mgs):
 	Check to see if parent is parent of other most ancestral node in a microgrid. If so, annex parent and merge microgrids.
 	Check to see if parent has no successors in any other mg. If so, annex parent.
 	'''
-	items = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	items = [x for x in topological_sort(G) if x in mgs]
 	for k in items:
 		if k not in mgs.keys():
 			continue
@@ -336,9 +316,6 @@ def merge_mgs(G, mgs):
 		parent = parent[0]
 		inValues = [key for key, value in mgs.items() if parent in value]
 		otherParent = [key for key, value in mgs.items() if list(G.predecessors(key)) == [parent] and key != k]
-		otherKeys = [key for key, value in mgs.items() if key in list(nx.nodes(nx.dfs_tree(G, parent))) and key != k]
-		otherValues = [key for key, value in mgs.items() if (set(value) & set(list(nx.nodes(nx.dfs_tree(G, parent))))) and key != k]
-		otherMgs = otherKeys + otherValues
 		if parent in mgs.keys() or inValues:
 			# If the parent is already in a microgrid, merge with existing microgrid.
 			if inValues: 
@@ -357,8 +334,13 @@ def merge_mgs(G, mgs):
 			mgs[parent].extend(mgs[otherParent[0]])
 			del mgs[k]
 			del mgs[otherParent[0]]
-		elif not otherMgs:
-			# Else if parent has no successors in any other microgrid, annex parent.
+		else:
+			# Annex only if no other group lies below this parent. Traverse
+			# the feeder once, rather than twice for every candidate group.
+			downstream = nx.descendants(G, parent)
+			if any(key != k and (key in downstream or not downstream.isdisjoint(nodes))
+					for key, nodes in mgs.items()):
+				continue
 			mgs[parent].append(k)
 			mgs[parent].extend(mgs[k])
 			del mgs[k]

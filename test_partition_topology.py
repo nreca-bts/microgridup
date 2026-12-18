@@ -113,6 +113,21 @@ class TransformerSwitchTests(unittest.TestCase):
 
 
 class AutomaticBoundaryTests(unittest.TestCase):
+	def test_long_radial_feeder_and_a_cycle_near_its_end(self):
+		graph = nx.path_graph(2400, create_using=nx.DiGraph)
+		self.assertEqual(partition.topological_sort(graph), list(range(2400)))
+		graph.add_edge(2399, 2397)
+		with self.assertRaisesRegex(partition.CycleDetectedError, '2397, 2398, 2399'):
+			partition.topological_sort(graph)
+
+	def test_mackelroy_with_every_meter_critical_keeps_the_same_boundaries(self):
+		path = str(FIXTURES / 'mackelroy.dss')
+		critical = [row['object'].split('.', 1)[1] for row in dssConvert.dssToTree(path)
+			if row.get('!CMD') == 'new' and row.get('object', '').startswith('load.')]
+		groups = _get_microgrids(critical, 'criticalLoads', 3, path, '{}')
+		self.assertEqual({mg['switch'] for mg in groups.values()}, {'t_2002', 'cb_1', 'l_2002_2003'})
+		self.assertCountEqual([name for mg in groups.values() for name in mg['loads']], critical)
+
 	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
 		path = str(FIXTURES / 'wizard_base_3mg.dss')
 		tree = dssConvert.dssToTree(path)
