@@ -66,6 +66,26 @@ class MeterInputTests(unittest.TestCase):
 		design.apply_load_growth({}, self.logger)
 		np.testing.assert_allclose(pd.read_csv(self.path), readings)
 
+	def test_nul_cannot_truncate_a_meter_name_or_hourly_reading(self):
+		for header, first, line in [('Clinic\x00old,004', '100,2', 1), ('Clinic,004', '1\x0000,2', 2)]:
+			with self.subTest(line=line):
+				self.path.write_text(f'{header}\n{first}\n' + '10,2\n' * 8759)
+				with self.assertRaisesRegex(ValueError, f'NUL.*line {line}'):
+					validation.raise_for_invalid_loads_csv(self.path, self.islands)
+				with self.assertRaisesRegex(ValueError, 'NUL'):
+					design.apply_load_growth({}, self.logger)
+
+	def test_nul_cannot_truncate_an_additional_profile(self):
+		self.path.write_text('Clinic,004\n' + '100,2\n' * 8760)
+		profile = Path('additional_loadshape.csv')
+		profile.write_text('0\n' * 7999 + '"2\x0000"\n' + '0\n' * 760)
+		with self.assertRaisesRegex(ValueError, 'NUL.*line 8000'):
+			validation.raise_for_invalid_additional_loadshape(profile, 'Clinic', self.path)
+		before = self.path.read_bytes()
+		with self.assertRaisesRegex(ValueError, 'NUL'):
+			design.apply_load_growth({'ADDITIONAL_LOADSHAPE_CSV': str(profile), 'ADDITIONAL_LOADSHAPE_METER': 'Clinic'}, self.logger)
+		self.assertEqual(self.path.read_bytes(), before)
+
 	def test_invalid_values_report_meter_and_line(self):
 		for value in ['', 'n/a', 'NaN', 'inf', '-Infinity', 'oops']:
 			with self.subTest(value=value):

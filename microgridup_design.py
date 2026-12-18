@@ -1424,7 +1424,7 @@ def apply_load_growth(immutable_data, logger):
 		logger.info(f'Applied {percent}% growth to meter "{meter}".')
 	if immutable_data.get('ADDITIONAL_LOADSHAPE_CSV'):
 		meter = immutable_data['ADDITIONAL_LOADSHAPE_METER']
-		profile = pd.read_csv('additional_loadshape.csv', header=None)
+		profile = microgridup_validation.read_load_csv('additional_loadshape.csv', header=None)
 		if profile.shape != (len(load_df), 1):
 			raise ValueError('The additional load shape must have one value for each hour in loads.csv.')
 		load_df[meter] += profile.iloc[:, 0]

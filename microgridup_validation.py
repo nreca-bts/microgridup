@@ -1119,7 +1119,7 @@ def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_p
 	elif meter not in load_df.columns:
 		problems.append(f'Its meter "{meter}" isn\'t a column of the load CSV.')
 	try:
-		loadshape_df = pd.read_csv(loadshape_csv_path, header=None)
+		loadshape_df = read_load_csv(loadshape_csv_path, header=None)
 	except Exception as e:
 		problems.append(f'It can\'t be read as a CSV file ({e}).')
 	else:
@@ -1153,10 +1153,20 @@ def read_project_loads():
 	return read_meter_loads('loads.csv')
 
 
+def read_load_csv(path, header='infer'):
+	"""Reject binary corruption before pandas truncates a field at a NUL byte."""
+	with open(path, 'rb') as stream:
+		for number, line in enumerate(stream, start=1):
+			if b'\x00' in line:
+				raise ValueError(f'Unexpected NUL byte on line {number}. Export the readings as a UTF-8 CSV.')
+		stream.seek(0)
+		return pd.read_csv(stream, header=header)
+
+
 def read_meter_loads(load_csv_path):
 	'''Return kW columns only. A leading hour index must match the entire sequence, not just its sum.'''
 	try:
-		load_df = pd.read_csv(load_csv_path)
+		load_df = read_load_csv(load_csv_path)
 	except Exception as e:
 		raise ValueError(f"The load CSV can't be read as a CSV file: {e}") from e
 	if not isinstance(load_df.index, pd.RangeIndex):
