@@ -328,3 +328,31 @@ class IslandControlsTests(unittest.TestCase):
 				self.assertEqual(result['initial_energy']['storage.battery_site'], 8)
 				self.assertEqual(self.stored_energy('replay.dss'), 8)
 				self.assertEqual([ob for ob in before if ob['!CMD'] != 'new'], [ob for ob in after if ob['!CMD'] != 'new'])
+
+	def test_lead_source_retains_implicit_three_phase_nodes(self):
+		for suffix in ('.1', '.1.2'):
+			with self.subTest(suffix=suffix):
+				self.run_island([60],
+					f'new generator.fossil_pcc bus1=pcc{suffix} phases=3 kv=4.16 kw=100 pf=1\n', [])
+				source = pd.read_csv('timezcontrol_source.csv')
+				lead = source[source.Name == 'monvsource-leadgen_pcc'].iloc[24]
+				for phase in (1, 2, 3):
+					self.assertAlmostEqual(lead[f'P{phase}(kW)'], 20, delta=.02)
+				summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+				self.assertAlmostEqual(summary.loc[0, 'Minimum phase voltage (pu)'], 1, places=2)
+
+	def test_abbreviated_phase_count_matches_single_phase_source_and_meter(self):
+		for generator, meter in [('ph=1', 'p=1'), ('ph="1"', 'pha=1.0')]:
+			with self.subTest(generator=generator, meter=meter):
+				self.run_island([60], f'new generator.fossil_pcc bus1=pcc.2 {generator} kv=4.16 kw=100 pf=1\n',
+					[], connection=f'bus1=remote.2.0 {meter}')
+				summary, motors = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')
+				self.assertEqual(motors.loc[0, 'Phases'], 1)
+				self.assertAlmostEqual(motors.loc[0, 'Nominal motor current (A)'], 30 / 4.16, places=2)
+				self.assertAlmostEqual(summary.loc[0, 'Minimum phase voltage (pu)'], 1, places=2)
+
+	def test_single_phase_live_return_keeps_its_line_voltage_with_ph_abbreviation(self):
+		self.run_island([60], 'new generator.fossil_pcc bus1=pcc.2.3 phases=1 conn=delta kv=4.16 kw=100 pf=1\n',
+			[], connection='bus1=remote.2.3 ph=1')
+		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)

@@ -78,6 +78,14 @@ def clear_optional_monitors(prefix):
 		Path(f'{prefix}_source_and_gen.csv_{metric}.plot.html').unlink(missing_ok=True)
 
 
+def device_phases(device):
+	"""DSS accepts Phases abbreviations down to p on loads and generators."""
+	for key in reversed(device):
+		if key and 'phases'.startswith(key):
+			return round(float(str(device[key]).strip("'\"")))
+	return 3
+
+
 def _load_voltages(loads, tree):
 	"""Keep OMF's measured phase channels and add actual line-to-line load voltages."""
 	settings = {}
@@ -104,7 +112,7 @@ def _load_voltages(loads, tree):
 		if not math.isfinite(kv) or kv <= 0:
 			continue
 		nodes = load.get('bus1', '').split('.')[1:] or ['1', '2', '3']
-		phases = int(load.get('phases', 3))
+		phases = device_phases(load)
 		line_to_line = load.get('conn', '').lower() in ('delta', 'd', 'll') or (
 			phases == 1 and len(nodes) == 2 and all(n in ('1', '2', '3') for n in nodes))
 		if line_to_line:

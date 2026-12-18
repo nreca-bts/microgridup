@@ -11,7 +11,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
 import microgridup_validation
-from microgridup_qsts import clear_optional_monitors, monitor_convergence, normalize_monitors
+from microgridup_qsts import clear_optional_monitors, device_phases, monitor_convergence, normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -213,7 +213,7 @@ def _motor_base_kw(load, shapes):
 
 def _nominal_motor_current(load, motor_perc):
 	"""Nominal line amperes at unity power factor, not locked-rotor current."""
-	phases = int(load.get('phases', 3))
+	phases = device_phases(load)
 	kw = float(load.get('kw', 'nan')) * motor_perc
 	kv = float(load.get('kv', 0))
 	if kv <= 0 or kw < 0 or not math.isfinite(kv) or not math.isfinite(kw):
@@ -253,7 +253,7 @@ def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, lin
 	hours = _outage_monitor_hours(outage_start, outage_length)
 	minimum = np.full(outage_length, np.inf)
 	for name, load in loads.items():
-		phases = int(load.get('phases', 3))
+		phases = device_phases(load)
 		nodes = load.get('bus1', '').split('.')[1:]
 		delta = load.get('conn', '').lower() in ('delta', 'd', 'll')
 		live_return = phases == 1 and len(nodes) == 2 and '0' not in nodes
@@ -341,7 +341,7 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 			base_kw = _motor_base_kw(load, shapes)
 			current = _nominal_motor_current(dict(load, kw=base_kw), motor_perc) if base_kw is not None else None
 			motor_rows.append({
-				'Microgrid': mg, 'Critical meter': name, 'Phases': load.get('phases', 3),
+				'Microgrid': mg, 'Critical meter': name, 'Phases': device_phases(load),
 				'Nominal kV': load.get('kv', '—'), 'Input load (kW)': load.get('kw', '—'),
 				'Base load (kW)': base_kw if base_kw is not None else '—',
 				'Nominal motor current (A)': f'{current:.2f}' if current is not None else '—',
@@ -1600,7 +1600,7 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 def _leadgen_objects(generator):
 	"""Replace a fossil generator with a switch and an island voltage source."""
 	bus, *nodes = generator['bus1'].split('.')
-	phases = int(generator.get('phases', 3))
+	phases = device_phases(generator)
 	# Mirror OpenDSS's default Generator rating when kv is omitted.
 	kv = float(generator.get('kv', 12.47))
 	if not math.isfinite(kv) or kv <= 0:
@@ -1612,6 +1612,10 @@ def _leadgen_objects(generator):
 	# Existing delta generators can have an extra explicit line terminal.
 	delta = generator.get('conn', '').lower() in ('d', 'delta', 'll')
 	terminals = min(3, phases + int(delta or (phases == 1 and len(nodes) == 2)))
+	# OpenDSS fills omitted phase nodes by position. For example a
+	# three-phase generator connected to bus.1 still has legs 2 and 3.
+	if nodes:
+		nodes.extend(str(i + 1) for i in range(len(nodes), min(phases, 3)))
 	nodes = [n for n in nodes[:terminals] if n != '0'] or [str(i + 1) for i in range(terminals)]
 	source_bus = f'bus_for_leadgen_{bus}'
 	source = {
