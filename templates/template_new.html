@@ -411,6 +411,9 @@
             <label for="upload">Upload circuit from file</label><br>
 
 			<div id="circuitCreator" class="desc">
+                {% if in_data.get('estimated_wizard_location') %}
+                <p>The original site coordinates were not saved. Check the coordinates taken from the first circuit bus before resubmitting.</p>
+                {% endif %}
                 <div id='latitude'></div>
                 <div id='longitude'></div>
 			</div>
@@ -854,6 +857,10 @@
 			if (!response.ok) {
 				throw new Error(responseJson.message);
 			}
+			// A late edit response must not supersede a changed circuit.
+			if (window.filename !== document.getElementById('circuitPostCreation')?.value) {
+				return;
+			}
 			window.circuitIsSpecified = true;
 			const loads = responseJson.loads;
 			window.loadsList = loads;
@@ -923,12 +930,10 @@
 		}
 		document.getElementById('stepThree').style.display = 'block';
 		oldPartitionsDiv.style.display = 'none';
+		window.createReoptParametersMVC({});
 		document.getElementById('previewPartitionsButton').disabled = false;
 		document.getElementById('partitionMethod').disabled = false;
 	}
-	// Exposed so the circuit wizard's "Submit circuit" handler (circuitBuilder.js) can reset the
-	// previewer when the wizard's circuit is committed on the edit flow.
-	window.resetPartitionPreview = resetPartitionPreview;
 
 	/** Show previously selected partitions on edit flow. */
 	async function showOldPartitions(MODEL_DIR, MICROGRIDS, CRITICAL_LOADS) {
@@ -936,6 +941,9 @@
 		const oldPartitionsDiv = document.createElement('div');
 		oldPartitionsDiv.id = 'oldPartitionDiv';
 		oldPartitionsDiv.classList.add('chunk');
+		document.getElementById('partitionPreviewerContainer').appendChild(oldPartitionsDiv);
+		// Restore overrides from the saved project even if the map is slow or unavailable.
+		window.createReoptParametersMVC(MICROGRIDS);
 		// Grab a NetworkX diagram of current partition layout.
 		const data = {
 			MODEL_DIR: MODEL_DIR,
@@ -958,10 +966,6 @@
 				iframe.id = 'oldPartitionPreview';
 				iframe.src = responseJson.map_url;
 				oldPartitionsDiv.prepend(iframe);
-				window.createReoptParametersMVC(responseJson.MICROGRIDS);
-				{% if iframe_mode %}
-				window.disableInputs();
-				{% endif %}
 			} else {
 				throw new Error(responseJson.message);
 			}
@@ -969,13 +973,15 @@
 			document.body.style.cursor = 'default';
 			alert(error);
 		}
-		document.getElementById('partitionPreviewerContainer').appendChild(oldPartitionsDiv);
 		const partitionButtonContainer = document.createElement('div');
 		const partitionButton = document.createElement('button');
 		partitionButton.textContent = 'Partition circuit differently';
 		partitionButtonContainer.appendChild(partitionButton);
 		oldPartitionsDiv.appendChild(partitionButtonContainer);
 		partitionButton.addEventListener('click', resetPartitionPreview);
+		{% if iframe_mode %}
+		window.disableInputs();
+		{% endif %}
 	}
 
 	/** Check to see if uploaded circuit contains cycles when user clicks 'Go' during manual. */
@@ -1381,7 +1387,6 @@
 		};
 		// If loadGrouping or manual is selected, append a 'PARTITION_PARAMS' value.
 		let PARTITION_PARAMS = {
-			ids: new Set(),
 			pairings: {},
 			gen_obs_existing: {},
 			gen_bus: {},
@@ -1390,14 +1395,12 @@
 		};
 		if ((selectedPartitioningMethod == 'loadGrouping') || (selectedPartitioningMethod == 'manual')) {
 			// Add all load->microgrid assignments to PARTITION_PARAMS.pairings object.
-			// Add all mg ids that user has assigned loads to to PARTITION_PARAMS.ids set.
 			// window.loadAssignmentState (loadName -> mgId|null) is the canonical source of truth;
 			// refreshLoadAssignmentDisabledStates keeps each checkbox's checked state in sync with it.
 			Object.entries(window.loadAssignmentState).forEach(([loadId, assignedMgId]) => {
 				const selectedMicrogridId = assignedMgId === null ? 'None' : assignedMgId;
 				PARTITION_PARAMS.pairings[selectedMicrogridId] = PARTITION_PARAMS.pairings[selectedMicrogridId] || [];
 				PARTITION_PARAMS.pairings[selectedMicrogridId].push(loadId);
-				PARTITION_PARAMS.ids.add(selectedMicrogridId);
 			});
 			// Do not proceed if no loads are in microgrids.
 			if (Object.keys(PARTITION_PARAMS.pairings).length === 1 && PARTITION_PARAMS.pairings.None) {
@@ -1407,25 +1410,21 @@
 			// Add all text inputs to PARTITION_PARAMS object.
 			const mgNames = new Set();
 			const partitioningTextInputInputs = document.querySelectorAll('#partitioningTextInput input');
-			let hasDuplicates = false;
-			partitioningTextInputInputs.forEach(input => {
+			for (const input of partitioningTextInputInputs) {
 				const id = input.id;
 				const val = input.value.trim();
 				const mgId = input.dataset.mgId;
 				if (id.includes('Name')) {
-					if (val !== "") {
-						const isValid = /^[a-z0-9-]+$/.test(val);
-						if (!isValid) {
-							alert(`Invalid microgrid name: ${val}. Please use only lowercase alphanumeric characters or dashes.`);
-							return;
-						}
-						if (mgNames.has(val)) {
-							alert(`Duplicate microgrid name: ${val}. Please provide unique names.`);
-							hasDuplicates = true;
-							return;
-						}
+					const name = val || mgId;
+					if (!/^[a-z0-9-]+$/.test(name)) {
+						alert(`Invalid microgrid name: ${name}. Please use only lowercase alphanumeric characters or dashes.`);
+						return;
 					}
-					mgNames.add(val);
+					if (mgNames.has(name)) {
+						alert(`Duplicate microgrid name: ${name}. Please provide unique names.`);
+						return;
+					}
+					mgNames.add(name);
 					PARTITION_PARAMS.mg_name[mgId] = val;
 				} else if (id.includes('GenObsExisting')) {
 					PARTITION_PARAMS.gen_obs_existing[mgId] = val;
@@ -1434,7 +1433,7 @@
 				} else if (id.includes('Switch')) {
 					PARTITION_PARAMS.switch[mgId] = val;
 				}
-			});
+			}
 		} else if (methodMakesPreview) {
 			PARTITION_PARAMS = window.previewedMicrogrids;
 		} else if ((document.getElementById('circuitPostCreation')) && (selectedPartitioningMethod == '')) {
@@ -1462,22 +1461,9 @@
 		const mgQuantity = document.getElementById('minQuantMgs').value || document.getElementById('mgQuantBranch').value || 0; // new_nx_group_branch.
 		form1.append('mgQuantity',mgQuantity);
 
-		// Append microgrid parameter overrides
-		const mgParameterOverrides = window.reoptParametersModel.getExportData();
-		// Workaround to give mgParameterOverrides keys custom mg names.
-		// Workaround to ensure mgParameterOverrides keys update if user changes mg names on edit flow.
-		if (selectedPartitioningMethod === 'loadGrouping' || selectedPartitioningMethod === 'manual') {
-			PARTITION_PARAMS.ids.forEach(id => {
-				if (id !== 'None') {
-					const mg_name = PARTITION_PARAMS.mg_name[id];
-					if (mg_name !== '') {
-						// Create new key in mgParameterOverrides, copy old value, delete old key.
-						mgParameterOverrides[mg_name] = mgParameterOverrides[id];
-						delete mgParameterOverrides[id];
-					}
-				}
-			});
-		}
+		// Rename from the original IDs in one pass. Renaming in place loses an
+		// override when a name is its own ID or two microgrids swap names.
+		const mgParameterOverrides = window.reoptParametersModel.getExportData(PARTITION_PARAMS.mg_name);
 		form1.append('mgParameterOverrides', JSON.stringify(mgParameterOverrides));
 
 		// - Append data to get single phase load count and three phase load count per load
@@ -1499,6 +1485,12 @@
 				// - If there is no existing circuit model (i.e. the user is using an uploaded DSS file), do not add the "jsCircuitModel" key to the
 				//   form
 			}
+		}
+
+		if (form1.has('jsCircuitModel')) {
+			// The site inputs are outside both forms. Keep the exact wizard center on edits.
+			form1.append('latitude', document.getElementById('latitude').value);
+			form1.append('longitude', document.getElementById('longitude').value);
 		}
 
 		// Show loading indicator.
@@ -1551,6 +1543,7 @@
 	 *  or changes the circuit builder, its latitude or its longitude. Empty everything that the page took from the last submitted circuit, so that
 	 *  the page never shows one circuit while Run Project would use another. The circuit counts as submitted again after Upload or "Submit circuit". */
 	function forgetSubmittedCircuit() {
+		resetPartitionPreview();
 		window.filename = '';
 		window.circuitIsSpecified = false;
 		document.getElementById('critLoads').innerHTML = '';
@@ -1591,7 +1584,6 @@
 					document.getElementById('wizard').disabled = false;
 					// Reset partitioning.
 					document.getElementById('stepThree').style.display = 'block';
-					document.getElementById('oldPartitionDiv').style.display = 'none';
 					document.getElementById('previewPartitionsButton').disabled = false;
 					document.getElementById('partitionMethod').disabled = false;
 					// Reset previous partitioning.
@@ -2086,8 +2078,8 @@
 		['singlePhaseRelayCost', in_data.singlePhaseRelayCost],
 		['threePhaseRelayCost', in_data.threePhaseRelayCost],
 		['QSTS_STEPS', in_data.QSTS_STEPS],
-		['latitude', 39.7817],
-		['longitude', -89.6501],
+		['latitude', in_data.WIZARD_LOCATION?.latitude ?? 39.7817],
+		['longitude', in_data.WIZARD_LOCATION?.longitude ?? -89.6501],
         ['MODEL_DIR', in_data.MODEL_DIR],
 		// - Projects saved before load growth was persisted in allInputData.json lack these two keys, so I need default values
 		['LOAD_GROWTH_PERCENT', in_data.LOAD_GROWTH_PERCENT ?? 0],

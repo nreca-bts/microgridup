@@ -1,5 +1,6 @@
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from subprocess import Popen
 from collections import OrderedDict
 from matplotlib import pyplot as plt
@@ -122,7 +123,7 @@ def get_logs(model_name):
     return jsonify({"logs": logs})
 
 def list_projects():
-	projects = [x for x in os.listdir(microgridup.PROJ_DIR) if os.path.isdir(f'{microgridup.PROJ_DIR}/{x}')]
+	projects = [x for x in os.listdir(microgridup.PROJ_DIR) if not x.startswith('.copy-') and os.path.isdir(f'{microgridup.PROJ_DIR}/{x}')]
 	project_timestamps = {}
 	project_descriptions = {}
 	
@@ -199,19 +200,27 @@ def edit(project):
 		in_data['legacy_adjusted_loads'] = True
 		in_data['LOAD_GROWTH_PERCENT'] = 0
 		in_data['LOAD_GROWTH_SPECIFIC'] = {}
-	# - Encode the circuit model properly
+	return render_template('template_new.html', in_data=_form_inputs(in_data, project_dir), iframe_mode=False, editing=True)
+
+
+def _form_inputs(in_data, project_dir):
+	'''Decode the wizard and supply form defaults without changing stored inputs.'''
 	if 'jsCircuitModel' in in_data:
-		jsCircuitModel = []
-		for s in json.loads(in_data['jsCircuitModel']):
-			jsCircuitModel.append(json.loads(s))
-		in_data['jsCircuitModel'] = jsCircuitModel
-	# - TODO: can we remove this if we update our committed "data/projects" directory? Probably not because existing user projects will break
-	# Inject defaults for any REOPT_INPUTS keys added after a project was created (backwards compatibility).
-	reopt_defaults = {'batterySocMinFraction': 0.2, 'urdbResponse': ''}
-	for key, default in reopt_defaults.items():
-		if key not in in_data.get('REOPT_INPUTS', {}):
-			in_data.setdefault('REOPT_INPUTS', {})[key] = default
-	return render_template('template_new.html', in_data=in_data, iframe_mode=False, editing=True)
+		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
+		# Older wizards saved only the placed buses. Use their first coordinate
+		# as an explicitly approximate site instead of moving edits to Illinois.
+		circuit = project_dir / 'circuit.dss'
+		if 'WIZARD_LOCATION' not in in_data and circuit.is_file():
+			for ob in dssConvert.dssToTree(str(circuit)):
+				if ob.get('!CMD') == 'setbusxy' and 'y' in ob and 'x' in ob:
+					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
+					in_data['estimated_wizard_location'] = True
+					break
+	reopt = in_data.setdefault('REOPT_INPUTS', {})
+	reopt.setdefault('batterySocMinFraction', 0.2)
+	reopt.setdefault('urdbResponse', '')
+	return in_data
+
 
 @app.route('/delete/<project>')
 def delete(project):
@@ -230,62 +239,65 @@ def new_gui():
 
 @app.route('/duplicate', methods=["POST"])
 def duplicate():
-	model_name = request.json.get('project', None)
-	new_name = request.json.get('new_name', None)
-	projects, project_timestamps, project_descriptions = list_projects()
-	if (model_name not in projects) or (new_name in projects):
-		return 'Duplication failed. Project does not exist or the new name is invalid.'
-	else:
-		shutil.copytree(f'{microgridup.PROJ_DIR}/{model_name}', f'{microgridup.PROJ_DIR}/{new_name}')
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/allInputData.json') as file:
-			inputs = json.load(file)
+	model_name = request.json.get('project')
+	new_name = request.json.get('new_name')
+	root = Path(microgridup.PROJ_DIR)
+	if not isinstance(new_name, str) or not re.fullmatch('[a-z0-9-]+', new_name):
+		raise ValueError('Project names can only contain lowercase letters, digits and hyphens.')
+	if model_name not in os.listdir(root) or not (root / model_name / 'allInputData.json').is_file():
+		return jsonify(message='No saved project inputs were found.'), 404
+	source, target = root / model_name, root / new_name
+	if target.exists():
+		return jsonify(message=f'A project named "{new_name}" already exists.'), 409
+	if (source / '0running.txt').exists():
+		return jsonify(message='Wait until the project finishes before duplicating it.'), 409
+	# Publish the copy only when all its inputs and links are ready. In particular
+	# a failed copy must leave the destination name available for a retry.
+	with TemporaryDirectory(dir=root, prefix='.copy-') as temp:
+		staged = Path(temp, new_name)
+		shutil.copytree(source, staged)
+		if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
+			return jsonify(message='The project started running during duplication. Try again later.'), 409
+		input_file = staged / 'allInputData.json'
+		inputs = json.loads(input_file.read_text())
 		inputs['MODEL_DIR'] = new_name
 		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
 			if inputs.get(field):
-				inputs[field] = str(Path(microgridup.PROJ_DIR, new_name, Path(inputs[field]).name))
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/allInputData.json', 'w') as file:
-			json.dump(inputs, file, indent=4)
-		# - Update output_final.html
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/output_final.html') as file:
-			html_content = file.read()
-		patterns = [
-			(r'<title>MicrogridUP &raquo; ' + model_name + '</title>', r'<title>MicrogridUP &raquo; ' + new_name + r'</title>'),
-			(r'<span class="span--sectionTitle">MicrogridUp &raquo; '+ model_name +' &raquo;</span>', r'<span class="span--sectionTitle">MicrogridUp &raquo; ' + new_name + r' &raquo;</span>'),
-			(r'<a href="/edit/' + model_name + '"', r'<a href="/edit/' + new_name + '"', )
-		]
-		for pattern, repl in patterns:
-			html_content = re.sub(pattern, repl, html_content)
-		ul_pattern = re.compile(r'(<ul[^>]*>.*?<\/ul>)', re.DOTALL)
+				inputs[field] = str(target / Path(inputs[field]).name)
+		input_file.write_text(json.dumps(inputs, indent=4))
+		# A failed run may have saved inputs but no reports yet.
+		report = staged / 'output_final.html'
+		if report.is_file():
+			html = report.read_text(encoding='utf-8')
+			for template in ('<title>MicrogridUP &raquo; {}</title>',
+				'<span class="span--sectionTitle">MicrogridUp &raquo; {} &raquo;</span>',
+				'href="/edit/{}"', '/rfile/{}/'):
+				html = html.replace(template.format(model_name), template.format(new_name))
+			report.write_text(html, encoding='utf-8')
+			# The project name may also be a meter, a technology or an island.
+			# Re-render the inputs instead of renaming every matching string.
+			view = render_template('template_new.html', in_data=_form_inputs(inputs, staged), iframe_mode=True)
+			(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
+		elif not (staged / '0crashed.txt').exists():
+			return jsonify(message='The project has no completed run to duplicate.'), 409
+		staged.rename(target)
+	return jsonify(f'Successfully duplicated {model_name} as {new_name}.')
 
-		def replace_in_ul(match):
-			ul_content = match.group(1)
-			ul_content = re.sub(r'(/rfile/' + re.escape(model_name) + r'/)', r'/rfile/' + new_name + r'/', ul_content)
-			return ul_content
 
-		html_content = ul_pattern.sub(replace_in_ul, html_content)
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/output_final.html', 'w', encoding='utf-8') as file:
-			file.write(html_content)
-		# - Update view_inputs.html
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/view_inputs.html') as file:
-			html_content = file.read()
-		patterns = [
-			(f'"{model_name}"', f'"{new_name}"'),
-			(f'/{model_name}/', f'/{new_name}/'),
-		]
-		for pattern, repl in patterns:
-			html_content = re.sub(pattern, repl, html_content)
-		with open(f'{microgridup.PROJ_DIR}/{new_name}/view_inputs.html', 'w', encoding='utf-8') as file:
-			file.write(html_content)
-		return jsonify(f'Successfully duplicated {model_name} as {new_name}.')
+def _validate_location(lat, lon):
+	if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+		raise ValueError('Latitude must be between -90 and 90 and longitude between -180 and 180.')
+
 
 @app.route('/wizard_to_dss', methods=['GET','POST'])
 def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=False, on_edit_flow=None):
 	if not model_dir:
 		model_dir = request.form['MODEL_DIR']
-	if not lat:
+	if lat is None:
 		lat = float(request.form['latitude'])
-	if not lon:
+	if lon is None:
 		lon = float(request.form['longitude'])
+	_validate_location(lat, lon)
 	if not elements:
 		elements = json.loads(request.form['json'])
 	if not on_edit_flow:
@@ -580,6 +592,11 @@ def run():
 	model_name = request.form['MODEL_DIR']
 	print(f'-------------------------------Running {model_name}.-------------------------------')
 	data = {**request.form}
+	if 'jsCircuitModel' in data and ('latitude' in data or 'longitude' in data):
+		lat = float(data.pop('latitude', ''))
+		lon = float(data.pop('longitude', ''))
+		_validate_location(lat, lon)
+		data['WIZARD_LOCATION'] = {'latitude': lat, 'longitude': lon}
 	# - Save uploaded files and get paths to files
 	data['OUTAGE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'outages.csv', f'{microgridup.MGU_DIR}/uploads/HISTORICAL_OUTAGES_{model_name}', request, 'HISTORICAL_OUTAGES', 'OUTAGES_PATH')
 	load_file = 'loads_original.csv' if Path(absolute_model_directory, 'loads_original.csv').is_file() else 'loads.csv'
@@ -616,6 +633,8 @@ def run():
 	# - Each microgrid needs to store knowledge of parameter overrides to support auto-filling the parameter override wigdet during an edit of a model
 	data['mgParameterOverrides'] = json.loads(data['mgParameterOverrides'])
 	for mg_name, mg_parameter_overrides in data['mgParameterOverrides'].items():
+		if mg_name not in data['MICROGRIDS']:
+			raise ValueError(f'Unknown microgrid "{mg_name}" in parameter overrides. Check the current partitions.')
 		data['MICROGRIDS'][mg_name]['parameter_overrides'] = mg_parameter_overrides
 	# - Check the rest of the inputs now, so a problem shows as an alert on the form instead of a crashed project
 	microgridup_validation.raise_for_invalid_run_inputs(data)
@@ -815,6 +834,9 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	elif partition_method in ('loadGrouping', 'manual'):
 		# - The user chose these groups, so check them before the microgrids are formed. Only a wizard circuit puts each microgrid on one feeder
 		algo_params = json.loads(partition_params_json)
+		names = [name or mg_id for mg_id, name in algo_params.get('mg_name', {}).items()]
+		if len(set(names)) != len(names):
+			raise ValueError('Microgrid names must be unique, including the default names of unnamed microgrids.')
 		mg_groups = form_mg_groups(G, critical_loads, partition_method, algo_params)
 		microgridup_validation.raise_for_empty_mg_groups(mg_groups, partition_params_json)
 		microgridup_validation.raise_for_mg_group_nodes_not_in_circuit(mg_groups, G, partition_params_json)

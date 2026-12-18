@@ -53,11 +53,16 @@ class REoptParametersModel {
     }
 
     /**
-     * - I still want to change the schema on the back-end so that I can get rid of this alias property, but this is fine for now
+     * Export each island under its final name without modifying the editor's original IDs.
+     * @param {Object} names - Optional mapping from IDs to custom names.
      */
-    getExportData() {
+    getExportData(names = {}) {
         const parameter_overrides = {};
-        for (const [microgridName, reoptParameters] of Object.entries(this.#reoptParametersInstances)) {
+        for (const [id, reoptParameters] of Object.entries(this.#reoptParametersInstances)) {
+            const microgridName = Object.hasOwn(names, id) && names[id] ? names[id] : id;
+            if (Object.hasOwn(parameter_overrides, microgridName)) {
+                throw Error(`Duplicate microgrid name: ${microgridName}.`);
+            }
             parameter_overrides[microgridName] = {
                 reopt_inputs: {}
             };
