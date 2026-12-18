@@ -365,7 +365,7 @@ def _annual_results(name):
 		return {}, None
 	with path.open() as file:
 		result = json.load(file)
-	return result.get('Site', {}), result.get('ElectricLoad', {}).get('annual_electric_load_with_thermal_conversions_kwh')
+	return result.get('Site') or {}, result.get('ElectricLoad', {}).get('annual_electric_load_with_thermal_conversions_kwh')
 
 
 def _portfolio_emissions(names, emissions, reductions, sites=None):
@@ -373,17 +373,21 @@ def _portfolio_emissions(names, emissions, reductions, sites=None):
 	if sites is None:
 		sites = [_annual_results(name)[0] for name in names]
 	total = baseline = 0
+	known_baseline = True
 	for site, tons, reduction in zip(sites, emissions, reductions):
 		actual = site.get('annual_emissions_tonnes_CO2', tons)
+		if pd.isna(actual):
+			return None, None
+		total += actual
 		bau = site.get('annual_emissions_tonnes_CO2_bau')
-		if bau is None:
+		if pd.isna(bau):
 			# Older saved runs may have only the rounded overview fields.
 			if pd.isna(reduction) or reduction == 100:
-				return round(sum(emissions)), None
-			bau = tons / (1 - reduction / 100)
-		total += actual
+				known_baseline = False
+				continue
+			bau = actual / (1 - reduction / 100)
 		baseline += bau
-	return round(total), round(100 * (1 - total / baseline)) if baseline else None
+	return round(total), round(100 * (1 - total / baseline)) if known_baseline and baseline else None
 
 
 def _portfolio_survival(names):
@@ -435,14 +439,22 @@ def summary_stats(reps):
 	sites, annual_kwh = zip(*(_annual_results(name) for name in names[:-1]))
 	weights = [normal if kwh is None else kwh for kwh, normal in zip(annual_kwh, normal_kwh)]
 	renewables = reps['Renewable Generation (% of Annual kWh)']
-	shares = [100 * site.get('onsite_and_grid_renewable_energy_fraction_of_total_load', value / 100)
-		for site, value in zip(sites, renewables)]
-	renewables.append(round(np.average(shares, weights=weights)) if sum(weights) else None)
+	renewables[:] = [value if pd.notna(value) else None for value in renewables]
+	shares = []
+	for site, value in zip(sites, renewables):
+		fraction = site.get('onsite_and_grid_renewable_energy_fraction_of_total_load')
+		shares.append(100 * fraction if pd.notna(fraction) else value)
+	weighted = [(share, kwh) for share, kwh in zip(shares, weights) if kwh]
+	if weighted and all(pd.notna(share) for share, _ in weighted):
+		renewables.append(round(sum(share * kwh for share, kwh in weighted) / sum(weights)))
+	else:
+		renewables.append(None)
 	emissions = reps['Emissions (Yr 1 Tons CO2)']
 	reductions = reps['Emissions Reduction (Yr 1 % CO2)']
 	total_emissions, reduction = _portfolio_emissions(names[:-1], emissions, reductions, sites)
 	reductions[:] = [value if pd.notna(value) else None for value in reductions]
 	reductions.append(reduction)
+	emissions[:] = [value if pd.notna(value) else None for value in emissions]
 	emissions.append(total_emissions)
 	# A sum of separate demand-charge savings is not a simulation of one shared meter.
 	npvs = reps['Net Present Value ($)']

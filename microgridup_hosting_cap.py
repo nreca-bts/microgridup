@@ -1046,8 +1046,16 @@ def _microgrid_report_csv(data, mg_name, outputCsvName, logger):
 	mg_add_cost = pd.read_csv(f'mg_add_cost_{mg_name}.csv')['Cost Estimate ($)'].sum()
 	financials = _generation_financials(reopt_dirname, output_data, gen_sizes, mg_add_cost)
 	year_one_OM = output_data.get('yearOneOMCostsBeforeTax1', 0)
-	# REopt omits the percentage when business-as-usual emissions are zero.
+	# Match the portfolio totals to REopt's Site results even if the cached
+	# OMF summary omits these fields. Missing metrics are distinct from zero.
+	site, _ = microgridup._annual_results(mg_name)
+	emissions = site.get('annual_emissions_tonnes_CO2', output_data.get('yearOneEmissionsTons1'))
+	baseline = site.get('annual_emissions_tonnes_CO2_bau', output_data.get('yearOneEmissionsTonsBAU1'))
 	year_one_emissions_reduced = output_data.get('yearOneEmissionsReducedPercent1')
+	if baseline is not None:
+		year_one_emissions_reduced = 100 * (baseline - emissions) / baseline if baseline and emissions is not None else None
+	fraction = site.get('onsite_and_grid_renewable_energy_fraction_of_total_load')
+	renewable = 100 * fraction if fraction is not None else output_data.get('yearOnePercentRenewable1')
 	load_series = _get_microgrid_load_series(data, mg_name, reopt_dirname, logger)
 	critical_load_series = pd.read_csv(reopt_dirname + '/criticalLoadShape.csv', header=None, dtype=np.float64)[0]
 	csv_data = (
@@ -1073,8 +1081,8 @@ def _microgrid_report_csv(data, mg_name, outputCsvName, logger):
 		('Existing Wind (kW)', round(wind_size_existing)),
 		('New Wind (kW)', round(wind_size_new)),
 		('Total Generation on Microgrid (kW)', round(total_gen)),
-		('Renewable Generation (% of Annual kWh)', round(output_data.get(f'yearOnePercentRenewable1', 0))),
-		('Emissions (Yr 1 Tons CO2)', round(output_data.get(f'yearOneEmissionsTons1', 0))),
+		('Renewable Generation (% of Annual kWh)', round(renewable) if renewable is not None else None),
+		('Emissions (Yr 1 Tons CO2)', round(emissions) if emissions is not None else None),
 		('Emissions Reduction (Yr 1 % CO2)', round(year_one_emissions_reduced) if year_one_emissions_reduced is not None else None),
 		('Average Outage Survived (h)', round(output_data.get(f'avgOutage1')) if output_data.get(f'avgOutage1') is not None else None),
 		('O+M Costs (Yr 1 $ before tax)', round(year_one_OM)),
