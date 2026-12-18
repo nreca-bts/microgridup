@@ -217,20 +217,8 @@ def main(data, invalidate_cache=True, open_results=False):
 			inputs=inputs) #TODO: we will generate a frozen view of the input screen instead of just dumping inputs here.
 		with open('overview.html', 'w') as overfile:
 			overfile.write(over)
-		# Write view_inputs iframe
-		with open(f'allInputData.json') as f:
-			in_data = json.load(f)
-		with open(f'{MGU_DIR}/templates/template_new.html') as f:
-			view_inputs_template = j2.Template(f.read())
-		# - Encode the circuit model properly
-		if 'jsCircuitModel' in in_data:
-			jsCircuitModel = []
-			for s in json.loads(in_data['jsCircuitModel']):
-				jsCircuitModel.append(json.loads(s))
-			in_data['jsCircuitModel'] = jsCircuitModel
-		view_inputs_html = view_inputs_template.render(in_data=in_data, iframe_mode=True)
 		with open('view_inputs.html', 'w') as f:
-			f.write(view_inputs_html)
+			f.write(_render_input_report(inputs, Path(absolute_model_directory)))
 		# Write full output
 		with open(f'{MGU_DIR}/templates/template_output.html') as file:
 			template = j2.Template(file.read())
@@ -256,6 +244,31 @@ def main(data, invalidate_cache=True, open_results=False):
 		_close_project_log()
 		os.chdir(curr_dir)
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
+
+
+def _form_inputs(in_data, project_dir):
+	'''Decode the wizard and supply form defaults without changing stored inputs.'''
+	in_data = dict(in_data)
+	if 'jsCircuitModel' in in_data:
+		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
+		# Older wizards saved only the placed buses. Use their first coordinate
+		# as an explicitly approximate site instead of moving edits to Illinois.
+		circuit = project_dir / 'circuit.dss'
+		if 'WIZARD_LOCATION' not in in_data and circuit.is_file():
+			for ob in dssConvert.dssToTree(str(circuit)):
+				if ob.get('!CMD') == 'setbusxy' and 'y' in ob and 'x' in ob:
+					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
+					in_data['estimated_wizard_location'] = True
+					break
+	reopt = in_data['REOPT_INPUTS'] = dict(in_data.get('REOPT_INPUTS', {}))
+	reopt.setdefault('batterySocMinFraction', 0.2)
+	reopt.setdefault('urdbResponse', '')
+	return in_data
+
+
+def _render_input_report(inputs, project_dir):
+	template = j2.Template(Path(f'{MGU_DIR}/templates/template_new.html').read_text())
+	return template.render(in_data=_form_inputs(inputs, project_dir), iframe_mode=True)
 
 
 def _comparison_folders(data, logger, invalidate_cache):

@@ -215,26 +215,7 @@ def edit(project):
 		in_data['legacy_adjusted_loads'] = True
 		in_data['LOAD_GROWTH_PERCENT'] = 0
 		in_data['LOAD_GROWTH_SPECIFIC'] = {}
-	return render_template('template_new.html', in_data=_form_inputs(in_data, project_dir), iframe_mode=False, editing=True)
-
-
-def _form_inputs(in_data, project_dir):
-	'''Decode the wizard and supply form defaults without changing stored inputs.'''
-	if 'jsCircuitModel' in in_data:
-		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
-		# Older wizards saved only the placed buses. Use their first coordinate
-		# as an explicitly approximate site instead of moving edits to Illinois.
-		circuit = project_dir / 'circuit.dss'
-		if 'WIZARD_LOCATION' not in in_data and circuit.is_file():
-			for ob in dssConvert.dssToTree(str(circuit)):
-				if ob.get('!CMD') == 'setbusxy' and 'y' in ob and 'x' in ob:
-					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
-					in_data['estimated_wizard_location'] = True
-					break
-	reopt = in_data.setdefault('REOPT_INPUTS', {})
-	reopt.setdefault('batterySocMinFraction', 0.2)
-	reopt.setdefault('urdbResponse', '')
-	return in_data
+	return render_template('template_new.html', in_data=microgridup._form_inputs(in_data, project_dir), iframe_mode=False, editing=True)
 
 
 @app.route('/delete/<project>')
@@ -293,7 +274,7 @@ def duplicate():
 			report.write_text(html, encoding='utf-8')
 			# The project name may also be a meter, a technology or an island.
 			# Re-render the inputs instead of renaming every matching string.
-			view = render_template('template_new.html', in_data=_form_inputs(inputs, staged), iframe_mode=True)
+			view = render_template('template_new.html', in_data=microgridup._form_inputs(inputs, staged), iframe_mode=True)
 			(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
 		elif not (staged / '0crashed.txt').exists():
 			return jsonify(message='The project has no completed run to duplicate.'), 409
@@ -804,7 +785,7 @@ def _get_reopt_inputs(data):
 		'solarCanExport':               data['solarCanExport'] == 'true',
 		# (removed) 'urdbLabelSwitch':              data['urdbLabelSwitch'] == 'true',
 		# (removed) 'urdbLabel':                    data['urdbLabel'],
-		'urdbResponse':                 data['urdbResponse'].strip(),
+		'urdbResponse':                 data.get('urdbResponse', '').strip(),
 		'year':                         int(data['year']),
 		'analysisYears':                int(data['analysisYears']),
 		'outageDuration':               int(data['outageDuration']),
@@ -851,7 +832,7 @@ def _get_reopt_inputs(data):
 		'windItcPercent':               float(data['windItcPercent']),
 		'maxRuntimeSeconds':            int(data['maxRuntimeSeconds'])}
 	for k in reopt_inputs:
-		del data[k]
+		data.pop(k, None)
 	return reopt_inputs
 
 def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partition_params_json, is_wizard_circuit=False):
