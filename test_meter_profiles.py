@@ -10,7 +10,7 @@ import opendssdirect as dss
 from omf.solvers.opendss import dssConvert
 
 from microgridup_control import _shed_loads, compute_manual_balance
-from microgridup_hosting_cap import _make_full_dss
+from microgridup_hosting_cap import _dispatch_tree, _make_full_dss
 
 
 class MeterProfileTests(unittest.TestCase):
@@ -64,6 +64,56 @@ class MeterProfileTests(unittest.TestCase):
 		# In a load edit, kW after kvar restores the preceding power factor.
 		self.build(edit='edit load.clinic kvar=10 kw=50\n')
 		self.check_power(.75)
+
+	def check_native_load_rating(self, settings):
+		for terminal in ('phases=1 bus1=mg.2.0 kv=2.4', 'phases=3 bus1=mg kv=4.16'):
+			with self.subTest(terminal=terminal, settings=settings):
+				Path('base.dss').write_text(
+					'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+					f'new load.clinic {terminal} {settings}\n')
+				dss.Text.Command(f'redirect "{Path("base.dss").resolve()}"')
+				dss.Solution.Solve()
+				self.assertTrue(dss.Solution.Converged())
+				dss.Loads.Name('clinic')
+				kw = dss.Loads.kW()
+				ratio = dss.Loads.kvar() / kw
+				mg = MappingProxyType({'gen_obs_existing': []})
+				_make_full_dss(mg, [], 'base.dss', 'first.dss')
+				_make_full_dss(mg, [], 'first.dss', 'second.dss')
+				dss.Text.Command(f'redirect "{Path("second.dss").resolve()}"')
+				dss.Text.Command('set mode=yearly stepsize=1h number=1')
+				self.check_power(ratio)
+
+	def test_implicit_power_factor_survives_meter_profiles(self):
+		self.check_native_load_rating('')
+		self.check_native_load_rating('kvar=5')
+		self.check_native_load_rating('kvar=-5\nedit load.clinic kw=60')
+		self.check_native_load_rating('kw=100')
+		self.check_native_load_rating('kw=100\nedit load.clinic kw=60')
+
+	def test_kva_and_edited_power_factor_survive_meter_profiles(self):
+		self.check_native_load_rating('kva=110')
+		self.check_native_load_rating('kva=110 pf=.8\nedit load.clinic kvar=50')
+		self.check_native_load_rating('kw=100 kva=110\nedit load.clinic kvar=50')
+		self.check_native_load_rating('kva=110 pf=.8\nedit load.clinic kvar=50\nedit load.clinic pf=.9')
+
+	def test_power_factor_only_keeps_native_kw_for_fixed_reactive_models(self):
+		Path('base.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+			'new load.clinic bus1=mg kv=4.16 pf=.8 model=6\n')
+		dss.Text.Command(f'redirect "{Path("base.dss").resolve()}"')
+		dss.Loads.Name('clinic')
+		tree, _ = _dispatch_tree('base.dss')
+		load = next(row for row in tree if row.get('object') == 'load.clinic')
+		self.assertEqual(float(load['kw']), dss.Loads.kW())
+		self.assertEqual(float(load['pf']), dss.Loads.PF())
+
+	def test_invalid_kva_power_factor_does_not_generate_nan_reactive_demand(self):
+		Path('base.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+			'new load.clinic bus1=mg kv=4.16 kva=100 pf=1.2\n')
+		with self.assertRaisesRegex(ValueError, 'Invalid power factor'):
+			_make_full_dss(MappingProxyType({'gen_obs_existing': []}), [], 'base.dss', 'built.dss')
 
 	def test_quoted_meter_and_underscored_meter_get_distinct_profiles(self):
 		Path('loads.csv').write_text('east wing,east_wing\n40,15\n80,25\n')

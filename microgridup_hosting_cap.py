@@ -359,11 +359,25 @@ def _storage_multiplier(dispatch, rated_kw, mg_name, logger):
 	return np.clip(dispatch / rated_kw, -1, 1)
 
 
+def _rating_context():
+	"""Resolve numeric device settings without changing the active OpenDSS circuit."""
+	# Creating a context can itself reset the working directory.
+	cwd = os.getcwd()
+	try:
+		ratings = dss.NewContext()
+		ratings.Basic.AllowChangeDir(False)
+	finally:
+		os.chdir(cwd)
+	ratings.Text.Command('new circuit.ratings')
+	return ratings
+
+
 def _dispatch_tree(filename):
 	"""Apply static device edits before building the feeder and its profiles."""
 	tree = []
 	assets = {}
 	loads = {}
+	load_power = {}
 	ratings = None
 	rows = dssConvert.dssToTree(filename)
 	disconnected, _, obsolete = microgridup_validation.storage_connections(rows)
@@ -372,20 +386,15 @@ def _dispatch_tree(filename):
 			continue
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
+		if obj.startswith('load.') and cmd in ('new', 'edit'):
+			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in ('kw', 'kva', 'kvar', 'pf')})
 		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
 		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):
 			# With kvar before kW, DSS uses the load's prior PF or the
 			# generator's prior kW. Resolve only these numeric fields in a
 			# private context so we need no hard-coded engine defaults.
 			if ratings is None:
-				# Creating a context can itself reset the working directory.
-				cwd = os.getcwd()
-				try:
-					ratings = dss.NewContext()
-					ratings.Basic.AllowChangeDir(False)
-				finally:
-					os.chdir(cwd)
-				ratings.Text.Command('new circuit.ratings')
+				ratings = _rating_context()
 			kind = obj.partition('.')[0]
 			power = ' '.join(f'{k}={float(v)}' for k, v in row.items() if k in ('kw', 'kvar', 'pf'))
 			ratings.Text.Command(f'new {kind}.unit{len(tree)} bus1=sourcebus {power}')
@@ -441,6 +450,45 @@ def _dispatch_tree(filename):
 				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
 				continue
 		tree.append(row)
+	# UseActual meter profiles suppress the default reactive demand. Let
+	# DSS resolve its own power factor and any kVA-based rating, including
+	# edits that depend on the previous command's effective kW and kvar.
+	for i, (obj, load) in enumerate(loads.items()):
+		implicit = 'pf' not in load and 'kvar' not in load
+		replay = 'kva' in load or ('kw' not in load_power[obj][0] and 'kvar' in load)
+		if 'kw' in load and not replay and not implicit:
+			continue
+		if any(k in load for k in ('like', 'xfkva', 'kwh')):
+			continue
+		if ratings is None:
+			ratings = _rating_context()
+		if not replay:
+			ratings.Text.Command(f'new load.meter{i} bus1=sourcebus')
+			if 'kw' not in load:
+				load['kw'] = str(ratings.Loads.kW())
+			if implicit:
+				load['pf'] = str(ratings.Loads.PF())
+			continue
+		# Replay only numeric settings, never user-supplied DSS expressions.
+		quotes = "'\""
+		try:
+			settings = [' '.join(f'{k}={float(v.strip(quotes))}' for k, v in fields.items())
+				for fields in load_power[obj]]
+		except ValueError:
+			continue
+		for j, power in enumerate(settings):
+			command = f'edit load.meter{i}' if j else f'new load.meter{i} bus1=sourcebus'
+			if power or not j:
+				ratings.Text.Command(f'{command} {power}')
+		if not np.isfinite([ratings.Loads.kW(), ratings.Loads.kvar()]).all():
+			raise ValueError(f'Invalid power factor or load rating for {obj}.')
+		for field in ('kw', 'kva', 'kvar', 'pf'):
+			load.pop(field, None)
+		load['kw'] = str(ratings.Loads.kW())
+		if ratings.Loads.kW() or ratings.Loads.kvar():
+			load['kvar'] = str(ratings.Loads.kvar())
+		else:
+			load['pf'] = str(ratings.Loads.PF())
 	for name, row in assets.items():
 		# OpenDSS interprets only values beginning with Y or T as true.
 		if name in disconnected or not str(row.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
