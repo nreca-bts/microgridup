@@ -86,6 +86,26 @@ def device_phases(device):
 	return 3
 
 
+def device_delta(device):
+	"""Use the last Conn setting, including aliases such as co=ll."""
+	for key in reversed(device):
+		if key and 'conn'.startswith(key):
+			return str(device[key]).strip("'\"").lower().startswith(('d', 'll'))
+	return False
+
+
+def apply_load_edit(load, edit):
+	"""Keep the order of terminal settings across abbreviated DSS edits."""
+	for key, value in edit.items():
+		if key in ('!CMD', 'object'):
+			continue
+		# If phases=3 is followed by ph=2 then phases=1, a plain
+		# dict.update leaves the last phases setting before ph=2.
+		if key and ('phases'.startswith(key) or 'conn'.startswith(key)):
+			load.pop(key, None)
+		load[key] = value
+
+
 def _load_voltages(loads, tree):
 	"""Keep OMF's measured phase channels and add actual line-to-line load voltages."""
 	settings = {}
@@ -97,7 +117,7 @@ def _load_voltages(loads, tree):
 		if row.get('!CMD', 'new') == 'new':
 			settings[name] = row.copy()
 		elif row['!CMD'] == 'edit' and name in settings:
-			settings[name].update(row)
+			apply_load_edit(settings[name], row)
 
 	# OMF uses the compiled circuit, including edits and DSS defaults.
 	# Recover phase bases from the input only for older raw monitors.
@@ -116,7 +136,7 @@ def _load_voltages(loads, tree):
 		if phases == 1:
 			nodes = nodes[:2]
 		nodes = nodes or ['1', '2', '3']
-		line_to_line = load.get('conn', '').lower() in ('delta', 'd', 'll') or (
+		line_to_line = device_delta(load) or (
 			phases == 1 and len(nodes) == 2 and all(n in ('1', '2', '3') for n in nodes))
 		if line_to_line:
 			# Delta branches join adjacent conductors in terminal order.

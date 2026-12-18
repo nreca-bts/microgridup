@@ -367,3 +367,14 @@ class IslandControlsTests(unittest.TestCase):
 		self.assertAlmostEqual(lead[['P1(kW)', 'P2(kW)']].sum(), 60, delta=.02)
 		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
 		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)
+
+	def test_abbreviated_delta_connection_keeps_both_load_branches(self):
+		self.run_island([60],
+			'new generator.fossil_pcc bus1=pcc.1.2.3 phases=2 conn=wye co=ll kv=4.16 kw=100 pf=1\n',
+			[], connection='bus1=remote.1.2.3 phases=2 c=y con=ll')
+		source = pd.read_csv('timezcontrol_source.csv')
+		lead = source[source.Name == 'monvsource-leadgen_pcc'].iloc[24]
+		self.assertAlmostEqual(sum(lead[f'P{i}(kW)'] for i in (1, 2, 3)), 60, delta=.02)
+		summary, motors = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')
+		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)
+		self.assertEqual(motors.loc[0, 'Nominal motor current (A)'], '—')

@@ -13,7 +13,9 @@ from omf.solvers.opendss import dssConvert
 import omf.models
 import microgridup
 import microgridup_control
-from microgridup_qsts import clear_optional_monitors, load_kvar_profile, monitor_convergence, normalize_monitors
+from microgridup_qsts import (
+	apply_load_edit, clear_optional_monitors, device_phases, load_kvar_profile, monitor_convergence, normalize_monitors,
+)
 import microgridup_validation
 
 
@@ -398,7 +400,7 @@ def _dispatch_tree(filename):
 						del load['kvar']
 					elif float(load.get('kw', 0)):
 						load['kvar'] = str(float(load['kvar']) * float(row['kw']) / float(load['kw']))
-				load.update({k: v for k, v in row.items() if k not in ('!CMD', 'object')})
+				apply_load_edit(load, row)
 				continue
 		if obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
 			name = obj.partition('.')[2]
@@ -803,7 +805,7 @@ def _load_phase_counts(dss_filename):
 		for key, value in row.items():
 			if key and 'phases'.startswith(key):
 				# OpenDSS accepts abbreviated Phases properties, including p=1.
-				counts[name] = int(value)
+				counts[name] = device_phases({key: value})
 			elif key == 'like':
 				# Copy the referenced load's setting at this command, before
 				# any later edits. Keep the terminal estimate for external definitions.

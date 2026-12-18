@@ -11,7 +11,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
 import microgridup_validation
-from microgridup_qsts import clear_optional_monitors, device_phases, monitor_convergence, normalize_monitors
+from microgridup_qsts import clear_optional_monitors, device_delta, device_phases, monitor_convergence, normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -223,7 +223,7 @@ def _nominal_motor_current(load, motor_perc):
 	if phases == 3:
 		return kw / (math.sqrt(3) * kv)
 	# Two-phase wye loads use the line-to-line kV of the feeder.
-	if phases == 2 and load.get('conn', 'wye').lower() in ('wye', 'y', 'ln'):
+	if phases == 2 and not device_delta(load):
 		return kw / (2 * kv / math.sqrt(3))
 	return None
 
@@ -257,7 +257,7 @@ def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, lin
 		nodes = load.get('bus1', '').split('.')[1:]
 		if phases == 1:
 			nodes = nodes[:2]
-		delta = load.get('conn', '').lower() in ('delta', 'd', 'll')
+		delta = device_delta(load)
 		live_return = phases == 1 and len(nodes) == 2 and '0' not in nodes
 		if line_to_line and not (delta or live_return):
 			continue
@@ -1616,7 +1616,7 @@ def _leadgen_objects(generator):
 	# to retain the feeder's 120-degree displacement and phase-to-neutral kV.
 	# A single-phase wye generator uses its phase-to-neutral rating directly.
 	# Existing delta generators can have an extra explicit line terminal.
-	delta = generator.get('conn', '').lower() in ('d', 'delta', 'll')
+	delta = device_delta(generator)
 	terminals = min(3, phases + int(delta or (phases == 1 and len(nodes) == 2)))
 	# OpenDSS fills omitted phase nodes by position. For example a
 	# three-phase generator connected to bus.1 still has legs 2 and 3.

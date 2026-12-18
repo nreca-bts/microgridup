@@ -303,3 +303,35 @@ class EditedDERTests(unittest.TestCase):
 		], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
 			powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[4] + [0] * 8759)
 		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 46, delta=.01)
+
+	def test_last_terminal_edit_wins_even_when_an_earlier_key_is_reused(self):
+		from microgridup_hosting_cap import _dispatch_tree
+
+		def terminals(filename):
+			dss.Text.Command(f'redirect "{Path(filename).resolve()}"')
+			dss.Text.Command('solve')
+			self.assertTrue(dss.Solution.Converged())
+			dss.Circuit.SetActiveElement('load.clinic')
+			return dss.CktElement.NumPhases(), dss.CktElement.NodeOrder(), dss.Loads.IsDelta()
+
+		for first, middle, last in [('phases=3', 'ph=2', 'phases=1'), ('ph=3', 'p=2', 'ph=1'),
+				('conn=y', 'co=delta', 'conn=y')]:
+			with self.subTest(first=first):
+				Path('base.dss').write_text(
+					'clear\nnew circuit.test basekv=4.16 bus1=src\n'
+					f'new load.clinic bus1=src.1.2.3 {first} kv=4.16 kw=60 pf=1\n'
+					f'edit load.clinic {middle}\nedit load.clinic {last}\n')
+				tree, _ = _dispatch_tree('base.dss')
+				dssConvert.treeToDss(tree, 'replay.dss')
+				self.assertEqual(terminals('replay.dss'), terminals('base.dss'))
+
+	def test_cost_phase_count_agrees_with_quoted_and_decimal_dss_settings(self):
+		from microgridup_hosting_cap import _load_phase_counts
+		Path('base.dss').write_text(
+			'clear\nnew circuit.test bus1=src\n'
+			'new load.a bus1=src ph="1"\nnew load.b bus1=src pha=2.5\n')
+		dss.Text.Command(f'redirect "{Path("base.dss").resolve()}"')
+		counts = _load_phase_counts('base.dss')
+		for name in counts:
+			dss.Circuit.SetActiveElement(name)
+			self.assertEqual(counts[name], dss.CktElement.NumPhases())
