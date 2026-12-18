@@ -1,5 +1,6 @@
 import csv, json, os, datetime, logging, re
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from html import escape
 from types import MappingProxyType
 from os import path
@@ -126,8 +127,16 @@ def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
 	"""
 	assert isinstance(microgrid, MappingProxyType)
 	_, assets = _dispatch_tree('circuit.dss')
-	totals = dict(battery_kw_existing=0.0, battery_kwh_existing=0.0,
-		solar_kw_existing=0.0, wind_kw_existing=0.0, fossil_kw_existing=0.0)
+	def rating(value):
+		try:
+			return Decimal(str(value))
+		except InvalidOperation as exc:
+			raise ValueError(f'Invalid equipment rating: {value}') from exc
+
+	# Sum the decimal nameplates before converting to solver floats.
+	# Even 10.1 + 10.2 < 20.3 in binary can trigger full battery replacement.
+	totals = dict.fromkeys(('battery_kw_existing', 'battery_kwh_existing',
+		'solar_kw_existing', 'wind_kw_existing', 'fossil_kw_existing'), Decimal(0))
 	names = assets if full_site else dict.fromkeys(name.lower() for name in microgrid['gen_obs_existing'])
 	for name in names:
 		if not name.startswith(('solar_', 'fossil_', 'wind_', 'battery_')):
@@ -137,11 +146,11 @@ def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
 			continue
 		kind = name.partition('_')[0]
 		if kind == 'battery':
-			totals['battery_kw_existing'] += float(asset['kwrated'])
-			totals['battery_kwh_existing'] += float(asset['kwhrated'])
+			totals['battery_kw_existing'] += rating(asset['kwrated'])
+			totals['battery_kwh_existing'] += rating(asset['kwhrated'])
 		else:
-			totals[f'{kind}_kw_existing'] += float(asset['kw'])
-	return totals
+			totals[f'{kind}_kw_existing'] += rating(asset['kw'])
+	return {key: float(value) for key, value in totals.items()}
 
 
 def get_microgrid_coordinates(microgrid):

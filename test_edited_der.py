@@ -335,3 +335,31 @@ class EditedDERTests(unittest.TestCase):
 		for name in counts:
 			dss.Circuit.SetActiveElement(name)
 			self.assertEqual(counts[name], dss.CktElement.NumPhases())
+
+	def test_pooled_decimal_nameplates_do_not_require_a_new_battery(self):
+		from microgridup_hosting_cap import _generation_financials, _get_gen_ob_from_reopt
+		names = ['battery_a_existing', 'battery_b_existing']
+		# A tiny deficit in either total can trigger a full replacement
+		# or a second inverter, even if REopt selects the exact fleet.
+		for power, energy, kw, kwh in [((10.1, 10.2), (50.5, 51), 20.3, 101.5),
+				((10, 10), (200.1, 200.2), 20, 400.3)]:
+			with self.subTest(power=power):
+				equipment = [f'new storage.{name} bus1=mg kv=12.47 kwrated={kw} kwhrated={kwh}'
+					for name, kw, kwh in zip(names, power, energy)]
+				Path('circuit.dss').write_text('\n'.join(equipment) + '\n')
+				mg = MappingProxyType({'gen_obs_existing': names})
+				existing = get_microgrid_existing_generation_dict(mg)
+				self.assertEqual(existing, get_microgrid_existing_generation_dict(mg, full_site=True))
+				output = dict(powerBattery1=kw, capacityBattery1=kwh,
+					batteryKwExisting1=existing['battery_kw_existing'], batteryKwhExisting1=existing['battery_kwh_existing'],
+					powerBatteryToLoad1=[4] + [0] * 8759, batteryPowerCost1=840, batteryCapacityCost1=420,
+					initial_capital_costs1=kw * 840 + kwh * 420, initial_capital_costs_after_incentives1=kw * 840 + kwh * 420,
+					savings1=-30000)
+				tree = self.assemble(equipment, names, **output)
+				units = [ob['object'] for ob in tree if ob.get('object', '').startswith('storage.')]
+				self.assertEqual(units, ['storage.' + name for name in names])
+				self.assertAlmostEqual(sum(self.power(unit) for unit in units), 4, delta=.01)
+				sizes = _get_gen_ob_from_reopt('reopt_test', output)
+				cost = _generation_financials('reopt_test', output, sizes)
+				self.assertAlmostEqual(cost['CapEx ($)'], 0)
+				self.assertAlmostEqual(cost['Net Present Value ($)'], output['initial_capital_costs1'] - 30000)
