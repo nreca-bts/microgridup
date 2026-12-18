@@ -17,9 +17,8 @@ from omf.solvers.opendss import dssConvert
 from omf.models.microgridControl import customerCost1, utilityOutageTable
 
 
-def _internal_components(tree, microgrids):
+def _internal_components(omd, microgrids):
 	"""Trace the same physical islands as validation, regardless of branch orientation."""
-	omd = dssConvert.evilDssTreeToGldTree(tree)
 	graph, edges = validation._circuit_graph(omd)
 	edges = {str(name).strip().casefold(): edge for name, edge in edges.items()}
 	switches = {name: str(validation._microgrid_switch(mg)).strip().casefold() for name, mg in microgrids.items()}
@@ -64,6 +63,48 @@ def _start_hour(timestamp):
 	return days * 24 + timestamp.hour
 
 
+def _interruption_groups(events):
+	"""Group strictly overlapping intervals for the same meter, including nested faults."""
+	ordered = events.sort_values(['Meter', 'Start', 'Finish'], ascending=[True, True, False])
+	# The immediately preceding fault may have ended while an earlier fault is still active.
+	ends = ordered.groupby('Meter')['Finish'].cummax()
+	first = ordered['Meter'].ne(ordered['Meter'].shift()) | ordered['Start'].ge(ends.shift())
+	return ordered.groupby(first.fillna(True).cumsum(), sort=False)
+
+
+def _interruptions(events):
+	"""Use one interval per customer interruption, not one per fault report."""
+	groups = _interruption_groups(events)
+	rows = groups.head(1)[['Start', 'Finish', 'Duration_min']].copy()
+	# Keep the first record's precise minutes unless another fault extends it.
+	ends = groups['Finish'].transform('max').loc[rows.index]
+	extended = ends > rows['Finish']
+	rows['Finish'] = ends
+	rows.loc[extended, 'Duration_min'] = (ends[extended] - rows.loc[extended, 'Start']).dt.total_seconds() / 60
+	return rows
+
+
+def _replay_critical(events, internal):
+	"""Overlapping external faults share one backup window. Internal faults get no credit."""
+	residual = events.copy()
+	external = events.loc[[component not in internal[mg] for component, mg in zip(events['Component'], events['Microgrid'])]]
+	legacy = []
+	for mg, rows in external.groupby('Microgrid'):
+		hours, used_average = _critical_survival_profile(mg)
+		if used_average:
+			legacy.append(mg)
+		starts = _interruption_groups(rows)['Start'].transform('min').reindex(rows.index)
+		cutoffs = starts.map(lambda start: start + pd.Timedelta(hours=hours[_start_hour(start)]))
+		# An event starting after backup ran out retains its original start.
+		covered = cutoffs > rows['Start']
+		restored = cutoffs >= rows['Finish']
+		residual.drop(index=rows.index[covered & restored], inplace=True)
+		shifted = cutoffs[covered & ~restored]
+		residual.loc[shifted.index, 'Start'] = shifted
+		residual.loc[shifted.index, 'Duration_min'] = (rows.loc[shifted.index, 'Finish'] - shifted).dt.total_seconds() / 60
+	return residual, legacy
+
+
 def _sustained_minutes(events):
 	"""Use OMF's 200-second threshold on one interruption per meter, before rounding."""
 	seconds = (events['Finish'] - events['Start']).dt.total_seconds()
@@ -105,18 +146,28 @@ def main(in_csv, data, in_dss, out_html):
 	:type out_html: str
 	:rtype: None
 	'''
+	tree = dssConvert.dssToTree(in_dss)
+	omd = dssConvert.evilDssTreeToGldTree(tree)
+	load_names = validation._outage_aliases(omd, ('load',))
+	component_names = validation._outage_aliases(omd, ('line', 'transformer'))
 	no_microgrids_df = validation._read_outages_csv(in_csv)
-	no_microgrids_df['Meters Affected'] = no_microgrids_df['Meters Affected'].map(validation._unique_outage_meters)
+	no_microgrids_df['Meters Affected'] = no_microgrids_df['Meters Affected'].map(
+		lambda names: validation._unique_outage_meters(names, load_names))
 	for column in ('Start', 'Finish'):
 		no_microgrids_df[column] = pd.to_datetime(no_microgrids_df[column])
+	no_microgrids_df['Replay Duration_min'] = validation._replay_minutes(no_microgrids_df)
+	mismatch = (no_microgrids_df['Replay Duration_min'] != no_microgrids_df['Duration_min']).any()
 	# Keep meterless events in the raw history, but exclude them from the per-meter replay.
 	outages = no_microgrids_df[no_microgrids_df['Meters Affected'] != ''].copy()
 	outages['Meters Affected'] = outages['Meters Affected'].str.split()
-	atomic_outages = outages.explode('Meters Affected')
+	atomic_outages = outages.explode('Meters Affected').reset_index(names='Event')
+	atomic_outages['Duration_min'] = atomic_outages['Replay Duration_min']
 	# OpenDSS identifiers are case insensitive. Preserve the supplied spelling in the report.
 	by_meter = {str(meter).strip().casefold(): name for name, mg in data['MICROGRIDS'].items() for meter in mg['loads']}
 	critical = {str(meter).strip().casefold() for meter in data['CRITICAL_LOADS']}
-	meters = atomic_outages['Meters Affected'].str.casefold()
+	meters = atomic_outages['Meters Affected'].str.casefold().map(lambda name: load_names.get(name, name))
+	atomic_outages['Meter'] = meters
+	atomic_outages['Component'] = atomic_outages['ComponentAff'].str.casefold().map(component_names)
 	atomic_outages['Microgrid'] = meters.map(by_meter)
 	atomic_outages['Criticality'] = meters.isin(critical)
 	# Group meters by criticality and island membership.
@@ -125,36 +176,7 @@ def main(in_csv, data, in_dss, out_html):
 	critical_without_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (pd.isna(atomic_outages['Microgrid']))]
 	critical_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (~pd.isna(atomic_outages['Microgrid']))]
 	# The control simulation sheds noncritical loads. REopt's survival profile only covers critical loads.
-	profiles = {}
-	legacy = []
-	tree = dssConvert.dssToTree(in_dss)
-	internal = _internal_components(tree, data['MICROGRIDS'])
-
-	def adjust_outage_duration(series):
-		# - Don't mutate the passed object
-		series = series.copy()
-		mg = series['Microgrid']
-		if series['ComponentAff'].casefold() in internal[mg]:
-			return series
-		if mg not in profiles:
-			profiles[mg], used_average = _critical_survival_profile(mg)
-			if used_average:
-				legacy.append(mg)
-		# Coverage starts at the actual fault timestamp, using REopt's containing-hour estimate.
-		hours = profiles[mg][_start_hour(series['Start'])]
-		if hours == 0:
-			return series
-		start = series['Start'] + pd.Timedelta(hours=hours)
-		if start >= series['Finish']:
-			series['ComponentAff'] = None
-		else:
-			series['Start'] = start
-			series['Duration_min'] = (series['Finish'] - start).total_seconds() / 60
-		return series
-
-	critical_mg = critical_mg.apply(adjust_outage_duration, axis=1)
-	# Remove interruptions that were fully mitigated.
-	critical_mg = critical_mg[~pd.isna(critical_mg['ComponentAff'])]
+	critical_mg, legacy = _replay_critical(critical_mg, _internal_components(omd, data['MICROGRIDS']))
 	# A load may also have edit commands. Count its definition only once.
 	load_count = len({x['object'] for x in tree if x.get('!CMD') == 'new' and x.get('object', '').startswith('load.')})
 	categories = {
@@ -162,7 +184,8 @@ def main(in_csv, data, in_dss, out_html):
 		'noncritical_mg': noncritical_mg,
 		'critical_mg': critical_mg,
 		'critical_without_mg': critical_without_mg}
-	df = pd.DataFrame({'CAIDI': {name: _caidi(_sustained_minutes(events)) for name, events in categories.items()}})
+	interruptions = {name: _interruptions(events) for name, events in categories.items()}
+	df = pd.DataFrame({'CAIDI': {name: _caidi(_sustained_minutes(rows)) for name, rows in interruptions.items()}})
 	fig = go.Figure(data=[
 		go.Bar(name='Noncritical Outside Microgrid', x=df.columns.to_series(), y=df.loc['noncritical_without_mg'], hoverlabel_namelength=-1),
 		go.Bar(name='Noncritical Inside Microgrid', x=df.columns.to_series(), y=df.loc['noncritical_mg'], hoverlabel_namelength=-1),
@@ -177,7 +200,9 @@ def main(in_csv, data, in_dss, out_html):
 			color="black"))
 	caidi_groupings_html = fig.to_html(full_html=False, default_height='300px')
 	# - Generate resilience statistics for SAIDI, SAIFI, CAIDI, ASAI, and MAIFI. Compare stats by year and by no microgrids vs. microgrids
-	microgrids_df = pd.concat([noncritical_without_mg, noncritical_mg, critical_mg, critical_without_mg])
+	microgrid_events = pd.concat(categories.values())
+	atomic_outages = _interruptions(atomic_outages)
+	microgrids_df = pd.concat(interruptions.values())
 	# - Compare every year that has an outage in the file. The microgrid adjustment moves an outage's start later, which can move it into the next
 	#   year
 	years = sorted(set(no_microgrids_df['Start'].dt.year) | set(microgrids_df['Start'].dt.year))
@@ -200,7 +225,7 @@ def main(in_csv, data, in_dss, out_html):
 	years_grouping_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='300px')
 	# - Generate outage table
 	# Use the same residual events as the annual statistics, including unprotected meters.
-	microgrid_meters = microgrids_df.groupby(level=0).agg(**{
+	microgrid_meters = microgrid_events.groupby('Event').agg(**{
 		'Average Microgrid Duration_min': ('Duration_min', 'mean'),
 		'Microgrid Meters Affected': ('Meters Affected', ' '.join),
 		'Microgrid Meter Count': ('Meters Affected', 'size'),
@@ -208,7 +233,7 @@ def main(in_csv, data, in_dss, out_html):
 	# Retain the original event dates in the history.
 	no_microgrids_df['Date'] = no_microgrids_df['Start'].dt.strftime('%Y-%m-%d')
 	no_microgrids_df['Meter Count'] = no_microgrids_df['Meters Affected'].str.split().str.len()
-	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df['Meter Count'] * no_microgrids_df['Duration_min']
+	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df['Meter Count'] * no_microgrids_df['Replay Duration_min']
 	# Combine the two scenarios by event.
 	table_df = no_microgrids_df.join(microgrid_meters)
 	table_df['Meters Affected'] = table_df['Meters Affected'].replace('', 'None')
@@ -217,6 +242,7 @@ def main(in_csv, data, in_dss, out_html):
 	table_df['Microgrid Meter Count'] = table_df['Microgrid Meter Count'].fillna(0)
 	table_df['Microgrid Customer Outage Minutes'] = table_df['Microgrid Customer Outage Minutes'].fillna(0)
 	table_df['Duration_min'] = table_df['Duration_min'].round(2)
+	table_df['Replay Duration_min'] = table_df['Replay Duration_min'].round(2)
 	table_df['Average Microgrid Duration_min'] = table_df['Average Microgrid Duration_min'].round(2)
 	table_df['Customer Outage Minutes'] = table_df['Customer Outage Minutes'].round(2)
 	table_df['Microgrid Customer Outage Minutes'] = table_df['Microgrid Customer Outage Minutes'].round(2)
@@ -225,6 +251,7 @@ def main(in_csv, data, in_dss, out_html):
 		'Start',
 		'Finish',
 		'Duration_min',
+		*(['Replay Duration_min'] if mismatch else []),
 		'Meters Affected',
 		'Average Microgrid Duration_min',
 		'Microgrid Meters Affected',
@@ -258,10 +285,16 @@ def main(in_csv, data, in_dss, out_html):
 <p>Noncritical loads are shed. Meters outside an island stay interrupted, as do critical loads affected by a fault inside their island.
 For external faults, critical loads receive REopt survival hours from the recorded start month, day and hour.
 February 29 uses February 28. Coverage begins at the recorded minute and second.</p>
-<p>Each meter counts once per event. Sustained interruptions exceed 200 seconds.
+<p>The history retains each fault record. Where records overlap, use the charts for totals.
+The charts count overlapping intervals for the same meter once.
+Overlapping external faults for a meter share the survival estimate at their first start. Adjacent records remain separate.
+Sustained interruptions exceed 200 seconds.
 SAIDI and CAIDI use minutes, SAIFI and MAIFI use interruptions per customer, and ASAI is the fraction of time service was available.
 The timeline includes momentary interruptions. Each interruption counts in its start month and year.</p>
 """)
+		if mismatch:
+			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
+				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>')
 		if legacy:
 			report.write(f'<p>Legacy average survival used for {escape(", ".join(sorted(legacy)))} because hourly profiles were unavailable.</p>')
 		report.write('\n'.join([caidi_groupings_html, years_grouping_html, outage_timeline_html, table_html, '</body></html>']))
