@@ -50,6 +50,25 @@ class EconomicComparisonTests(unittest.TestCase):
 		self.assertEqual(rows[2][1:], (20, 35, -15))
 		self.assertEqual(rows[-1][1:], (940, 740, 200))
 
+	def test_saved_first_year_generator_fuel_costs_survive_without_a_financial_fuel_row(self):
+		# Older comparisons report these fields under Generator.
+		fuel = 'year_one_fuel_cost_before_tax'
+		generator = self.results['Generator'] = {fuel: 240000.25, fuel + '_bau': 150.25}
+		self.assertEqual(self.compare()['rows'][1], ('Fuel', 0, 105, -105))
+		del self.results['Financial'][fuel], self.results['Financial'][fuel + '_bau']
+		self.results['Financial'].update(year_one_total_operating_cost_before_tax_bau=1090.25,
+			year_one_total_operating_cost_before_tax=240635.25)
+		report = self.compare()
+		self.assertEqual(report['rows'][1][:3], ('Generator fuel', 150.25, 240000.25))
+		self.assertAlmostEqual(report['rows'][1][3], -239850)
+		self.assertIn('240,000.25', self.render(report))
+		self.assertEqual(report['rows'][-1][1:3], (1090.25, 240635.25))
+		del generator[fuel + '_bau']
+		self.assertEqual(self.compare()['rows'][1][1:], (None, 240000.25, None))
+		# Never mix a full-site figure on one side with a generator-only figure on the other.
+		self.results['Financial'][fuel + '_bau'] = 100
+		self.assertEqual(self.compare()['rows'][1], ('Fuel', 100, None, None))
+
 	def test_same_equipment_credits_as_detail_and_no_island_upgrade_costs(self):
 		Path('mg_add_cost_mgEconomic.csv').write_text('Cost Estimate ($)\n250000\n')
 		report = self.compare()

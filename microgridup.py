@@ -597,11 +597,17 @@ def _economic_comparison():
 	def row(label, before, after):
 		return label, before, after, difference(before, after)
 
+	# Older REopt results report generator fuel only. Compare it on the
+	# same basis on both sides and leave the reported operating totals intact.
+	fuel = 'year_one_fuel_cost_before_tax'
+	fuel_label, fuel_source = 'Fuel', financial
+	if fuel not in financial and fuel + '_bau' not in financial and isinstance(results.get('Generator'), dict):
+		fuel_label, fuel_source = 'Generator fuel', results['Generator']
 	rows = [row('Electric bill after export credits', bill('_bau'), bill(''))]
-	for label, key in [('Fuel', 'year_one_fuel_cost_before_tax'),
-			('Operations and maintenance', 'year_one_om_costs_before_tax'),
-			('Total operating cost', 'year_one_total_operating_cost_before_tax')]:
-		rows.append(row(label, amount(financial, key + '_bau'), amount(financial, key)))
+	for label, source, key in [(fuel_label, fuel_source, fuel),
+			('Operations and maintenance', financial, 'year_one_om_costs_before_tax'),
+			('Total operating cost', financial, 'year_one_total_operating_cost_before_tax')]:
+		rows.append(row(label, amount(source, key + '_bau'), amount(source, key)))
 	return {
 		'rows': rows, 'years': years, 'timed_out': results['status'] == 'timed-out',
 		'capital': equipment['CapEx ($)'], 'net_capital': equipment['CapEx after Tax Incentives ($)'],
