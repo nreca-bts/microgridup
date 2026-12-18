@@ -1296,32 +1296,41 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 
 
 def _read_outages_csv(outages_csv_path):
-	'''
-	:param outages_csv_path: the path to the outages CSV
-	:type outages_csv_path: str
-	:return: the outages
-	:rtype: DataFrame
-	:raises ValueError: if pandas can't read it, it lacks a column that microgridup_resilience.main() reads by name, or it has no outages
-	'''
-	required_columns = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+	"""Read required columns by name without silently changing meter IDs or event counts."""
+	required = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+	# Pandas renames duplicate headings and pads short rows. Inspect raw records
+	# so an omitted field cannot become an explicit outage with zero meters.
+	records = []
 	try:
-		# IDs are text, even in all-numeric columns. Preserve leading zeros and valid names such as "NA".
-		# Preserve compact dates like 20200101 as text. Pandas treats integers as nanoseconds since 1970.
-		outages = pd.read_csv(outages_csv_path, dtype={'Duration_min': str}, converters={
-			name: str.strip for name in ('ComponentAff', 'Meters Affected', 'Start', 'Finish')})
-	except Exception as e:
-		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}')
-	missing_columns = [column for column in required_columns if column not in outages.columns]
-	if missing_columns:
-		noun = 'column' if len(missing_columns) == 1 else 'columns'
-		raise ValueError(f'The outages CSV lacks the {noun} {_name_list(missing_columns)}. Its header must be: {",".join(required_columns)}')
-	if outages.empty:
+		with open(outages_csv_path, encoding='utf-8-sig', newline='') as stream:
+			reader = csv.reader(stream, strict=True)
+			rows = (row for row in reader if len(row) > 1 or (row and row[0].strip()))
+			header = [name.strip() for name in next(rows, [])]
+			missing = [name for name in required if name not in header]
+			if missing:
+				noun = 'column' if len(missing) == 1 else 'columns'
+				raise ValueError(f'The outages CSV lacks the {noun} {_name_list(missing)}. Its header must be: {",".join(required)}')
+			duplicates = [name for name in required if header.count(name) > 1]
+			if duplicates:
+				raise ValueError(f'The outages CSV has duplicate headings for {_name_list(duplicates)}.')
+			positions = [header.index(name) for name in required]
+			for row in rows:
+				if any('\x00' in value for value in row):
+					raise ValueError(f'The outages CSV has a null byte on line {reader.line_num}.')
+				if len(row) > len(header):
+					raise ValueError(f'The outages CSV has more fields than its header on line {reader.line_num}. Separate meter names with spaces.')
+				if len(row) <= max(positions):
+					absent = [name for name in required if name not in header[:len(row)]]
+					raise ValueError(f'The outages CSV is incomplete on line {reader.line_num}. Missing {_name_list(absent)}.')
+				# Keep numeric IDs, literal "NA" and compact dates as text.
+				records.append([row[i].strip() for i in positions])
+	except (OSError, csv.Error, UnicodeError) as e:
+		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}') from e
+	if not records:
 		raise ValueError('The outages CSV has a header but no outages.')
-	if not isinstance(outages.index, pd.RangeIndex):
-		# Otherwise pandas silently promotes the leading fields to an index and shifts the remaining columns.
-		raise ValueError('The outages CSV has more fields than its header. Separate meter names with spaces.')
+	outages = pd.DataFrame(records, columns=required)
 	outages['Duration_min'] = pd.to_numeric(outages['Duration_min'], errors='coerce')
-	return outages[required_columns]
+	return outages
 
 
 def _outage_line_list(outages, mask):

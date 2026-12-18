@@ -247,6 +247,35 @@ new object=load.outside bus1=upstream.1
 			with self.subTest(row=row), self.assertRaises(ValueError):
 				self.replay(row)
 
+	def test_required_outage_headers_are_unambiguous(self):
+		headings = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+		values = ['001', '2020-01-01', '2020-01-02', '1440', 'outside']
+		for key, other in zip(headings, ['01', '2019-01-01', '2021-01-02', '60', 'clinic']):
+			with self.subTest(key=key):
+				Path('outages.csv').write_text(','.join(headings + [key]) + '\n' + ','.join(values + [other]))
+				with self.assertRaisesRegex(ValueError, f'duplicate.*{key}'):
+					validation.raise_for_invalid_outages_csv('outages.csv')
+
+	def test_missing_meter_field_is_not_a_meterless_event(self):
+		with self.assertRaisesRegex(ValueError, 'line 3.*Meters Affected'):
+			self.replay('001,2020-01-01,2020-01-02,1440,clinic', '001,2020-01-03,2020-01-04,1440')
+		table = self.replay('001,2020-01-03,2020-01-04,1440,')
+		self.assertEqual(table['Customer Outage Minutes'][0], 0)
+
+	def test_null_bytes_cannot_truncate_meter_identifiers(self):
+		with self.assertRaisesRegex(ValueError, 'null byte.*line 2'):
+			self.replay('1,2020-02-01 01:00,2020-02-01 01:30,30,clinic\x00outside')
+
+	def test_reordered_outage_columns_and_optional_notes(self):
+		Path('outages.csv').write_text(
+			'\ufeff\nStart,Finish,ComponentAff,Duration_min,Meters Affected,Note\n'
+			'20200101,20200102,001,1440,004,"outside, behind line"\n'
+			'20200102,20200103,NA,1440,clinic\n')
+		validation.raise_for_invalid_outages_csv('outages.csv')
+		data = validation._read_outages_csv('outages.csv')
+		self.assertEqual(data['ComponentAff'].tolist(), ['001', 'NA'])
+		self.assertEqual(data['Meters Affected'].tolist(), ['004', 'clinic'])
+
 	def test_reject_unquoted_extra_fields(self):
 		with self.assertRaisesRegex(ValueError, 'more fields'):
 			self.replay('equipment,2020-01-01,2020-01-02,1440,clinic,004')
