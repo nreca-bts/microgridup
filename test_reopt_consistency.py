@@ -93,6 +93,65 @@ class SolveConsistencyTests(unittest.TestCase):
 		self.inputs['outageDuration'] = 2.5
 		self.verify('outage')
 
+	def test_existing_equipment_cannot_be_reclassified_as_new(self):
+		# The feeder installs the difference between total and existing kW.
+		self.out.update(sizePVExisting1=2, sizeDieselExisting1=1)
+		self.verify()
+		for key in ('sizePVExisting1', 'sizeDieselExisting1', 'windExisting1', 'batteryKwExisting1', 'batteryKwhExisting1'):
+			with self.subTest(key=key):
+				old = self.out.pop(key, 0)
+				self.out[key] = 0 if old else 20
+				self.verify(key)
+				self.out[key] = old
+		del self.out['sizePVExisting1']
+		self.verify('sizePVExisting1')
+
+	def test_numeric_strings_cannot_reach_feeder_arithmetic(self):
+		for key in ('sizePV1', 'sizePVExisting1', 'sizeDiesel1'):
+			with self.subTest(key=key):
+				old, self.out[key] = self.out[key], str(self.out[key])
+				self.verify(key)
+				self.out[key] = old
+
+	def test_reported_price_and_horizon_match_this_project(self):
+		self.inputs.update(solarCost=1300.25, analysisYears=20)
+		self.out.update(solarCost1=1300.25, analysisYears1=20)
+		self.verify()
+		self.out['solarCost1'] = 10
+		self.verify('solarCost1')
+		self.out.update(solarCost1=1300.25, analysisYears1=25)
+		self.verify('analysisYears1')
+
+	def test_renewable_settings_must_match_even_if_installed_kw_fits(self):
+		self.inputs.update(windExisting=7, windMax=3)
+		pv = dict(min_kw=0, max_kw=0, existing_kw=2, can_curtail=True)
+		self.scenario.update(pvs=[pv], wind=dict(min_kw=0, max_kw=10))
+		self.out['windExisting1'] = 7
+		self.verify()
+		for key, value in [('existing_kw', 0), ('max_kw', 250), ('can_curtail', False)]:
+			with self.subTest(key=key):
+				old, pv[key] = pv[key], value
+				self.verify('PV')
+				pv[key] = old
+		self.scenario['wind']['max_kw'] = 3
+		self.verify('Wind')
+
+	def test_cannot_reuse_another_projects_cost_assumptions(self):
+		self.inputs.update(analysisYears=25, discountRate=.08, dieselFuelCostGal=3,
+			batteryPowerCost=900, batteryCapacityCostReplace=125)
+		financial = self.scenario['financial'] = dict(analysis_years=25, offtaker_discount_rate_fraction=.08)
+		storage = dict(installed_cost_per_kw=900, replace_cost_per_kwh=125)
+		self.scenario['storage'] = {'attr': {'ElectricStorage': storage}}
+		self.scenario['generator']['fuel_cost_per_gallon'] = 3
+		self.verify()
+		for group, key in ((financial, 'analysis_years'), (financial, 'offtaker_discount_rate_fraction'),
+				(self.scenario['generator'], 'fuel_cost_per_gallon'), (storage, 'installed_cost_per_kw'),
+				(storage, 'replace_cost_per_kwh')):
+			with self.subTest(key=key):
+				group[key] *= 2
+				self.verify(key)
+				group[key] /= 2
+
 	def test_mismatched_generator_overrides_even_if_size_is_in_range(self):
 		gen = self.scenario['generator']
 		for key, value in [('max_kw', 80), ('fuel_avail_gal', 100), ('only_runs_during_grid_outage', False)]:

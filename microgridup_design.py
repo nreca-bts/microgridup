@@ -666,6 +666,28 @@ def _validate_sizes(inputs, results):
 	check('ElectricStorage', 'batteryCapacity', 'size_kwh')
 
 
+def _validate_report_inputs(inputs, outputs):
+	"""OMF passes existing assets and unit costs through to the feeder and cost reports."""
+	existing = {'sizePVExisting1': 'solarExisting', 'sizeDieselExisting1': 'genExisting',
+		'windExisting1': 'windExisting', 'batteryKwExisting1': 'batteryKwExisting',
+		'batteryKwhExisting1': 'batteryKwhExisting'}
+	prices = ('analysisYears', 'solarCost', 'dieselGenCost', 'windCost', 'batteryPowerCost', 'batteryCapacityCost')
+	# Feeder construction does arithmetic on the JSON values directly.
+	sizes = ('sizePV1', 'sizeDiesel1', 'sizeWind1', 'powerBattery1', 'capacityBattery1')
+	for key in (*sizes, *existing, *(setting + '1' for setting in prices)):
+		if key in outputs and not microgridup_validation._is_number(outputs[key]):
+			raise ValueError(f'Invalid numeric field in the dispatch report: {key}.')
+	for key, setting in existing.items():
+		# A missing field means zero in _get_gen_ob_from_reopt. Even with
+		# correct total kW that can cause us to buy existing equipment twice.
+		if outputs.get(key, 0) != float(inputs.get(setting, 0)):
+			raise ValueError(f'{key} differs from the existing equipment.')
+	for setting in prices:
+		key = setting + '1'
+		if key in outputs and outputs[key] != float(inputs[setting]):
+			raise ValueError(f'{key} differs from the requested {setting}.')
+
+
 def _validate_financials(results, outputs):
 	"""Reconcile the report's unadjusted dollars with this REopt solve."""
 	financial = results['Financial']
@@ -709,14 +731,36 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 			if key in settings and float(settings[key]) != float(inputs[setting]):
 				raise ValueError(f'{label} {key} differs from the requested {setting}.')
 
-	check_settings('Generator', model['s'].get('generator', {}), {
+	scenario = model['s']
+	check_settings('Financial', scenario.get('financial', {}), {
+		'analysis_years': 'analysisYears', 'offtaker_discount_rate_fraction': 'discountRate',
+		'om_cost_escalation_rate_fraction': 'omCostEscalator'})
+	renewable = {'can_curtail': 'solarCanCurtail', 'can_net_meter': 'solarCanExport',
+		'can_wholesale': 'solarCanExport', 'can_export_beyond_nem_limit': 'solarCanExport'}
+	if scenario.get('pvs'):
+		# OMF supplies a single array of pooled PV, with limits on additions.
+		check_settings('PV', scenario['pvs'][0], {
+			**renewable, 'min_kw': 'solarMin', 'max_kw': 'solarMax', 'existing_kw': 'solarExisting',
+			'federal_itc_fraction': 'solarItcPercent'})
+	wind = scenario.get('wind', {})
+	check_settings('Wind', wind, {**renewable, 'min_kw': 'windMin',
+		'installed_cost_per_kw': 'windCost', 'federal_itc_fraction': 'windItcPercent'})
+	if 'max_kw' in wind and float(wind['max_kw']) != float(inputs['windMax']) + float(inputs['windExisting']):
+		raise ValueError('Wind max_kw differs from the total of windMax and windExisting.')
+	check_settings('Generator', scenario.get('generator', {}), {
 		'min_kw': 'dieselMin', 'max_kw': 'dieselMax', 'existing_kw': 'genExisting',
 		'fuel_avail_gal': 'fuelAvailable', 'min_turn_down_fraction': 'minGenLoading',
+		'installed_cost_per_kw': 'dieselGenCost', 'fuel_cost_per_gallon': 'dieselFuelCostGal',
+		'om_cost_per_kw': 'dieselOMCostKw', 'om_cost_per_kwh': 'dieselOMCostKwh',
 		'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
-	storage = model['s'].get('storage', {}).get('attr', {}).get('ElectricStorage', {})
+	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
 	check_settings('Battery', storage, {
 		'min_kw': 'batteryPowerMin', 'max_kw': 'batteryPowerMax', 'min_kwh': 'batteryCapacityMin',
-		'max_kwh': 'batteryCapacityMax', 'soc_min_fraction': 'batterySocMinFraction'})
+		'max_kwh': 'batteryCapacityMax', 'soc_min_fraction': 'batterySocMinFraction',
+		'installed_cost_per_kw': 'batteryPowerCost', 'installed_cost_per_kwh': 'batteryCapacityCost',
+		'replace_cost_per_kw': 'batteryPowerCostReplace', 'replace_cost_per_kwh': 'batteryCapacityCostReplace',
+		'inverter_replacement_year': 'batteryPowerReplaceYear', 'battery_replacement_year': 'batteryCapacityReplaceYear',
+		'total_itc_fraction': 'batteryItcPercent'})
 	# REopt serializes the production factors in techs.all order, one row per hour.
 	if 'production_factor' in model:
 		techs = model['techs']['all']
@@ -734,6 +778,7 @@ def _check_solution(folder, inputs):
 	status = results['status']
 	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
 		raise ValueError(f'No consistent solution (REopt status {status}).')
+	_validate_report_inputs(inputs, outputs)
 	_validate_financials(results, outputs)
 	# An interrupted rerun can leave old result files alongside new inputs.
 	# Parse every row. np.fromstring silently stops at the first invalid token.
