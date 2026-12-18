@@ -877,12 +877,28 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 	_raise_problems('The outages CSV can\'t be used:', problems)
 
 
-def _unique_outage_meters(names):
+def _outage_aliases(omd, kinds):
+	"""Resolve bare and OpenDSS-qualified names, keeping literal circuit names first."""
+	names = {(ob['object'], str(ob['name']).strip().casefold()) for ob in omd.values() if ob.get('object') in kinds}
+	aliases = {f'{kind}.{name}': name for kind, name in names}
+	aliases.update({name: name for _, name in names})
+	return aliases
+
+
+def _unique_outage_meters(names, aliases):
 	"""Count a meter once per event, preserving its first spelling."""
 	meters = {}
 	for name in names.split():
-		meters.setdefault(name.casefold(), name)
+		key = name.casefold()
+		meters.setdefault(aliases.get(key, key), name)
 	return ' '.join(meters.values())
+
+
+def _replay_minutes(outages):
+	"""Use elapsed minutes, preserving the CSV generator's subsecond precision on matching rows."""
+	seconds = (outages['Finish'] - outages['Start']).dt.total_seconds()
+	# _random_outage truncates timestamps to seconds and writes fractional minutes.
+	return (seconds / 60).where((seconds - outages['Duration_min'] * 60).abs() >= 1, outages['Duration_min'])
 
 
 def get_outages_csv_warnings(outages_csv_path, omd):
@@ -899,24 +915,24 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	outages = _read_outages_csv(outages_csv_path)
 	warnings = []
-	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names).split()))
+	load_names = _outage_aliases(omd, ('load',))
+	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names, load_names).split()))
 	if duplicates.any():
 		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
-	# - The history uses Duration_min for unmodified events. Reliability indices use elapsed time.
-	minutes = (pd.to_datetime(outages['Finish']) - pd.to_datetime(outages['Start'])).dt.total_seconds() / 60
-	mismatched = (minutes - outages['Duration_min']).abs() > 1
+	for column in ('Start', 'Finish'):
+		outages[column] = pd.to_datetime(outages[column])
+	mismatched = _replay_minutes(outages) != outages['Duration_min']
 	if mismatched.any():
-		warnings.append(f'Outages CSV: "Duration_min" differs from the time between "Start" and "Finish" by more than a minute on '
-			f'{_outage_line_list(outages, mismatched)}. The history and timeline use "Duration_min" for unmodified outages. '
-			'Reliability indices and microgrid adjustments use "Start" and "Finish".')
+		warnings.append(f'Outages CSV: "Duration_min" differs from "Start" to "Finish" by at least one second on '
+			f'{_outage_line_list(outages, mismatched)}. Both scenarios use elapsed time on those rows. '
+			'The history shows the supplied and replay durations side by side.')
 	# - Names that aren't in the circuit
-	load_names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
 	unknown_meters = {meter for meters in outages['Meters Affected'] for meter in meters.split() if meter.casefold() not in load_names}
 	if unknown_meters:
 		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which aren\'t loads in the circuit, so the '
 			'resilience results count them as noncritical loads outside every microgrid. Meter names must match the circuit\'s load names and be '
 			'separated by spaces.')
-	component_names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') in ('line', 'transformer')}
+	component_names = _outage_aliases(omd, ('line', 'transformer'))
 	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
 		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t lines or transformers in the '
