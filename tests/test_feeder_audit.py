@@ -179,6 +179,6 @@ class PartitionAuditTests(unittest.TestCase):
 
 	def test_line_and_load_can_share_a_name_when_inferring_generation_bus(self):
 		groups = self.groups('manual', 'new line.spare bus1=main bus2=spur\nnew load.spare bus1=east',
-			pairings={'mg0': ['spare']}, gen_obs_existing={'mg0': ''})
+			pairings={'mg0': ['spare', 'hospital']}, gen_obs_existing={'mg0': ''})
 		self.assertEqual(groups['mg0']['switch'], 'e')
 		self.assertEqual(groups['mg0']['gen_bus'], 'east')
