@@ -18,14 +18,14 @@ class ProjectSummaryTests(unittest.TestCase):
 		os.chdir(temp.name)
 		Path('loads.csv').write_text('small,large\n' + '0.4,0.6\n' * 8760)
 
-	def island(self, name, meter, kw, renewable, last=False, circuit=None):
+	def island(self, name, meter, kw, renewable, last=False, circuit=None, **equipment):
 		folder = Path('reopt_' + name)
 		folder.mkdir()
 		(folder / 'loadShape.csv').write_text(f'{kw}\n' * 8760)
 		(folder / 'criticalLoadShape.csv').write_text(f'{kw}\n' * 8760)
 		(folder / 'allOutputData.json').write_text(json.dumps({
 			'initial_capital_costs1': 1000, 'initial_capital_costs_after_incentives1': 800,
-			'savings1': 300, 'yearOnePercentRenewable1': renewable}))
+			'savings1': 300, 'yearOnePercentRenewable1': renewable, **equipment}))
 		Path(f'mg_add_cost_{name}.csv').write_text('Microgrid,Location,Recommended Upgrade,Component Count,Cost Estimate ($)\n'
 			f'{name},00017,SCADA disconnect switch,1,250\n')
 		data = mgu.get_immutable_dict({'MICROGRIDS': {name: {'gen_bus': '0005', 'loads': [meter]}}})
@@ -58,6 +58,17 @@ class ProjectSummaryTests(unittest.TestCase):
 		self.assertEqual(stats['Net Present Value ($)'], [50, 50, 50, 50, None])
 		self.assertIsNone(stats['Average Outage Survived (h)'][0])
 		self.assertEqual([row[:2] for row in costs], [[name, '00017'] for name in names])
+
+	def test_fractional_purchases_reach_the_island_and_portfolio_totals(self):
+		for name, meter in [('a', 'small'), ('b', 'large')]:
+			self.island(name, meter, .4 if name == 'a' else .6, 0, last=name == 'b', sizePV1=.4123,
+				powerBattery1=.38, capacityBattery1=1.25)
+		stats, _ = mgu._project_summary(['a', 'b'])
+		self.assertEqual(stats['New Solar (kW)'], [.4123, .4123, .8246])
+		self.assertEqual(stats['New Battery Power (kW)'], [.38, .38, .76])
+		self.assertEqual(stats['New Battery Energy Storage (kWh)'], [1.25, 1.25, 2.5])
+		self.assertEqual(stats['Total Generation on Microgrid (kW)'], [.7923, .7923, 1.5846])
+		self.assertEqual(stats['Maximum 1 hr Load (kW)'], [.4, .6, 1])
 
 	def test_renewable_share_uses_annual_energy_before_rounding(self):
 		self.island('a', 'small', .4, 100)

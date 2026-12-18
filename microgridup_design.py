@@ -1227,7 +1227,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 		all_input_data = json.load(f)
 	with open(f'{reopt_dirname}/results.json') as f:
 		results = json.load(f)
-	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round()
+	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round(4)
 	generation_fig = go.Figure(data=[
 		go.Bar(name='Existing equipment', x=df.columns.to_series(), y=df.loc['Existing']),
 		go.Bar(name='New equipment', x=df.columns.to_series(), y=df.loc['New']),

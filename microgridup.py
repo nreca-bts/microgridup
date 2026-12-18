@@ -448,6 +448,12 @@ def _portfolio_survival(names):
 	return round(float(np.min(profiles, axis=0).mean()))
 
 
+def _report_power(value):
+	"""Preserve fractional kW and kWh through REopt's four-place PV precision."""
+	value = round(float(value), 4)
+	return int(value) if value.is_integer() else value
+
+
 def summary_stats(reps):
 	'''Helper function within full() to take in a dict of lists of the microgrid
 	attributes and append a summary value for each attribute'''
@@ -459,24 +465,18 @@ def summary_stats(reps):
 		if profile == 'loadShape':
 			normal_kwh = [p.sum() for p in profiles]
 		series = sum(profiles)
-		reps[f'Minimum 1 hr {label} (kW)'].append(round(series.min()))
-		reps[f'Average 1 hr {label} (kW)'].append(round(series.mean()))
-		reps[f'Average Daytime 1 hr {label} (kW)'].append(round(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
-		reps[f'Maximum 1 hr {label} (kW)'].append(round(series.max()))
+		reps[f'Minimum 1 hr {label} (kW)'].append(_report_power(series.min()))
+		reps[f'Average 1 hr {label} (kW)'].append(_report_power(series.mean()))
+		reps[f'Average Daytime 1 hr {label} (kW)'].append(_report_power(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
+		reps[f'Maximum 1 hr {label} (kW)'].append(_report_power(series.max()))
 	names.append('Portfolio Summary' if 'Summary' in names else 'Summary')
 	reps['Generation Bus'].append('None')
-	reps['Existing Fossil Generation (kW)'].append(round(sum(reps['Existing Fossil Generation (kW)'])))
-	reps['New Fossil Generation (kW)'].append(round(sum(reps['New Fossil Generation (kW)'])))
-	# reps['Diesel Fuel Used During Outage (gal)'].append(round(sum(reps['Diesel Fuel Used During Outage (gal)'])))
-	reps['Existing Solar (kW)'].append(round(sum(reps['Existing Solar (kW)'])))
-	reps['New Solar (kW)'].append(round(sum(reps['New Solar (kW)'])))
-	reps['Existing Battery Power (kW)'].append(round(sum(reps['Existing Battery Power (kW)'])))
-	reps['Existing Battery Energy Storage (kWh)'].append(round(sum(reps['Existing Battery Energy Storage (kWh)'])))
-	reps['New Battery Power (kW)'].append(round(sum(reps['New Battery Power (kW)'])))
-	reps['New Battery Energy Storage (kWh)'].append(round(sum(reps['New Battery Energy Storage (kWh)'])))
-	reps['Existing Wind (kW)'].append(round(sum(reps['Existing Wind (kW)'])))
-	reps['New Wind (kW)'].append(round(sum(reps['New Wind (kW)'])))
-	reps['Total Generation on Microgrid (kW)'].append(round(sum(reps['Total Generation on Microgrid (kW)'])))
+	for key in ('Existing Fossil Generation (kW)', 'New Fossil Generation (kW)',
+			'Existing Solar (kW)', 'New Solar (kW)', 'Existing Battery Power (kW)',
+			'Existing Battery Energy Storage (kWh)', 'New Battery Power (kW)',
+			'New Battery Energy Storage (kWh)', 'Existing Wind (kW)', 'New Wind (kW)',
+			'Total Generation on Microgrid (kW)'):
+		reps[key].append(_report_power(sum(reps[key])))
 	# Use the same energy denominator as REopt, including load shedding
 	# during the outage. For older runs, use each unrounded normal profile.
 	sites, annual_kwh = zip(*(_annual_results(name) for name in names[:-1]))
