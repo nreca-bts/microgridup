@@ -2,6 +2,7 @@
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -30,6 +31,17 @@ setbusxy bus=west x=-71.02 y=42.02
 """
 
 
+def _upload_as_clean_copy(upload_path, clean_path, center, work_dir):
+	'''
+	Stand in for the import of an upload. OpenDSS's solve of CIRCUIT, whose load "closed" has an opened terminal, gives no solution in some of
+	its processes, so the import's verdict on it changes from run to run. These tests check the choice of circuit, so the upload is its own clean
+	copy here, with no notes, and the path of the notes is returned as gui._import_upload() returns it. tests/test_circuit_upload.py tests the
+	import
+	'''
+	shutil.copyfile(upload_path, clean_path)
+	return Path(clean_path).parent / mgu.IMPORT_WARNING_FILE
+
+
 class CircuitSelectionTests(unittest.TestCase):
 	def setUp(self):
 		temp = TemporaryDirectory()
@@ -38,7 +50,8 @@ class CircuitSelectionTests(unittest.TestCase):
 		self.project = self.root / 'projects' / 'west'
 		self.project.mkdir(parents=True)
 		(self.project / 'circuit.dss').write_text(CIRCUIT)
-		for change in (patch.object(mgu, 'MGU_DIR', str(self.root)), patch.object(mgu, 'PROJ_DIR', str(self.project.parent))):
+		for change in (patch.object(mgu, 'MGU_DIR', str(self.root)), patch.object(mgu, 'PROJ_DIR', str(self.project.parent)),
+		               patch.object(gui, '_import_upload', _upload_as_clean_copy)):
 			change.start()
 			self.addCleanup(change.stop)
 		self.client = gui.app.test_client()
