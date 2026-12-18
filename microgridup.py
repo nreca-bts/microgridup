@@ -211,6 +211,7 @@ def main(data, invalidate_cache=True, open_results=False):
 			central_available=central_available,
 			economic_available=economic_available,
 			comparison=_central_comparison(mg_names_sorted) if central_available else None,
+			economic=_economic_comparison() if economic_available else None,
 			add_cost_rows = add_cost_rows,
 			warnings = warnings,
 			now=current_time,
@@ -544,19 +545,56 @@ def _capital_breakdown(mg_name, reported_capital):
 	return items
 
 
+def _equipment_estimate(name):
+	"""Use the same credits for reused assets as the detailed REopt report."""
+	folder = f'reopt_{name}'
+	with open(f'{folder}/allOutputData.json') as file:
+		output = json.load(file)
+	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
+	return microgridup_hosting_cap._generation_financials(folder, output, sizes), output.get('analysisYears1')
+
+
 def _central_comparison(names):
 	"""Compare capital on the same basis. There is no switching design for mgCentral."""
-	def estimate(name):
-		folder = f'reopt_{name}'
-		with open(f'{folder}/allOutputData.json') as file:
-			output = json.load(file)
-		sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
-		return microgridup_hosting_cap._generation_financials(folder, output, sizes)
-
-	central = estimate('mgCentral')
-	islands = [estimate(name) for name in names]
+	central, _ = _equipment_estimate('mgCentral')
+	islands = [_equipment_estimate(name)[0] for name in names]
 	return [(metric, None if metric == 'Net Present Value ($)' else round(sum(item[metric] for item in islands)),
 		round(value)) for metric, value in central.items()]
+
+
+def _economic_comparison():
+	"""Separate the full site's first-year bill savings from its equipment NPV."""
+	with open('reopt_mgEconomic/results.json') as file:
+		results = json.load(file)
+	tariff, financial = results['ElectricTariff'], results['Financial']
+	equipment, years = _equipment_estimate('mgEconomic')
+
+	def amount(source, key):
+		value = source.get(key)
+		return value if type(value) in (int, float) and np.isfinite(value) else None
+
+	def difference(before, after):
+		return before - after if before is not None and after is not None else None
+
+	# REopt reports exports as positive credits outside each gross electric
+	# bill. Its total operating cost already nets these credits against costs.
+	def bill(suffix):
+		return difference(amount(tariff, 'year_one_bill_before_tax' + suffix),
+			amount(tariff, 'year_one_export_benefit_before_tax' + suffix))
+
+	def row(label, before, after):
+		return label, before, after, difference(before, after)
+
+	rows = [row('Electric bill after export credits', bill('_bau'), bill(''))]
+	for label, key in [('Fuel', 'year_one_fuel_cost_before_tax'),
+			('Operations and maintenance', 'year_one_om_costs_before_tax'),
+			('Total operating cost', 'year_one_total_operating_cost_before_tax')]:
+		rows.append(row(label, amount(financial, key + '_bau'), amount(financial, key)))
+	return {
+		'rows': rows, 'years': years, 'timed_out': results['status'] == 'timed-out',
+		'capital': equipment['CapEx ($)'], 'net_capital': equipment['CapEx after Tax Incentives ($)'],
+		'npv': equipment['Net Present Value ($)'],
+	}
 
 
 def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
