@@ -1,0 +1,54 @@
+name: Publish and verify the MicrogridUP walkthrough
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/publish-walkthrough.yml'
+  workflow_dispatch:
+
+# Use the existing branch-based Pages site. Do not change its domain or source.
+permissions:
+  pages: write
+
+concurrency:
+  group: publish-walkthrough
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.repository == 'nreca-bts/microgridup' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Request a Pages build if GitHub did not start one for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pages="repos/$GITHUB_REPOSITORY/pages"
+          gh api "$pages" | jq -e '.build_type == "legacy" and .source.branch == "main" and .source.path == "/docs"' >/dev/null || {
+            echo "::error::Check Settings > Pages. Expected branch publishing from main /docs."
+            exit 1
+          }
+          latest=$(gh api "$pages/builds/latest")
+          if ! jq -e --arg sha "$GITHUB_SHA" '.commit == $sha and (.status == "building" or .status == "built" or .status == "queued")' <<<"$latest" >/dev/null; then
+            gh api --method POST "$pages/builds"
+          fi
+
+      - name: Check the published player and MP4 byte ranges
+        run: |
+          url=https://microgridup.org/walkthrough
+          # Allow time for Pages to publish and cached 404s to expire.
+          for attempt in {1..40}; do
+            if curl -fsS --max-time 10 "$url/" -o player.html &&
+               grep -q 'src="MicrogridUP.mp4"' player.html &&
+               curl -fsS --max-time 10 --range 0-31 --max-filesize 32 "$url/MicrogridUP.mp4" -o sample.mp4 &&
+               grep -aq 'ftyp' sample.mp4; then
+              echo "Verified $url/ and the MP4 header."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The walkthrough did not become available. Check the Pages build and deployment."
+          exit 1
