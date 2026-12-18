@@ -37,23 +37,39 @@ def _wind_toolkit_covers(lat, lon):
 		return False
 
 
-def _fetch_pirate_wind_10m(lat, lon, year=2012):
-	'''Fetch 8760 hourly wind resource data from PirateWeather for a full
-	calendar year, using a thread pool to issue all 365 daily requests in
-	parallel (much faster than the sequential pullPirateWeather helper).
+_WIND_FIELDS = ('speed', 'direction', 'temp_c', 'pressure_mb')
+_WIND_INPUTS = ('windMetersPerSec', 'windDirectionDegrees', 'windTemperatureCelsius', 'windPressureAtmospheres')
 
-	Returns a dict with keys: speed (m/s at 10m), direction (degrees),
-	temp_c (Celsius), pressure_mb (millibars).
 
-	Results are cached in microgridup's data directory keyed by lat/lon/year so
-	subsequent runs for the same location are instant.'''
+def _valid_wind_series(data, fields, hours):
+	"""Check all four series before giving the resource to REopt or reusing a cache."""
+	try:
+		values = np.asarray([data[name] for name in fields])
+		return (values.shape == (4, hours) and values.dtype.kind in 'iuf' and np.isfinite(values).all()
+			and (values[0] >= 0).all() and (values[1] >= 0).all() and (values[1] <= 360).all()
+			and (values[3] > 0).all())
+	except (KeyError, ValueError, TypeError):
+		return False
+
+
+def _fetch_pirate_wind_10m(lat, lon, year=2012, load_year=None):
+	"""Align 10 m observations from the historical weather year to REopt's load calendar."""
+	# REopt.jl uses 2012 as the Wind Toolkit reference year. Its load calendar
+	# covers the first 365 days, including Feb 29 instead of Dec 31 in leap years.
 	from pandas import date_range as _date_range
+	calendar = _date_range(f'{int(load_year or year)}-01-01', periods=365)
+	dates = [day.replace(year=int(year)) for day in calendar]
 	cache_path = Path(microgridup.PROJ_DIR).parent / 'pirate_wind_cache'
 	cache_path.mkdir(parents=True, exist_ok=True)
-	cache_file = cache_path / f'{lat:.4f}_{lon:.4f}_{year}.json'
+	calendar_type = 'leap' if calendar[0].is_leap_year else 'common'
+	cache_file = cache_path / f'{lat:.4f}_{lon:.4f}_{year}_{calendar_type}_v2.json'
 	if cache_file.exists():
-		with open(cache_file) as f:
-			cached = json.load(f)
+		try:
+			cached = json.loads(cache_file.read_text())
+		except (OSError, ValueError):
+			cached = None
+		if not _valid_wind_series(cached, _WIND_FIELDS, 8760):
+			cached = None
 		if isinstance(cached, dict) and 'speed' in cached:
 			return cached
 		cache_file.unlink()  # old list-only format, re-fetch with all fields
@@ -64,22 +80,47 @@ def _fetch_pirate_wind_10m(lat, lon, year=2012):
 		f'{t.isoformat()}?exclude=daily&units=si'
 		for t in _date_range(f'{year}-01-01', f'{year}-12-31')
 	]
-	def _fetch_day(url):
+	def _fetch_day(day):
 		try:
-			r = requests.get(url, timeout=60)
+			r = requests.get(urls[day.dayofyear - 1], timeout=60)
 			r.raise_for_status()
-			hourly = r.json()['hourly']['data']
-			return {
-				'speed': [float(h.get('windSpeed') or 0.0) for h in hourly],
-				'direction': [float(h.get('windBearing') or 180.0) for h in hourly],
-				'temp_c': [float(h['temperature']) if h.get('temperature') is not None else 15.0 for h in hourly],
-				'pressure_mb': [float(h.get('pressure') or 1013.25) for h in hourly],
+			payload = r.json()
+			hourly = payload['hourly']['data']
+			if len(hourly) != 24:
+				raise ValueError('Expected one day of weather.')
+			if any('time' in h for h in hourly):
+				seconds = [float(h['time']) for h in hourly]
+				if not np.all(np.diff(seconds) == 3600):
+					raise ValueError('Nonconsecutive weather hours.')
+				if payload.get('timezone'):
+					start = pd.Timestamp(seconds[0], unit='s', tz='UTC').tz_convert(payload['timezone'])
+					if start.tz_localize(None) != day:
+						raise ValueError('Unexpected weather date.')
+			# Preserve the existing per-hour defaults for missing auxiliary
+			# observations. A north bearing of zero degrees is valid.
+			defaults = {'windBearing': 180., 'temperature': 15., 'pressure': 1013.25}
+			missing = False
+			for h in hourly:
+				for field, default in defaults.items():
+					if h.get(field) is None:
+						h[field] = default
+						missing = True
+			values = {
+				'_partial': missing,
+				'speed': [float(h['windSpeed']) for h in hourly],
+				'direction': [float(h['windBearing']) for h in hourly],
+				'temp_c': [float(h['temperature']) for h in hourly],
+				'pressure_mb': [float(h['pressure']) for h in hourly],
 				'_ok': True,
 			}
+			if not _valid_wind_series(values, _WIND_FIELDS, 24):
+				raise ValueError('Invalid hourly weather.')
+			return values
 		except Exception:
+			# Keep each missing day in its original slot. Never shift later observations.
 			return {'speed': [0.0]*24, 'direction': [180.0]*24, 'temp_c': [15.0]*24, 'pressure_mb': [1013.25]*24, '_ok': False}
 	with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-		days = list(pool.map(_fetch_day, urls))
+		days = list(pool.map(_fetch_day, dates))
 	failed = sum(1 for day in days if not day['_ok'])
 	if failed == len(days):
 		raise RuntimeError('All PirateWeather requests failed — no wind data retrieved.')
@@ -88,12 +129,17 @@ def _fetch_pirate_wind_10m(lat, lon, year=2012):
 			f'Too many PirateWeather requests failed ({failed}/{len(days)} days). '
 			'Check network connectivity and retry.'
 		)
-	result = {k: [v for day in days for v in day[k]] for k in ('speed', 'direction', 'temp_c', 'pressure_mb')}
-	# Trim to 8760 hours (non-leap year length expected by REopt)
-	for k in result:
-		result[k] = result[k][:8760]
-	with open(cache_file, 'w') as f:
-		json.dump(result, f)
+	result = {k: [v for day in days for v in day[k]] for k in _WIND_FIELDS}
+	partial = sum(1 for day in days if day.get('_partial'))
+	if failed or partial:
+		result['_failed_days'] = failed
+		result['_partial_days'] = partial
+	else:
+		# Concurrent island solves may share a weather cache. Publish only a complete file.
+		with tempfile.TemporaryDirectory(dir=cache_path) as staging:
+			tmp = Path(staging, 'wind.json')
+			tmp.write_text(json.dumps(result))
+			tmp.replace(cache_file)
 	return result
 
 
@@ -120,13 +166,22 @@ def _maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger):
 		'Fetching wind speed fallback from PirateWeather.'
 	)
 	try:
-		wind_data = _fetch_pirate_wind_10m(lat, lon)
+		wind_data = _fetch_pirate_wind_10m(lat, lon, load_year=allInputData.get('year', 2017))
 	except Exception as e:
 		logger.warning(
 			f'PirateWeather wind fetch failed: {e}. '
 			'Proceeding without wind speed data — REopt will attempt Wind Toolkit and may fail.'
 		)
 		return
+	failed = wind_data.get('_failed_days', 0)
+	if failed:
+		microgridup._warn_user(f'Wind data missing or invalid on {failed} days in {reopt_dirname}. '
+			'Using zero wind on those days. The next run will retry the weather request.', logger)
+	partial = wind_data.get('_partial_days', 0)
+	if partial:
+		microgridup._warn_user(f'Using defaults for missing bearing, temperature or pressure on {partial} days '
+			f'in {reopt_dirname}. The next run will retry the weather request.', logger)
+	allInputData['windFallbackCalendarVersion'] = 0 if failed or partial else 2
 	shear_factor = (80 / 10) ** (1 / 7)
 	allInputData['windMetersPerSec'] = [round(v * shear_factor, 4) for v in wind_data['speed']]
 	allInputData['windDirectionDegrees'] = [round(v, 2) for v in wind_data['direction']]
@@ -399,6 +454,11 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 		if not report.is_file() or not report.stat().st_size:
 			return False
 		cached = json.loads((folder / 'allInputData.json').read_text())
+		# Fallback arrays are injected after preparing the normal inputs. Old
+		# results may have a shifted calendar or include zero-filled failed days.
+		if 'windFallbackCalendarVersion' in cached or any(cached.get(k) and k not in inputs for k in _WIND_INPUTS):
+			if cached.get('windFallbackCalendarVersion') != 2 or not _valid_wind_series(cached, _WIND_INPUTS, 8760):
+				return False
 		# OMF stamps these fields during creation and execution.
 		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime')):
 			return False
