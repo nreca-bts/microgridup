@@ -87,6 +87,31 @@ class LoadAccountingTests(unittest.TestCase):
 				hosting.run_hosting_capacity()
 		self.assertEqual(json.loads(inputs.read_text())['modelBasedHCMaxTestKw'], 33)
 
+	def test_hosting_chart_uses_only_enabled_generator_ratings_after_edits(self):
+		Path('loads.csv').write_text('clinic\n' + '50\n' * 24)
+		Path('circuit.dss').write_text(
+			'new load.clinic bus1=mg kw=50\n'
+			'new generator.solar_a_existing bus1=mg kw=50\n'
+			'edit generator.solar_a_existing kw=20\n'
+			'new generator.solar_b_existing bus1=mg kw=10 enabled=no\n'
+			'new generator.fossil_c_existing bus1=spare kw=60\n'
+			'disable generator.fossil_c_existing\n')
+		folder = Path('hosting_capacity')
+		folder.mkdir()
+		(folder / 'default.omd').touch()
+		(folder / 'allInputData.json').write_text('{"feederName1":"default"}')
+		rows = [dict(bus=bus, max_kw=80, thermally_limited=False, voltage_limited=False)
+			for bus in ('mg', 'spare')]
+		(folder / 'allOutputData.json').write_text(json.dumps({'modelBasedHCResults': rows}))
+		with patch.object(hosting.omf.models.hostingCapacity, 'new'), \
+				patch.object(hosting.dssConvert, 'dssToOmd'), \
+				patch.object(hosting.omf.models.__neoMetaModel__, 'runForeground'), \
+				patch.object(hosting.go.Figure, 'write_html', autospec=True) as write:
+			hosting.run_hosting_capacity()
+		chart = write.call_args.args[0]
+		self.assertEqual(list(chart.data[0].y), [50, 0])
+		self.assertEqual(list(chart.data[1].y), [20, 0])
+
 	def test_diagnostic_includes_first_hour(self):
 		self.prepare(['mg_a'])
 		Path('reopt_mg_a/allInputData.json').write_text('{"outage_start_hour":1,"outageDuration":1}')

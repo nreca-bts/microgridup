@@ -73,21 +73,7 @@ def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
 	each asset before counting it so a control command cannot hide its rating.
 	"""
 	assert isinstance(microgrid, MappingProxyType)
-	assets = {}
-	for row in dssConvert.dssToTree('circuit.dss'):
-		obj = row.get('object', '')
-		if not obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
-			continue
-		name = obj.partition('.')[2]
-		cmd = row['!CMD']
-		if cmd == 'new':
-			assets[name] = row.copy()
-		elif name in assets:
-			if cmd == 'edit':
-				assets[name].update(row)
-			elif cmd in ('enable', 'disable'):
-				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
-
+	_, assets = _dispatch_tree('circuit.dss')
 	totals = dict(battery_kw_existing=0.0, battery_kwh_existing=0.0,
 		solar_kw_existing=0.0, wind_kw_existing=0.0, fossil_kw_existing=0.0)
 	names = assets if full_site else dict.fromkeys(name.lower() for name in microgrid['gen_obs_existing'])
@@ -95,7 +81,7 @@ def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
 		if not name.startswith(('solar_', 'fossil_', 'wind_', 'battery_')):
 			continue
 		asset = assets[name]
-		if asset.get('enabled', 'yes') in ('no', 'false', 'n', 'f', '0'):
+		if asset.get('enabled') == 'no':
 			continue
 		kind = name.partition('_')[0]
 		if kind == 'battery':
@@ -164,7 +150,7 @@ def run_hosting_capacity():
 		data = json.load(f)
 	# - Organize graph data
 	kw_capacity_per_bus = data['modelBasedHCResults']
-	tree = dssConvert.dssToTree('circuit.dss')
+	tree, _ = _dispatch_tree('circuit.dss')
 	kw_load_and_gen_per_bus = {}
 	for d in tree:
 		if d.get('object', '').startswith('load.'):
@@ -173,7 +159,7 @@ def run_hosting_capacity():
 				kw_load_and_gen_per_bus[bus_name] = {'load': float(d['kw']), 'generation': 0}
 			else:
 				kw_load_and_gen_per_bus[bus_name]['load'] += float(d['kw'])
-		if d.get('object', '').startswith('generator'):
+		if d.get('object', '').startswith('generator.') and d.get('!CMD') == 'new' and d.get('enabled') != 'no':
 			bus_name = d['bus1'].split('.')[0]
 			if kw_load_and_gen_per_bus.get(bus_name) is None:
 				kw_load_and_gen_per_bus[bus_name] = {'generation': float(d['kw']), 'load': 0}
@@ -181,8 +167,8 @@ def run_hosting_capacity():
 				kw_load_and_gen_per_bus[bus_name]['generation'] += float(d['kw'])
 	# - Create graph
 	df = pd.DataFrame(kw_capacity_per_bus)
-	df['load_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus[row['bus']].get('load', 0), axis=1)
-	df['generation_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus[row['bus']].get('generation', 0), axis=1)
+	df['load_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus.get(row['bus'], {}).get('load', 0), axis=1)
+	df['generation_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus.get(row['bus'], {}).get('generation', 0), axis=1)
 	non_violation_rows = df[(df['thermally_limited'] == False) & (df['voltage_limited'] == False)]
 	voltage_limited_rows = df[(df['thermally_limited'] == False) & (df['voltage_limited'] == True)]
 	thermally_limited_rows = df[(df['thermally_limited'] == True) & (df['voltage_limited'] == False)]
@@ -244,6 +230,35 @@ def _storage_multiplier(dispatch, rated_kw, mg_name, logger):
 	return np.clip(dispatch / rated_kw, -1, 1)
 
 
+def _dispatch_tree(filename):
+	"""Apply static DER edits once so controls and dispatch see the same units."""
+	tree = []
+	assets = {}
+	for row in dssConvert.dssToTree(filename):
+		obj = row.get('object', '')
+		cmd = row.get('!CMD', 'new')
+		if obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
+			name = obj.partition('.')[2]
+			if cmd == 'new':
+				assets[name] = row
+			elif name in assets and cmd == 'edit':
+				# DSS processes properties in order, e.g. PF after kvar.
+				for key, value in row.items():
+					if key not in ('!CMD', 'object'):
+						assets[name].pop(key, None)
+						assets[name][key] = value
+				continue
+			elif name in assets and cmd in ('enable', 'disable'):
+				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
+				continue
+		tree.append(row)
+	for row in assets.values():
+		# OpenDSS interprets only values beginning with Y or T as true.
+		if not str(row.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
+			row['enabled'] = 'no'
+	return tree, assets
+
+
 def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	"""Write generation.csv and return the new OpenDSS objects and retired battery names.
 
@@ -260,8 +275,9 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	sizes = _get_gen_ob_from_reopt(reopt_dirname, output)
 	microgrid = data['MICROGRIDS'][mg_name]
 	gen_bus = microgrid["gen_bus"]
-	existing = microgrid['gen_obs_existing']
-	tree = {ob.get('object'): ob for ob in dssConvert.dssToTree(dss_filename)}
+	_, assets = _dispatch_tree(dss_filename)
+	existing = [name.lower() for name in microgrid['gen_obs_existing']
+		if assets.get(name.lower(), {}).get('enabled') != 'no']
 	new_objects = []
 	shapes = {}
 	if any(sizes[key] > 0 for key in ('solar_size_new', 'fossil_size_new', 'wind_size_new', 'battery_pow_new', 'battery_cap_new')):
@@ -278,7 +294,7 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 		('fossil', 'Diesel', {'xdp': '0.27', 'xdpp': '0.2', 'h': '2'}),
 		('wind', 'Wind', {'pf': '1'}),
 	):
-		ratings = {name: float(tree[f'generator.{name}']['kw'])
+		ratings = {name: float(assets[name]['kw'])
 			for name in existing if name.startswith(kind + '_')}
 		added_kw = sizes[f'{kind}_size_new']
 		if added_kw > 0:
@@ -304,7 +320,7 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	energy_kwh = sizes['battery_cap_total']
 	new_kw, new_kwh, installed_kw, installed_kwh = _battery_installation(
 		power_kw, energy_kwh, sizes['battery_pow_existing'], sizes['battery_cap_existing'])
-	batteries = {name: float(tree[f'storage.{name}']['kwrated'])
+	batteries = {name: float(assets[name]['kwrated'])
 		for name in existing if name.startswith('battery_')}
 	dispatch = np.zeros(8760)
 	if power_kw > 0:
@@ -432,9 +448,8 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 	assert isinstance(gen_obs, list)
 	assert isinstance(input_dss_filename, str)
 	assert isinstance(output_dss_filename, str)
-	tree = dssConvert.dssToTree(input_dss_filename)
-	# make a list of names all existing loadshape objects
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
+	tree, _ = _dispatch_tree(input_dss_filename)
+	existing = {name.lower() for name in microgrid['gen_obs_existing']}
 	bus_list_pos = -1
 	for i, ob in enumerate(tree):
 		if ob.get('!CMD','') == 'makebuslist':
@@ -455,8 +470,27 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 	ref_df = pd.read_csv('production_factor_series.csv')
 	shape_insert_list = {}
 	ob_deletion_list = []
+
+	def set_dispatch(i, ob, name, useactual):
+		# Replacing only mult could retain a 24-point cycle or interpret
+		# actual generator kW as a multiplier of nameplate power.
+		ob['yearly'] = name + '_shape'
+		key = 'loadshape.' + ob['yearly']
+		values = gen_df[name]
+		shape = {
+			'!CMD': 'new', 'object': key, 'npts': str(len(values)), 'interval': '1',
+			'useactual': useactual, 'mult': f'{list(values)}'.replace(' ', ''),
+		}
+		if key in load_map:
+			tree[load_map[key]] = shape
+		else:
+			shape_insert_list[i] = shape
+
 	for i, ob in enumerate(tree):
 		ob_string = ob.get('object','')
+		if ob_string.startswith(('generator.', 'storage.')) and (
+				ob.get('!CMD', 'new') != 'new' or ob.get('enabled') == 'no'):
+			continue
 		# reset shape_data to be blank before every run of the loop
 		shape_data = None
 		# insert loadshapes for load objects
@@ -488,7 +522,7 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 			if ob_name.endswith('_existing'):
 				# TODO: if actual production loadshape is available for a given object, insert it, else use synthetic loadshapes as defined here
 				# if object is outside of microgrid and without a loadshape, give it a valid production loadshape for solar and wind or a loadshape of zeros for fossil
-				if ob_name not in microgrid['gen_obs_existing'] and f'loadshape.{shape_name}' not in load_map:
+				if ob_name not in existing and f'loadshape.{shape_name}' not in load_map:
 					if ob_name.startswith('fossil_'):
 						ob['yearly'] = shape_name
 						shape_insert_list[i] = {
@@ -523,25 +557,8 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 						}
 					#TODO: build in support for all other generator types (CHP)
 				# if generator object is located in the microgrid, insert new loadshape object
-				elif ob_name in microgrid['gen_obs_existing']:
-					# print("4_gen:", ob)
-					# if loadshape object already exists, overwrite the 8760 hour data in ['mult']
-					# ASSUMPTION: Existing generators will be reconfigured to be controlled by new microgrid
-					if f'loadshape.{shape_name}' in load_map:
-						j = load_map.get(f'loadshape.{shape_name}') # indexes of load_map and tree match
-						shape_data = gen_df[ob_name]
-						tree[j]['mult'] = f'{list(shape_data)}'.replace(' ','')
-					else:
-						ob['yearly'] = shape_name
-						shape_data = gen_df[ob_name]
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': f'{len(shape_data)}',
-							'interval': '1',
-							'useactual': 'yes',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
+				elif ob_name in existing:
+					set_dispatch(i, ob, ob_name, 'yes')
 			# insert loadshape for new generators with shape_data in generation.csv
 			elif f'loadshape.{shape_name}' not in load_map:
 				ob['yearly'] = shape_name
@@ -561,7 +578,7 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 			# TODO: if actual power production loadshape is available for a given storage object, insert it, else use synthetic loadshapes as defined here
 			if ob_name.endswith('_existing'):
 				# if object is outside of microgrid and without a loadshape, give it a loadshape of zeros
-				if ob_name not in microgrid['gen_obs_existing'] and f'loadshape.{shape_name}' not in load_map:
+				if ob_name not in existing and f'loadshape.{shape_name}' not in load_map:
 					ob['yearly'] = shape_name
 					shape_insert_list[i] = {
 						'!CMD': 'new',
@@ -571,34 +588,13 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 						'useactual': 'no',
 						'mult': f'{list([0.0] * 8760)}'.replace(' ','')
 					}
-				elif ob_name in microgrid['gen_obs_existing']:
+				elif ob_name in existing:
 					# Storage FOLLOW uses signed fractions of kWrated, not actual kW.
-					ob.update({'dispmode': 'follow', 'yearly': shape_name, '%idlingkw': '0'})
 					if ob_name in retired_batteries:
 						ob_deletion_list.append(ob_string)
-					# Overwrite any placeholder profile added while processing earlier microgrids.
-					# ASSUMPTION: Existing generators in gen_obs_existing will be reconfigured to be controlled by new microgrid
-					elif f'loadshape.{shape_name}' in load_map:
-						# print("4b_storage:", ob_name)
-						j = load_map.get(f'loadshape.{shape_name}') # indexes of load_map and tree match
-						shape_data = gen_df[ob_name]
-						# print(shape_name, 'shape_data:', shape_data.head(20))
-						tree[j]['useactual'] = 'no'
-						tree[j]['mult'] = f'{list(shape_data)}'.replace(' ','')
-						# print(shape_name, "tree[j]['mult']:", tree[j]['mult'][:20])
-						# print("4a_storage achieved insert")
 					else:
-						# print("4c_storage:", ob_name)
-						ob['yearly'] = shape_name
-						shape_data = gen_df[ob_name]
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': f'{len(shape_data)}',
-							'interval': '1',
-							'useactual': 'no',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
+						ob.update({'dispmode': 'follow', '%idlingkw': '0'})
+						set_dispatch(i, ob, ob_name, 'no')
 			# insert loadshapes for new storage objects with shape_data in generation.csv
 			elif f'loadshape.{shape_name}' not in load_map:
 				# print("5_storage", ob_name)
