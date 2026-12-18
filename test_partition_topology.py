@@ -175,6 +175,17 @@ setbusxy bus=west x=-71.003 y=42.003
 		groups = _get_microgrids([name.upper() for name in loads], 'criticalLoads', 2, path, '{}')
 		self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], loads)
 
+	def test_non_electrical_nodes_do_not_reorder_island_ids_between_preview_and_run(self):
+		# The preview drops unconnected non-electrical objects. Submitting
+		# the same feeder still has to assign the same overrides by mg id.
+		graph = nx.DiGraph([(9, 3), (9, 4), (3, 2), (4, 1)])
+		def critical_groups():
+			return partition.form_mg_groups(graph, [2, 1], 'criticalLoads', {'num_mgs': 2})
+		preview = critical_groups()
+		self.assertEqual(preview, [[3, 2], [4, 1]])
+		graph.add_nodes_from(range(10, 23))
+		self.assertEqual(critical_groups(), preview)
+
 	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
 		path = str(FIXTURES / 'wizard_base_3mg.dss')
 		tree = dssConvert.dssToTree(path)

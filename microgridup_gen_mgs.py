@@ -475,8 +475,11 @@ def manual(pairings, gen_obs_existing):
 
 def get_all_trees(F):
 	'''A function to get all trees in a forest. Used when forming mg_groups.'''
-	list_of_trees = list(nx.weakly_connected_components(F))
-	return [F.subgraph(tree) for tree in list_of_trees]
+	# A small induced subgraph can iterate over the component set rather
+	# than the feeder's insertion order. Preserve that order for every
+	# connected feeder, even if only the preview removed isolated objects.
+	return [nx.subgraph_view(F, filter_node=nodes.__contains__) if len(nodes) > 1 else F.subgraph(nodes)
+		for nodes in nx.weakly_connected_components(F)]
 
 def form_mg_groups(G, CRITICAL_LOADS, algo, algo_params={}):
 	'''
