@@ -9,9 +9,32 @@ on:
 permissions:
   contents: read
 
+# Supersede stale PR checks without cancelling any release builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build_and_test:
+  resolve_omf:
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.omf.outputs.revision }}
+    steps:
+      - name: Resolve the same current OMF commit for both runners
+        id: omf
+        shell: bash
+        run: |
+          revision=$(git ls-remote --exit-code https://github.com/nreca-bts/omf.git HEAD | cut -f1)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" | tee -a "$GITHUB_OUTPUT"
+
+  tests:
+    needs: resolve_omf
     if: github.event_name != 'push' || github.repository != 'nreca-bts/microgridup'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [lehigh, mackelroy]
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
@@ -19,8 +42,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/test-image
+        with:
+          omf-revision: ${{ needs.resolve_omf.outputs.revision }}
+          group: ${{ matrix.group }}
+
+  # Preserve the existing check name for branch protection.
+  build_and_test:
+    needs: [resolve_omf, tests]
+    if: always() && (github.event_name != 'push' || github.repository != 'nreca-bts/microgridup')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both scenario groups to pass
+        run: test "${{ needs.resolve_omf.result }}" = success && test "${{ needs.tests.result }}" = success
 
   publish:
+    needs: resolve_omf
     if: github.event_name == 'push' && github.repository == 'nreca-bts/microgridup'
     permissions:
       contents: read
@@ -31,7 +67,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # Run the complete suite against the exact image published below.
       - uses: ./.github/actions/test-image
+        with:
+          omf-revision: ${{ needs.resolve_omf.outputs.revision }}
       - name: Publish the tested image without changing the desktop tag
         shell: bash
         env:

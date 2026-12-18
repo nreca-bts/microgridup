@@ -1,6 +1,7 @@
 import os, json, shutil, statistics, logging
 import requests
 import tempfile
+import time
 from hashlib import sha256
 from types import MappingProxyType
 from pathlib import Path
@@ -356,6 +357,54 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	return True
 
 
+def _retryable_resource_error(folder):
+	"""Recognize specific data service failures during either REopt input construction."""
+	try:
+		if (folder / 'results.json').exists():
+			# run_reopt catches the second lookup failure. OMF's stderr may
+			# only mention a missing output field such as ElectricTariff.
+			results = json.loads((folder / 'results.json').read_text())
+			if results['status'] != 'error':
+				return None
+			# Only retry a single, explicit service error.
+			[(_source, [error])] = results['Messages']['errors']
+		else:
+			# The first lookup can abort Julia before it writes any results.
+			error = (folder / 'stderr.txt').read_text(errors='replace').rstrip()
+			if error.endswith('Killed'):
+				return None
+	except (OSError, ValueError, KeyError, TypeError):
+		return None
+	if not isinstance(error, str):
+		return None
+	for service in ('PVWatts', 'Solar Dataset Query API', 'Wind Toolkit'):
+		message = f'Error occurred when calling {service}: HTTP.Exceptions.TimeoutError('
+		if message in error:
+			return f'{service} timed out'
+	# Wind Toolkit also uses 400 for invalid inputs. Only retry its explicit
+	# processing failure, never a generic bad request or unsupported location.
+	if ('Error occurred when calling Wind Toolkit: HTTP.Exceptions.StatusError(400,' in error
+			and '"Data processing failure."' in error):
+		return 'Wind Toolkit reported a data processing failure'
+	return None
+
+
+def _run_reopt_model(directory, logger):
+	"""Retry only failed resource lookups. Keep result validation with each caller."""
+	folder = Path(directory)
+	# OMF records Julia failures in stderr.txt and resets it on each run.
+	__neoMetaModel__.runForeground(directory)
+	for delay in (2, 5):
+		if (folder / 'allOutputData.json').exists():
+			return
+		detail = _retryable_resource_error(folder)
+		if not detail:
+			return
+		logger.warning('%s in %s. Retrying in %s seconds.', detail, directory, delay)
+		time.sleep(delay)
+		__neoMetaModel__.runForeground(directory)
+
+
 def create_economic_microgrid(data, logger, invalidate_cache):
 	'''Optimize the full site with project-wide technology choices and no outage.'''
 	assert isinstance(data, MappingProxyType)
@@ -387,7 +436,7 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 		if not _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
 			return
 	_maybe_inject_wind_speed_fallback(directory, lat, lon, logger)
-	__neoMetaModel__.runForeground(directory)
+	_run_reopt_model(directory, logger)
 	_raise_for_failed_reopt_run(directory)
 	_microgrid_design_output(directory, logger)
 
@@ -439,7 +488,7 @@ def _run(data, mg_name, logger, invalidate_cache):
 			return
 	# - Run REopt
 	_maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger)
-	__neoMetaModel__.runForeground(reopt_dirname)
+	_run_reopt_model(reopt_dirname, logger)
 	_raise_for_failed_reopt_run(reopt_dirname)
 	# - Write output
 	_microgrid_design_output(reopt_dirname, logger)
@@ -960,6 +1009,9 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
 			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
+	detail = _retryable_resource_error(Path(reopt_dirname))
+	if detail:
+		raise ReoptRunError(f'{detail} while fetching resource data for {reopt_dirname}.')
 	# OMF can fail reading missing outputs after REopt has written a more specific error.
 	try:
 		with open(f'{reopt_dirname}/results.json') as f:
@@ -1432,7 +1484,7 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		# profiles still have 8760 values but must be retried next time.
 		weather_inputs = json.loads(Path(folder, 'allInputData.json').read_text())
 		complete = weather_inputs.get('windFallbackCalendarVersion') != 0
-		__neoMetaModel__.runForeground(folder)
+		_run_reopt_model(folder, logger)
 		try:
 			results = json.loads(Path(folder, 'results.json').read_text())
 			if not isinstance(results, dict):
