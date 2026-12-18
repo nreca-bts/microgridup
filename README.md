@@ -2,13 +2,13 @@
 
 MicrogridUP is planning software that quickly identifies detailed microgrid investment options across a distribution system to improve resilience for critical facilities. The software uses distribution data utilities commonly use in their day-to-day operations to calculate a cost-optimal set of microgrids, and provides detailed analysis of generation mix, interconnection requirements, distribution upgrades, control characteristics, and backup survivability of the proposed systems. The ultimate goal of the software is to reduce the planning costs for microgrid deployments, which are currently much higher than other hardware deployments on the distribution system.
 
-### [Watch the MicrogridUP walkthrough (5:20)](https://microgridup.org/walkthrough/)
+### MicrogridUP video walkthrough (5:20)
 
-[![Watch One microgrid or four? A MicrogridUP walkthrough by NRECA Research](docs/walkthrough/MicrogridUP-Poster.jpg)](https://microgridup.org/walkthrough/)
+[![Download One microgrid or four? A MicrogridUP walkthrough by NRECA Research](docs/walkthrough/MicrogridUP-Poster.jpg)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4)
 
 How would you keep a hospital and nine other critical loads running through a 48-hour outage? Follow NRECA Research through the fictional Lehigh Air Force Base example. Build a circuit with the wizard or upload an existing model, then compare the cost and hospital downtime for one central microgrid and four local microgrids.
 
-[Download the Lehigh example](https://microgridup.org/walkthrough/Lehigh-Example.zip) · [Read the transcript and study assumptions](docs/walkthrough/MicrogridUP-Transcript.txt)
+[Download the video (MP4, 84 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) · [English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) · [Transcript and study notes](docs/walkthrough/MicrogridUP-Transcript.txt) · [Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
 
 ## Installation
 

@@ -400,12 +400,14 @@ before deleting the old container.
 
 ## Using MicrogridUP
 
-[Watch the NRECA Research walkthrough (5:20)](https://microgridup.org/walkthrough/)
-and [download the Lehigh practice files](https://microgridup.org/walkthrough/Lehigh-Example.zip)
+[Download the NRECA Research walkthrough (5:20, MP4, 84 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4)
+and [download the Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
 to follow along. The example compares one central microgrid with four local
 microgrids for a 48-hour outage. See the
-[transcript and study assumptions](https://microgridup.org/walkthrough/MicrogridUP-Transcript.txt)
+[transcript and study assumptions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt)
 for the standby generator settings used in the video.
+[English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) and
+[chapter times](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Chapters.vtt) are available separately.
 
 ### General Guidance/Tips
 
@@ -505,9 +507,9 @@ values in the circuit. To gain familiarity with the software, we
 recommend manually building a simplified circuit file with a single
 substation and feeder.
 
-In the video, you can skip to
-[building a circuit with the wizard (1:11)](https://microgridup.org/walkthrough/#t=71)
-or [uploading a circuit and selecting critical loads (1:40)](https://microgridup.org/walkthrough/#t=100).
+In the [video walkthrough](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4),
+skip to **1:11** to build a circuit with the wizard or **1:40** to upload
+a circuit and select critical loads.
 
 **Note**: Whether a .dss file is imported or manually generated, each
 load described in the file must have a corresponding column in the Load
