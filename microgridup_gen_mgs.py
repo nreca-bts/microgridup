@@ -100,9 +100,17 @@ def get_object_type_from_omd(node_name, omd):
 def get_bus_nodes(G, omd):
 	'''Get all bus nodes excluding the root node (precautionary, since root node tends to be a substation). Helper to branch and bottom up algorithms.'''
 	tree_root = list(topological_sort(G))[0]
-	subgraph = set(G.nodes()) - {tree_root}
-	bus_nodes = set(node for node in subgraph if get_object_type_from_omd(node, omd) == 'bus')
-	return bus_nodes
+	# DSS names are scoped by class. A line can have its receiving bus's
+	# name and can appear before that bus in the converted circuit.
+	buses = {ob.get('name') for ob in omd.values() if ob.get('object') == 'bus'}
+	return buses.intersection(G) - {tree_root}
+
+
+def _bare_nodes(omd):
+	"""A spur made up only of buses or regulator controls cannot be an island."""
+	nodes = {ob.get('name') for ob in omd.values() if ob.get('object') in ('bus', 'regcontrol')}
+	devices = {ob.get('name') for ob in omd.values() if ob.get('object') in ('load', 'generator', 'storage')}
+	return nodes - devices
 
 def only_child(G, mgs):
 	'''Repeatedly adds parents to mgs defaultdict if parents do not have other children. Helper to bottom up and critical load algorithms.'''
@@ -202,8 +210,8 @@ def nx_group_branch(G, i_branch=0, omd={}):
 		first_branch = new_bbl[i_branch]
 	succs = list(G.successors(first_branch))
 	parts = [list(nx.algorithms.traversal.depth_first_search.dfs_tree(G, x).nodes()) for x in succs]
-	parts_no_regcontrol_mgs = [part for part in parts if not (len(part) == 1 and get_object_type_from_omd(part[0], omd) == 'regcontrol')] # regcontrol objects should not be their own microgrids alone.
-	return parts_no_regcontrol_mgs
+	bare = _bare_nodes(omd)
+	return [part for part in parts if not bare.issuperset(part)]
 
 def branch_recursively(G, branch_points, tree_root, subgraph, grouped_nodes):
 	'''Helper to new_nx_group_branch().'''
@@ -303,8 +311,9 @@ def nx_bottom_up_branch(G, num_mgs=3, large_or_small='large', omd={}, cannot_be_
 			break
 	# Bare line ends take part in merging but cannot be islands on
 	# their own. Count only populated groups against the requested minimum.
+	bare = _bare_nodes(omd)
 	for level in reversed(parts):
-		groups = [group for group in parts[level] if not bus_nodes.issuperset(group)]
+		groups = [group for group in parts[level] if not bare.issuperset(group)]
 		if level == 0 or len(groups) >= num_mgs:
 			return groups
 	return []

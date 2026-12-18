@@ -151,6 +151,30 @@ setbusxy bus=spare x=-71.004 y=42.004
 					self.assertEqual({mg['switch'] for mg in groups.values()}, expected)
 					self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], ['clinic', 'school'])
 
+	def test_line_names_do_not_hide_buses_or_create_islands_on_unused_spurs(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'same-names.dss')
+			path.write_text('''clear
+new circuit.example bus1=source basekv=12.47
+new line.east bus1=source bus2=east
+new line.west bus1=source bus2=west
+new line.spare bus1=source bus2=spare
+new line.stub bus1=spare bus2=stub
+new load.school bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.clinic bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=source x=-71 y=42
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+setbusxy bus=spare x=-71.004 y=42.004
+setbusxy bus=stub x=-71.005 y=42.005
+''')
+			for method in ('branch', 'bottomUp'):
+				with self.subTest(method=method):
+					groups = _get_microgrids(['clinic', 'school'], method, 2, str(path), '{}')
+					self.assertCountEqual([(mg['switch'], mg['gen_bus'], mg['loads']) for mg in groups.values()],
+						[('east', 'east', ['school']), ('west', 'west', ['clinic'])])
+
 
 class InactiveBranchTests(unittest.TestCase):
 	def test_partition_and_outage_suggestions_use_the_energized_feeder(self):
