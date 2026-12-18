@@ -1159,40 +1159,60 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 	x is the column header of the timestep in csvName
 	chart_name is the name of the chart to be displayed'''
 	gen_data = pd.read_csv(csvName)
+	start = pd.Timestamp(f'{year}-01-01')
+	low, high = .95, 1.05
+	if ansi_bands:
+		y_list = [*y_list, 'V1-2(PU)', 'V1-3(PU)', 'V2-3(PU)']
+	capacitors = 'Type' in gen_data and gen_data['Type'].eq('Capacitor').any()
+	taps = 'Type' in gen_data and gen_data['Type'].eq('Transformer').any()
 	# Use the channels OpenDSS actually measured. The implicit circuit
 	# source need not appear in the input tree, and missing phases are NaN.
 	data = []
+	unavailable = []
 	for ob_name, this_series in gen_data.groupby(category_name, sort=False):
-		for y_name in y_list:
-			if y_name not in this_series or not this_series[y_name].notna().any():
-				continue
-			trace = go.Scatter(
-				x = pd.to_datetime(this_series[x] - 1, unit = 'h', origin = pd.Timestamp(f'{year}-01-01')), #TODO: make this datetime convert arrays other than hourly or with a different startdate than Jan 1 if needed
-				y = -this_series[y_name] if ob_name.startswith('mongenerator-') else this_series[y_name], # ToDo: rounding to 3 decimals here would be ideal, but doing so does not accept Inf values
-				name = ob_name + '_' + y_name,
-				hoverlabel = dict(namelength = -1)
-			)
-			data.append(trace)
-	layout = go.Layout(
-		#title = f'{csvName} Output',
-		title = chart_name,
-		xaxis = dict(title="Date"),
-		yaxis = dict(title=y_axis_name),
-		#yaxis = dict(title = str(y_list))
-		font = dict(family="sans-serif", color="black"),
-		legend = dict(orientation='h'))
+		times = pd.to_datetime(this_series[x] - 1, unit='h', origin=start)
+		is_cap = capacitors and this_series['Type'].iloc[0] == 'Capacitor'
+		channels = y_list
+		if is_cap:
+			# OMF stores the first capacitor step in the tap column.
+			this_series = this_series.rename(columns={'Tap(pu)': 'Step_1'})
+			channels = [col for col in this_series if col.startswith('Step_')]
+		channels = [col for col in channels if col in this_series and this_series[col].notna().any()]
+		if not channels:
+			unavailable.append(ob_name)
+		for y_name in channels:
+			values = this_series[y_name]
+			name = ob_name + '_' + y_name
+			if ansi_bands and ((values < low) | (values > high)).any():
+				name += f' [outside {low}–{high} pu]'
+			data.append(go.Scatter(
+				x=times, y=-values if ob_name.startswith('mongenerator-') else values,
+				name=name, yaxis='y2' if is_cap and taps else 'y',
+				line_shape='hv' if is_cap or taps else 'linear',
+				hoverlabel=dict(namelength=-1)
+			))
+	layout = go.Layout(title=chart_name, xaxis=dict(title="Date"), yaxis=dict(title=y_axis_name),
+		font=dict(family="sans-serif", color="black"), legend=dict(orientation='h'))
+	if capacitors:
+		state = dict(title='Step state', tickvals=[0, 1], ticktext=['Off', 'On'], range=[-.1, 1.1])
+		if taps:
+			# Keep binary states off the per-unit tap axis, sharing only time.
+			layout.update(title='Regulator taps and capacitor steps', xaxis=dict(anchor='y2'),
+				yaxis=dict(title='Tap (pu)', domain=[.45, 1]), yaxis2=dict(**state, domain=[0, .32]))
+		else:
+			layout.update(title='Capacitor steps', yaxis=state)
+	if unavailable:
+		microgridup._warn_user(f'{chart_name} readings are unavailable for ' + ', '.join(unavailable) + '.',
+			logging.getLogger(__name__))
+		count = len(unavailable)
+		note = f"{count} monitor{'s' if count > 1 else ''} unavailable. See Overview for details."
+		layout.update(title=f'{layout.title.text}<br><sup>{note}</sup>')
 	fig = go.Figure(data, layout)
 
-	if ansi_bands == True:
-		date = pd.Timestamp(f'{year}-01-01')
-		fig.add_shape(type="line",
- 			x0=date, y0=.95, x1=date+datetime.timedelta(hours=qsts_steps), y1=.95,
- 			line=dict(color="Red", width=3, dash="dashdot")
-		)
-		fig.add_shape(type="line",
- 			x0=date, y0=1.05, x1=date+datetime.timedelta(hours=qsts_steps), y1=1.05,
- 			line=dict(color="Red", width=3, dash="dashdot")
-		)
+	if ansi_bands and data:
+		for limit in (low, high):
+			fig.add_shape(type='line', x0=start, x1=start + datetime.timedelta(hours=qsts_steps),
+				y0=limit, y1=limit, line=dict(color='Red', width=3, dash='dashdot'))
 	plotly.offline.plot(fig, filename=f'{csvName}.plot.html', auto_open=False)
 
 
