@@ -126,15 +126,25 @@ class HourlyMonitorTests(unittest.TestCase):
 
 	def test_missing_monitor_group_cannot_reuse_previous_run(self):
 		demand = 'new load.demand bus1=src.1 phases=1 kv=2.4 kw=40 kvar=10'
-		for group, command in [('load', 'disable load.demand'), ('source', 'disable vsource.source')]:
+		solve = hosting.opendss.newQstsPlot
+		for group in ('load', 'source'):
 			with self.subTest(group=group):
 				self.charts(demand)
 				csv = Path(f'timeseries_{group}.csv')
 				self.assertTrue(csv.is_file())
 				old_plot = Path(f'{csv}.plot.html')
 				old_plot.write_text('previous run')
-				with self.assertRaisesRegex(FileNotFoundError, csv.name):
-					self.charts(demand + '\n' + command)
+				# Disabling the only source can fail the solve before any
+				# exports are written. Omit one export from a converged run.
+				def missing_export(*args, **kwargs):
+					self.assertFalse(csv.exists())
+					self.assertFalse(old_plot.exists())
+					solve(*args, **kwargs)
+					csv.unlink()
+
+				with patch.object(hosting.opendss, 'newQstsPlot', missing_export):
+					with self.assertRaisesRegex(FileNotFoundError, csv.name):
+						self.charts(demand)
 				self.assertFalse(csv.exists())
 				self.assertFalse(old_plot.exists())
 
