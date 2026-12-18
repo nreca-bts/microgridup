@@ -459,23 +459,8 @@ def _many_random_outages(count, out_filename, in_dss):
 
 
 def _tests():
-	# - Test outage generation
-	#_many_random_outages(100, './testfiles/lehigh_random_outages999.csv', './testfiles/lehigh_base_phased.dss')
-	# - Test model run
-	test_model = 'lehigh1mg'
-	absolute_model_directory = f'{microgridup.PROJ_DIR}/{test_model}'
-	# HACK: work in directory because we're very picky about the current dir.
-	curr_dir = os.getcwd()
-	if curr_dir != absolute_model_directory:
-		os.chdir(absolute_model_directory)
-	with open('allInputData.json') as file:
-		data = json.load(file)
-	main('outages.csv', data, 'circuit.dss', 'zoutput.html')
-	assert os.path.isfile('zoutput.html')
-	#os.system('open zoutput.html')
-	os.chdir(curr_dir)
-	#_utility_outage_cost_TEST()
-	#_customer_outage_cost(f'{omf.omfDir}/static/testFiles/customerInfo.csv')
+	from tests.smoke_projects import check_resilience
+	return check_resilience()
 
 
 if __name__ == '__main__':

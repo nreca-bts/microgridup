@@ -2151,27 +2151,11 @@ def _run_control(data, outage_start, outage_length, logger):
 	with open('output_control.html','w') as outFile:
 		outFile.write(output_slug + '</body>')
 
+
 def _tests():
-	# Load lehigh4mg to use as test input
-	test_model = 'lehigh4mgs'
-	absolute_model_directory = f'{microgridup.PROJ_DIR}/{test_model}'
-	# HACK: work in directory because we're very picky about the current dir.
-	curr_dir = os.getcwd()
-	if curr_dir != absolute_model_directory:
-		os.chdir(absolute_model_directory)
-	with open('allInputData.json') as file:
-		immutable_data = microgridup.get_immutable_dict(json.load(file))
-	mg_name = list(immutable_data['MICROGRIDS'].keys())[0]
-	with open(f'reopt_{mg_name}/allInputData.json') as file:
-		allInputData = json.load(file)
-	outage_start = int(allInputData['outage_start_hour']) - 1  # REopt hours start at one
-	outage_length = int(allInputData['outageDuration'])
-	logger = microgridup.setup_logging('logs.log')
-	print(f'----------microgridup_control.py testing {test_model}----------')
-	logger.warning(f'----------microgridup_control.py testing {test_model}----------')
-	play(immutable_data, outage_start, outage_length, logger)
-	os.chdir(curr_dir)
-	return print('Ran all tests for microgridup_control.py.')
+	from tests.smoke_projects import check_control
+	return check_control()
+
 
 if __name__ == '__main__':
 	_tests()

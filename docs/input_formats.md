@@ -21,5 +21,5 @@ values without a header. Select the meter by its exact CSV name. The
 model applies global growth, then meter growth, then adds the extra
 profile. Each rerun starts from the saved original readings when available.
 
-Example historical outage: https://github.com/nreca-bts/microgridup/blob/main/testfiles/lehigh_random_outages.csv
-Example load data csv: https://github.com/nreca-bts/microgridup/blob/main/testfiles/lehigh_load.csv
+Example historical outage: https://github.com/nreca-bts/microgridup/blob/main/tests/fixtures/lehigh_random_outages.csv
+Example load data csv: https://github.com/nreca-bts/microgridup/blob/main/tests/fixtures/lehigh_load.csv

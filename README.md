@@ -12,6 +12,10 @@ MicrogridUP is planning software that quickly identifies detailed microgrid inve
 1. The web app will then be running at http://127.0.0.1:5001
 1. You can stop/start the app via `docker stop mgucont`/`docker start mgucont`
 
+## Testing
+
+See [tests/README.md](tests/README.md) for the parallel regression suite, solver scenarios and browser tests.
+
 ## Background
 
 This software was developed through a 3-year research effort started in 2022 and funded by the Department of Defense's Environmental Security Technology Certification Program (ESTCP) under award number EW20-5055. The effort focuses on electric cooperatives that hold utility privatization (UP) contracts to own and operate the electrical infrastructure on US military installations. These installations have stringent requirements for energy resilience, e.g. the Army requirement for 14 days of islanded operation of all critical electric loads [1]. The majority of electric power outages at military installations have been due to disruptions to the bulk grid [1], so local microgrids are a potential solution; however, planning them is challenging (e.g. 20-40% of total project costs spent on planning) [2]. New microgrids must be deployed into a complex environment of legacy generators [3] and distribution infrastructure, there is no standard approach in the electric utility industry or DoD for microgrid planning on multi-building sites, and there is no comprehensive tool available that combines utility input data preparation, distribution analysis, generator sizing, and financial modeling.

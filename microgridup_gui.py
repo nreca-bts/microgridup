@@ -3,7 +3,6 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from subprocess import Popen
-from collections import OrderedDict
 from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
@@ -1057,26 +1056,11 @@ def getLoads(path):
 	omd = dssConvert.evilDssTreeToGldTree(dssConvert.dssToTree(path))
 	return [ob['name'] for ob in microgridup_validation.connected_omd(omd).values() if ob.get('object') == 'load']
 
+
 def _tests():
-	lat = 39.7817
-	lon = -89.6501
-	with open('testfiles/test_params.json') as file:
-		test_params = json.load(file)
-	MICROGRIDS = test_params['MICROGRIDS']
-	wizard_dir = [_dir for _dir in MICROGRIDS if 'wizard' in _dir]
-	elements = test_params['elements']
-	templateDssTree = [OrderedDict(item) for item in test_params['templateDssTree']]
-	# Testing wizard_to_dss().
-	for _dir in wizard_dir:
-		dssFilePath = wizard_to_dss(_dir, lat, lon, elements, True, 'true')
-		dssTree = dssConvert.dssToTree(dssFilePath)
-		expectedDssTree = templateDssTree
-		expectedDssTree[2] = OrderedDict([('!CMD', 'new'), ('object', f'circuit.{_dir.lower()}')])
-		# Find index of 'makebuslist' because NetworkX shifts coordinates around each run and it is useless to compare them.
-		mbl = [y for y in expectedDssTree if y.get('!CMD') == 'makebuslist']
-		idx = expectedDssTree.index(mbl[0])
-		assert dssTree[:idx] == expectedDssTree[:idx], f'dssTree did not match expectedDssTree when testing {_dir}.\nExpected output: {expectedDssTree[:idx]}.\nReceived output: {dssTree[:idx]}.'
-	return print('Ran all tests for for microgridup_gui.py.')
+	from tests.smoke_gui import check_gui
+	return check_gui()
+
 
 # Helper app to redirect http -> https
 reApp = Flask("HTTPS_REDIRECT")

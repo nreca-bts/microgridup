@@ -1357,32 +1357,8 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 
 
 def _tests():
-	# Load lehigh4mg to use as test input
-	test_model = 'lehigh4mgs'
-	absolute_model_directory = f'{microgridup.PROJ_DIR}/{test_model}'
-	# HACK: work in directory because we're very picky about the current dir.
-	curr_dir = os.getcwd()
-	if curr_dir != absolute_model_directory:
-		os.chdir(absolute_model_directory)
-	with open('allInputData.json') as file:
-		immutable_data = microgridup.get_immutable_dict(json.load(file))
-	print(f'----------microgridup_hosting_cap.py testing {test_model}----------')
-	mg_names_sorted = sorted(immutable_data['MICROGRIDS'].keys())
-	for i in range(0, len(mg_names_sorted)):
-		mg_name = mg_names_sorted[i]
-		logger = microgridup.setup_logging('logs.log', mg_name)
-		if i == 0:
-			input_dss_filename = 'circuit.dss'
-		else:
-			input_dss_filename = f'circuit_plus_{mg_names_sorted[i-1]}.dss'
-		if i == len(mg_names_sorted) - 1:
-			output_dss_filename = 'circuit_plus_mgAll.dss'
-		else:
-			output_dss_filename = f'circuit_plus_{mg_name}.dss'
-		run(immutable_data, mg_name, input_dss_filename, output_dss_filename, logger)
-	run_hosting_capacity()
-	os.chdir(curr_dir)
-	print('Ran all tests for microgridup_hosting_cap.py.')
+	from tests.smoke_projects import check_hosting_cap
+	return check_hosting_cap()
 
 
 if __name__ == '__main__':

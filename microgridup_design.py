@@ -1,6 +1,5 @@
 import os, json, shutil, statistics, logging
 import requests
-from contextlib import contextmanager
 import tempfile
 from hashlib import sha256
 from types import MappingProxyType
@@ -1486,152 +1485,10 @@ def apply_load_growth(immutable_data, logger):
 	load_df.to_csv('loads.csv', index=False)
 
 
-@contextmanager
-def _working_directory(directory):
-	previous = Path.cwd()
-	try:
-		os.chdir(directory)
-		yield
-	finally:
-		os.chdir(previous)
-
-
 def _tests():
-	# - Asssert that REopt's own tests pass
-	reopt_jl._test()
-	# - Load lehigh1mg to use as test input
-	test_model = 'lehigh1mg'
-	absolute_model_directory = f'{microgridup.PROJ_DIR}/{test_model}'
-	with _working_directory(absolute_model_directory):
-		with open('allInputData.json') as file:
-			data = microgridup.get_immutable_dict(json.load(file))
-		mg_name = 'mg0'
-		logger = microgridup.setup_logging('logs.log', mg_name)
-		print(f'----------microgrid_design.py testing {test_model}----------')
-		logger.warning(f'----------microgrid_design.py testing {test_model}----------')
-		_run(data, mg_name, logger, False)
-		# - Assert that we got valid output from REopt
-		with open(f'reopt_{mg_name}/REoptInputs.json') as f:
-			inputs = json.load(f)
-		with open(f'reopt_{mg_name}/results.json') as f:
-			results = json.load(f)
-		_check_lehigh_design(data, mg_name, inputs, results)
-	print('Ran all tests for microgridup_design.py.')
-
-
-def _check_lehigh_design(data, mg_name, inputs, results):
-	'''Check the assigned-meter case against the source data and its hourly dispatch.'''
-	# The old equipment-size assertions described an optimization of the entire
-	# feeder. Different solver versions may choose different feasible portfolios.
-	meters = microgridup_validation.read_meter_loads('loads.csv')
-	meters.columns = meters.columns.str.lower()
-	names = [meter.lower() for meter in data['MICROGRIDS'][mg_name]['loads']]
-	critical = {name.lower() for name in data['CRITICAL_LOADS']}
-	load = meters[names].sum(axis=1).clip(lower=0)
-	priority = meters[[n for n in names if n in critical]].sum(axis=1).clip(lower=0)
-	# _run validates both full and time-limited solves before this smoke test.
-	assert results['status'] in ('optimal', 'timed-out')
-	np.testing.assert_allclose(inputs['s']['electric_load']['loads_kw'], load)
-	np.testing.assert_allclose(results['ElectricLoad']['load_series_kw'], load)
-	np.testing.assert_allclose(results['ElectricLoad']['critical_load_series_kw'], priority)
-	grid = inputs['s']['electric_utility']
-	start, stop = grid['outage_start_time_step'] - 1, grid['outage_end_time_step']
-	assert stop - start == data['REOPT_INPUTS']['outageDuration']
-	assert start <= priority.idxmax() < stop
-	np.testing.assert_allclose(results['ElectricUtility']['electric_to_load_series_kw'][start:stop], 0, atol=1e-3)
-	served = np.zeros(stop - start)
-	for tech in ('PV', 'Wind', 'Generator', 'ElectricStorage'):
-		key = 'storage_to_load_series_kw' if tech == 'ElectricStorage' else 'electric_to_load_series_kw'
-		series = results.get(tech, {}).get(key)
-		if series:
-			served += series[start:stop]
-	# The individual dispatch series in results.json are rounded.
-	np.testing.assert_allclose(served, priority.iloc[start:stop], atol=0.01)
-	# A feasible incumbent can fall outside the optimal cost regression band.
-	lcc = results['Financial']['lcc']
-	assert np.isfinite(lcc) and lcc > 0
-	if results['status'] == 'optimal':
-		assert abs(1 - lcc / 16715965) < 0.05
-
-
-def _test_apply_load_growth():
-	'''
-	Test the apply_load_growth function with various scenarios.
-	'''
-	# Set up logger
-	logger = microgridup.setup_logging('logs.log')
-	# Create temporary directory to avoid affecting real files
-	with tempfile.TemporaryDirectory() as temp_dir, _working_directory(temp_dir):
-		# Create mock loads.csv (with timeseries index)
-		loads_data = {
-			'timeseries': list(range(1, 25)),  # 24 hours for simplicity
-			'meter1': [10] * 24,
-			'meter2': [20] * 24,
-			'meter3': [30] * 24
-		}
-		loads_df = pd.DataFrame(loads_data)
-		loads_df.to_csv('loads.csv', index=False)
-		# Test 1: Global growth
-		mock_data = MappingProxyType({
-			'LOAD_GROWTH_PERCENT': 10.0,  # 10% growth
-			'LOAD_GROWTH_SPECIFIC': {},
-			'ADDITIONAL_LOADSHAPE_CSV': None,
-			'ADDITIONAL_LOADSHAPE_METER': ''
-		})
-		apply_load_growth(mock_data, logger)
-		modified_df = pd.read_csv('loads.csv')
-		# Check that loads increased by 10% (index column should be removed)
-		assert modified_df['meter1'].iloc[0] == 11.0, f"Expected 11.0, got {modified_df['meter1'].iloc[0]}"
-		assert modified_df['meter2'].iloc[0] == 22.0, f"Expected 22.0, got {modified_df['meter2'].iloc[0]}"
-		print('Test 1 (Global growth): PASSED')
-		# Reset loads.csv for next test
-		loads_df.to_csv('loads.csv', index=False)
-		# Test 2: Specific meter growth
-		mock_data = MappingProxyType({
-			'LOAD_GROWTH_PERCENT': 0.0,
-			'LOAD_GROWTH_SPECIFIC': {'meter1': 5.0, 'meter2': 10.0},  # 5% to meter1, 10% to meter2
-			'ADDITIONAL_LOADSHAPE_CSV': None,
-			'ADDITIONAL_LOADSHAPE_METER': ''
-		})
-		apply_load_growth(mock_data, logger)
-		modified_df = pd.read_csv('loads.csv')
-		assert modified_df['meter1'].iloc[0] == 10.5, f"Expected 10.5, got {modified_df['meter1'].iloc[0]}"
-		assert modified_df['meter2'].iloc[0] == 22.0, f"Expected 22.0, got {modified_df['meter2'].iloc[0]}"
-		assert modified_df['meter3'].iloc[0] == 30.0, f"Expected 30.0, got {modified_df['meter3'].iloc[0]}"  # No change
-		print('Test 2 (Specific meter growth): PASSED')
-		# Reset loads.csv for next test
-		loads_df.to_csv('loads.csv', index=False)
-		# Test 3: Additional loadshape
-		# Create mock additional_loadshape.csv
-		additional_data = {'loadshape': [1] * 24}  # Add 1 kW to each hour
-		additional_df = pd.DataFrame(additional_data)
-		additional_df.to_csv('additional_loadshape.csv', index=False, header=False)
-		mock_data = MappingProxyType({
-			'LOAD_GROWTH_PERCENT': 0.0,
-			'LOAD_GROWTH_SPECIFIC': {},
-			'ADDITIONAL_LOADSHAPE_CSV': 'additional_loadshape.csv',  # Present
-			'ADDITIONAL_LOADSHAPE_METER': 'meter1'
-		})
-		apply_load_growth(mock_data, logger)
-		modified_df = pd.read_csv('loads.csv')
-		assert modified_df['meter1'].iloc[0] == 11.0, f"Expected 11.0, got {modified_df['meter1'].iloc[0]}"  # 10 + 1
-		assert modified_df['meter2'].iloc[0] == 20.0, f"Expected 20.0, got {modified_df['meter2'].iloc[0]}"  # No change
-		print('Test 3 (Additional loadshape): PASSED')
-		# Test 4: No changes (defaults)
-		loads_df.to_csv('loads.csv', index=False)
-		mock_data = MappingProxyType({
-			'LOAD_GROWTH_PERCENT': 0.0,
-			'LOAD_GROWTH_SPECIFIC': {},
-			'ADDITIONAL_LOADSHAPE_CSV': None,
-			'ADDITIONAL_LOADSHAPE_METER': ''
-		})
-		apply_load_growth(mock_data, logger)
-		modified_df = pd.read_csv('loads.csv')
-		assert modified_df['meter1'].iloc[0] == 10.0, f"Expected 10.0, got {modified_df['meter1'].iloc[0]}"
-		print('Test 4 (No changes): PASSED')
-	print('All apply_load_growth tests passed')
+	from tests.smoke_design import check_design
+	return check_design()
 
 
 if __name__ == '__main__':
 	_tests()
-	# _test_apply_load_growth()
