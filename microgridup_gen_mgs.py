@@ -474,9 +474,22 @@ def nx_out_edges(G, sub_nodes):
 	out_edges.sort()
 	return out_edges
 
+def _receiving_buses(ob):
+	"""All buses behind terminal 1, including additional transformer windings."""
+	if ob.get('!PRIMARY_OPEN'):
+		return []
+	if 'to' in ob:
+		buses = [ob['to']]
+		while f'to{len(buses) + 1}' in ob:
+			buses.append(ob[f'to{len(buses) + 1}'])
+		return buses
+	buses = _parse_bus_field(ob.get('bus2') or ob.get('buses') or ob.get('bus'))
+	return buses[1:] if len(buses) > 1 else buses
+
+
 def get_edge_name(fr, to, omd_list):
 	'''Get an edge name using (fr,to) in the omd_list. Helper to form_microgrids().'''
-	edges = [ob.get('name') for ob in omd_list if ob.get('from') == fr and ob.get('to') == to]
+	edges = [ob.get('name') for ob in omd_list if ob.get('from') == fr and to in _receiving_buses(ob)]
 	if len(edges) > 0:
 		return edges[0]
 	# When the group starts with a load or DER, the graph edge to the
@@ -485,9 +498,7 @@ def get_edge_name(fr, to, omd_list):
 		kind, _, name = ob.get('object', '').partition('.')
 		if kind not in ('line', 'transformer'):
 			continue
-		# OMD uses from/to. DSS uses bus2 or the second winding in buses.
-		buses = _parse_bus_field(ob.get('to') or ob.get('bus2') or ob.get('buses') or ob.get('bus'))
-		if buses and fr == (buses[1] if len(buses) > 1 else buses[0]):
+		if fr in _receiving_buses(ob):
 			return ob.get('name') or name
 	# If still not found, raise error.
 	raise SwitchNotFoundError(f'Selected partitioning method produced invalid results. No valid switch found between {fr} and {to}. Please change partitioning parameter(s).')

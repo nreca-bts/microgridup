@@ -1613,7 +1613,7 @@ def _restore_january_storage(actions, result):
 def _switch_actions(tree, faulted_lines, microgrids):
 	"""Isolate each fault and island once, then restore its original conducting poles."""
 	omd = dssConvert.evilDssTreeToGldTree(tree)
-	_, restore = microgridup_validation._switch_states(omd)
+	_, restore, _ = microgridup_validation._switch_states(omd)
 	# A meter and a switch can share a name in different DSS classes.
 	branches = defaultdict(list)
 	for ob in omd.values():

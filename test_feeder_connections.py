@@ -105,6 +105,39 @@ class FeederConnectionTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, 'sw'):
 			validation.raise_for_invalid_microgrids(self.mgs, omd)
 
+	def test_tertiary_remains_live_when_only_the_secondary_opens(self):
+		xf = 'new transformer.sw phases=3 windings=3 buses=[a,aux,spare] kvs=[12.47,12.47,12.47]'
+		for state in ('', 'open transformer.sw 2'):
+			with self.subTest(state=state):
+				omd = self.feeder('edit transformer.sw wdg=3 bus=mg.1.2.3.0\n' + state, xf)
+				self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)
+				validation.raise_for_invalid_microgrids(self.mgs, omd)
+				validation.raise_for_invalid_microgrids(self.mgs, validation.connected_omd(omd))
+				self.engine.Text.Commands('open transformer.sw 1\nsolve')
+				self.engine.Circuit.SetActiveElement('load.clinic')
+				self.assertAlmostEqual(self.engine.CktElement.VoltagesMagAng()[0], 0)
+		omd = self.feeder('edit transformer.sw wdg=3 bus=mg\nopen transformer.sw 3', xf)
+		self.assertAlmostEqual(self.engine.CktElement.VoltagesMagAng()[0], 0)
+		with self.assertRaisesRegex(ValueError, 'clinic.*substation'):
+			validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+	def test_open_primary_leaves_other_windings_connected_to_each_other(self):
+		xf = 'new transformer.xf phases=3 windings=3 buses=[unused,a,mg] kvs=[12.47,12.47,12.47]'
+		omd = self.feeder('open transformer.xf 1', xf)
+		self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)
+		mgs = {'medical': dict(self.mgs['medical'], switch='in')}
+		validation.raise_for_invalid_microgrids(mgs, omd)
+		self.assertNotIn('xf', validation._circuit_graph(omd)[1])
+		self.assertEqual(validation._outage_branches(omd)['transformer', 'xf'], ('a', 'mg'))
+
+	def test_manual_partition_selects_the_transformer_feeding_a_tertiary(self):
+		from microgridup_gen_mgs import get_edge_name
+
+		xf = 'new transformer.sw phases=3 windings=3 buses=[a,aux,mg] kvs=[12.47,12.47,12.47]'
+		omd = self.feeder(boundary=xf)
+		self.assertEqual(get_edge_name('a', 'mg', omd.values()), 'sw')
+		self.assertEqual(get_edge_name('mg', 'clinic', omd.values()), 'sw')
+
 
 class SwitchingTests(unittest.TestCase):
 	def test_control_restores_only_initially_closed_conductors(self):

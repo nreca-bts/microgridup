@@ -543,6 +543,14 @@ def _phase_poles(ob, linecodes, previous):
 	return poles
 
 
+def _winding_fields(number):
+	"""OMD stores the primary in from, then the remaining windings in to, to2, ..."""
+	if number == 1:
+		return 'from', '!FROCODE'
+	end = 'to' if number == 2 else f'to{number - 1}'
+	return end, f'!{end.upper()}CODE'
+
+
 def _transformer_connections(device, edit, selected):
 	"""Apply individual and array winding edits with the same active winding as OpenDSS."""
 	target = edit['!TARGET']
@@ -565,8 +573,7 @@ def _transformer_connections(device, edit, selected):
 				updates.update(enumerate(buses, 1))
 	selected[target] = winding
 	for number, connection in updates.items():
-		end = 'from' if number == 1 else 'to' if number == 2 else f'to{number - 1}'
-		code = '!FROCODE' if number == 1 else f'!{end.upper()}CODE'
+		end, code = _winding_fields(number)
 		bus, dot, nodes = connection.partition('.')
 		device = {**device, end: bus, code: dot + nodes}
 	return device
@@ -597,7 +604,7 @@ def _effective_connections(omd):
 
 
 def _switch_states(omd):
-	"""Return disconnected rows and the poles to restore on partially open first terminals.
+	"""Return disconnected rows, first-terminal poles to restore and isolated windings.
 
 	OMF keeps edits and switching commands as separate rows in source order.
 	Track enabled state separately from terminal opens, so enabling a device
@@ -643,8 +650,7 @@ def _switch_states(omd):
 			term = args[0] if args else active_terminal.get(row, '1')
 			active_terminal[row] = term
 			cond = args[1] if len(args) > 1 else '0'
-			# A tertiary may still carry power when only the secondary opens.
-			if term != '1' and (term != '2' or 'to2' in branch):
+			if term not in ('1', '2') and not (term.isdigit() and f'to{int(term) - 1}' in branch):
 				continue
 			open_poles = opened.setdefault((row, term), set())
 			# Conductor numbers are positions, independent of bus node labels.
@@ -656,6 +662,7 @@ def _switch_states(omd):
 			else:
 				open_poles.discard(cond)
 	restore = {}
+	isolated = {}
 	for (row, term), open_poles in opened.items():
 		poles = phase_poles.get(row, {'0'})
 		branch = omd[row]
@@ -667,15 +674,43 @@ def _switch_states(omd):
 		if branch.get('object') == 'line':
 			closed -= opened.get((row, '2' if term == '1' else '1'), set())
 		if not closed:
-			disabled.add(row)
-	return disabled, restore
+			if 'to2' in branch:
+				isolated.setdefault(row, set()).add(int(term))
+			else:
+				disabled.add(row)
+	return disabled, restore, isolated
 
 
 def connected_omd(omd):
 	"""Exclude disabled and fully open branches and loads from the static feeder topology."""
 	omd = _effective_connections(omd)
-	disabled, _ = _switch_states(omd)
-	return {row: ob for row, ob in omd.items() if row not in disabled}
+	disabled, _, isolated = _switch_states(omd)
+	rewired = set()
+	for row, terminals in isolated.items():
+		# A tertiary stays connected to the primary when the secondary
+		# opens. Likewise, opening the primary still couples the other coils.
+		branch = dict(omd[row])
+		active = []
+		number = 1
+		while _winding_fields(number)[0] in branch:
+			end, code = _winding_fields(number)
+			winding = (branch.pop(end), branch.pop(code, ''))
+			if number not in terminals:
+				active.append(winding)
+			number += 1
+		if len(active) < 2:
+			disabled.add(row)
+			continue
+		for number, winding in enumerate(active, 1):
+			end, code = _winding_fields(number)
+			branch[end], branch[code] = winding
+		if 1 in terminals:
+			branch['!PRIMARY_OPEN'] = True
+		omd[row] = branch
+		rewired.add(f"{branch['object']}.{branch['name']}")
+	# Do not replay commands referring to the original winding numbers
+	# if this static graph is passed through validation again.
+	return {row: ob for row, ob in omd.items() if row not in disabled and ob.get('!TARGET') not in rewired}
 
 
 def _circuit_graph(omd):
@@ -698,7 +733,14 @@ def _circuit_graph(omd):
 		if 'from' in ob and 'to' in ob:
 			edge = (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
 			G.add_edge(*edge, key=ob.get('name'))
-			edges_by_name.setdefault(ob.get('name'), edge)
+			if not ob.get('!PRIMARY_OPEN'):
+				edges_by_name.setdefault(ob.get('name'), edge)
+			# Controller actions open terminal 1. The other windings remain
+			# connected, so their links must survive removal of the primary.
+			i = 2
+			while f'to{i}' in ob:
+				G.add_edge(edge[1], str(ob[f'to{i}']).split('.')[0], key=(ob['name'], i))
+				i += 1
 		if 'name' in ob and 'parent' in ob and ob.get('object') in ('load', 'generator', 'storage'):
 			G.add_edge(str(ob['parent']).split('.')[0], (ob['object'], ob['name']))
 	return G, edges_by_name
@@ -1096,9 +1138,11 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 
 
 def _outage_branches(omd):
-	"""Keep the class and both endpoints for every branch traced by _circuit_graph."""
+	"""Keep each branch's class and endpoints, including any remaining transformer path."""
+	branches = _effective_connections(omd)
+	branches.update(connected_omd(omd))
 	return {(ob['object'], str(ob['name']).strip().casefold()): (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
-		for ob in _effective_connections(omd).values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
+		for ob in branches.values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
 
 
 def _outage_load_aliases(omd):
