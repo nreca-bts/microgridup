@@ -84,6 +84,50 @@ class ReoptCacheTests(unittest.TestCase):
 	def run_island(self, invalidate=False):
 		design._run(microgridup.get_immutable_dict(self.data), 'mg0', self.logger, invalidate)
 
+	@patch('time.sleep')
+	def test_solar_timeouts_retry_only_the_failed_solve(self, sleep):
+		services = iter(['PVWatts', 'Solar Dataset Query API', None])
+		def solve(directory):
+			service = next(services)
+			if service is None:
+				return write_solved_profiles(directory)
+			Path(directory, 'stderr.txt').write_text(
+				f'┌ REopt | Error: Error occurred when calling {service}: HTTP.Exceptions.TimeoutError(10)\n'
+				'ERROR: LoadError: nothing\nStacktrace:\n')
+
+		self.solver.side_effect = solve
+		self.run_island()
+		self.run_island()  # The successful result still passes cache validation.
+		self.assertEqual([c.args for c in self.solver.call_args_list], [('reopt_mg0',)] * 3)
+		self.assertEqual(sleep.call_count, 2)
+
+	@patch('time.sleep')
+	def test_persistent_timeout_names_the_service_and_stops(self, sleep):
+		def timeout(directory):
+			Path(directory, 'stderr.txt').write_text(
+				'Error occurred when calling PVWatts: HTTP.Exceptions.TimeoutError(10)\nERROR: LoadError: nothing')
+
+		self.solver.side_effect = timeout
+		with self.assertRaisesRegex(design.ReoptRunError, 'PVWatts.*timed out'):
+			self.run_island()
+		self.assertEqual(self.solver.call_count, 3)
+		self.assertEqual(sleep.call_count, 2)
+
+	def test_solver_or_input_errors_are_not_retried(self):
+		for message, result in [('ERROR: infeasible', False),
+			('Error occurred when calling PVWatts: invalid location', False),
+			('Error occurred when calling PVWatts: HTTP.Exceptions.TimeoutError(10)', True)]:
+			with self.subTest(message=message):
+				def fail(directory):
+					Path(directory, 'stderr.txt').write_text(message)
+					if result:
+						Path(directory, 'results.json').write_text('{"status":"error"}')
+				self.solver.reset_mock()
+				self.solver.side_effect = fail
+				with self.assertRaises(design.ReoptRunError):
+					self.run_island()
+				self.solver.assert_called_once()
+
 	def test_reuses_only_current_settings_and_profiles(self):
 		self.run_island()
 		self.run_island()

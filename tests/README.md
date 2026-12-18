@@ -18,7 +18,7 @@ The default suite discovers `tests/test_*.py`. Keep new regression tests there a
 Use a fresh container for each command below. These tests write project outputs, and some use the same sample projects. The design and full backend checks run Julia and REopt and may require external data services.
 
 ```sh
-docker build -t mguim .
+docker build --build-arg OMF_REV="$(git ls-remote --exit-code https://github.com/nreca-bts/omf.git HEAD | cut -f1)" -t mguim .
 docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests -j 4
 docker run --rm mguim -m tests.smoke gen_mgs gui resilience control
 docker run --rm mguim -m tests.smoke hosting_cap
@@ -26,7 +26,9 @@ docker run --rm mguim -m tests.smoke design
 docker run --rm mguim -m tests.backend_full
 ```
 
-The backend run covers one, two, three and four Lehigh islands, automatic partitioning and Mackelroy. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+The backend command runs all six scenarios. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. CI runs the groups on separate runners and requires both to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+
+Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. Both runners read the Docker layer cache populated on `main`. Every run still executes the solver and power-flow scenarios.
 
 ## Browser checks
 

@@ -3,6 +3,7 @@ Full solver and power-flow scenarios. Run from the repository root with python -
 '''
 
 
+import argparse
 import os, sys
 from omf.solvers.opendss import dssConvert
 import microgridup_gen_mgs as gmg
@@ -942,10 +943,20 @@ def test_mackelroy():
 	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
 		sys.exit(1)
 
+def main():
+	groups = {
+		'lehigh': (test_1mg, test_2mg, test_3mg, test_4mg, test_auto3mg),
+		'mackelroy': (test_mackelroy,),
+	}
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument('group', nargs='?', choices=groups, help='Run one group. By default run all scenarios.')
+	group = parser.parse_args().group
+	for name, scenarios in groups.items():
+		if group is None or group == name:
+			for scenario in scenarios:
+				print(f'Running {scenario.__name__}', flush=True)
+				scenario()
+
+
 if __name__ == '__main__':
-	test_1mg()
-	test_2mg()
-	test_3mg()
-	test_4mg()
-	test_auto3mg()
-	test_mackelroy()
+	main()

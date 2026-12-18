@@ -1,6 +1,7 @@
 import os, json, shutil, statistics, logging
 import requests
 import tempfile
+import time
 from hashlib import sha256
 from types import MappingProxyType
 from pathlib import Path
@@ -356,6 +357,37 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	return True
 
 
+def _solar_timeout(lines):
+	"""Identify REopt's solar HTTP timeouts, distinct from a solver time limit."""
+	if lines and lines[-1].strip().endswith('Killed'):
+		return None
+	for service in ('PVWatts', 'Solar Dataset Query API'):
+		message = f'Error occurred when calling {service}: HTTP.Exceptions.TimeoutError('
+		if any(message in line for line in lines):
+			return service
+	return None
+
+
+def _run_reopt_model(directory, logger):
+	"""Retry only failed solar lookups. Keep result validation with each caller."""
+	folder = Path(directory)
+	# OMF records Julia failures in stderr.txt and resets it on each run.
+	__neoMetaModel__.runForeground(directory)
+	for delay in (2, 5):
+		if (folder / 'allOutputData.json').exists() or (folder / 'results.json').exists():
+			return
+		try:
+			lines = (folder / 'stderr.txt').read_text(errors='replace').rstrip().splitlines()
+		except OSError:
+			return
+		service = _solar_timeout(lines)
+		if not service:
+			return
+		logger.warning('%s timed out in %s. Retrying in %s seconds.', service, directory, delay)
+		time.sleep(delay)
+		__neoMetaModel__.runForeground(directory)
+
+
 def create_economic_microgrid(data, logger, invalidate_cache):
 	'''Optimize the full site with project-wide technology choices and no outage.'''
 	assert isinstance(data, MappingProxyType)
@@ -387,7 +419,7 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 		if not _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
 			return
 	_maybe_inject_wind_speed_fallback(directory, lat, lon, logger)
-	__neoMetaModel__.runForeground(directory)
+	_run_reopt_model(directory, logger)
 	_raise_for_failed_reopt_run(directory)
 	_microgrid_design_output(directory, logger)
 
@@ -439,7 +471,7 @@ def _run(data, mg_name, logger, invalidate_cache):
 			return
 	# - Run REopt
 	_maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger)
-	__neoMetaModel__.runForeground(reopt_dirname)
+	_run_reopt_model(reopt_dirname, logger)
 	_raise_for_failed_reopt_run(reopt_dirname)
 	# - Write output
 	_microgrid_design_output(reopt_dirname, logger)
@@ -978,6 +1010,9 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		raise ReoptRunError(f'REopt stopped without writing {reopt_dirname}/allOutputData.json or {reopt_dirname}/stderr.txt.') from None
 	if lines and lines[-1].strip().endswith('Killed'):
 		raise ReoptRunError(f'The operating system stopped REopt ("Killed" at the end of {reopt_dirname}/stderr.txt), most likely because there wasn\'t enough memory.')
+	service = _solar_timeout(lines)
+	if service and not Path(reopt_dirname, 'results.json').exists():
+		raise ReoptRunError(f'{service} timed out while fetching solar data. See {reopt_dirname}/stderr.txt.')
 	# - When Julia fails, omf puts all of Julia's output in a Python error. Julia's own error starts at "ERROR: " and ends where its
 	#   "Stacktrace:" starts. Otherwise the last lines of the Python traceback show the error and where it happened
 	julia_error_start = next((i for i, line in enumerate(lines) if 'ERROR: ' in line), None)
@@ -1432,7 +1467,7 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		# profiles still have 8760 values but must be retried next time.
 		weather_inputs = json.loads(Path(folder, 'allInputData.json').read_text())
 		complete = weather_inputs.get('windFallbackCalendarVersion') != 0
-		__neoMetaModel__.runForeground(folder)
+		_run_reopt_model(folder, logger)
 		try:
 			results = json.loads(Path(folder, 'results.json').read_text())
 			if not isinstance(results, dict):
