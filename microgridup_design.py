@@ -634,6 +634,8 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical, *, so
 	if not np.isclose(kwh, float(outputs.get('capacityBattery1', 0)), rtol=0, atol=tol):
 		raise ValueError('Battery capacity does not match the report.')
 	# A disabled battery has an empty discharge and state of charge series.
+	if not kw and not kwh and (outputs.get('powerBatteryToLoad1') or outputs.get('chargeLevelBattery1')):
+		raise ValueError('Battery dispatch reported without storage capacity.')
 	if kw or kwh or (battery and battery.get('storage_to_load_series_kw')):
 		discharge = series(battery, 'storage_to_load_series_kw')
 		if not kwh or np.any(discharge + charging > kw + tol):
@@ -804,8 +806,10 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 				raise ValueError(f'{label} {key} differs from the requested {setting}.')
 
 	scenario = model['s']
+	check_settings('Site', scenario.get('site', {}), {'latitude': 'latitude', 'longitude': 'longitude'})
 	check_settings('Financial', scenario.get('financial', {}), {
 		'analysis_years': 'analysisYears', 'offtaker_discount_rate_fraction': 'discountRate',
+		'value_of_lost_load_per_kwh': 'value_of_lost_load',
 		'om_cost_escalation_rate_fraction': 'omCostEscalator'})
 	renewable = {'can_curtail': 'solarCanCurtail', 'can_net_meter': 'solarCanExport',
 		'can_wholesale': 'solarCanExport', 'can_export_beyond_nem_limit': 'solarCanExport'}
@@ -827,6 +831,7 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 		'min_kw': 'dieselMin', 'max_kw': 'dieselMax', 'existing_kw': 'genExisting',
 		'fuel_avail_gal': 'fuelAvailable', 'min_turn_down_fraction': 'minGenLoading',
 		'installed_cost_per_kw': 'dieselGenCost', 'fuel_cost_per_gallon': 'dieselFuelCostGal',
+		'emissions_factor_lb_CO2_per_gal': 'dieselCO2Factor',
 		'om_cost_per_kw': 'dieselOMCostKw', 'om_cost_per_kwh': 'dieselOMCostKwh',
 		'macrs_option_years': 'dieselMacrsOptionYears', 'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
 	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
@@ -854,6 +859,15 @@ def _check_solution(folder, inputs):
 	status = results['status']
 	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
 		raise ValueError(f'No consistent solution (REopt status {status}).')
+	# REopt omits ElectricStorage when either capacity limit is zero. OMF
+	# then skips the two inventory fields along with the storage dispatch.
+	# Restore only missing metadata, never a conflicting rating or dispatch.
+	inventory = {}
+	if ('ElectricStorage' not in results and outputs.get('powerBattery1') == outputs.get('capacityBattery1') == 0
+			and (float(inputs['batteryPowerMax']) == 0 or float(inputs['batteryCapacityMax']) == 0)):
+		inventory = {key + '1': float(inputs[key]) for key in ('batteryKwExisting', 'batteryKwhExisting')
+			if key + '1' not in outputs and key in inputs}
+		outputs.update(inventory)
 	_validate_report_inputs(inputs, outputs)
 	_validate_financials(results, outputs)
 	# An interrupted rerun can leave old result files alongside new inputs.
@@ -892,6 +906,13 @@ def _check_solution(folder, inputs):
 	_validate_solver_inputs(model, inputs, results, start, duration)
 	_validate_dispatch(inputs, results, outputs, scenario, load, critical, solver_model=model)
 	microgridup_resilience.hourly_survival(folder, outputs)
+	if inventory:
+		# Downstream feeder construction and reports read this file directly.
+		# Publish the updated report only after all consistency checks pass.
+		with tempfile.TemporaryDirectory(dir=folder) as staging:
+			report = Path(staging, 'allOutputData.json')
+			report.write_text(json.dumps(outputs))
+			report.replace(folder / report.name)
 	return status
 
 
@@ -1014,6 +1035,13 @@ def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger
 		json.dump(allInputData, f, indent=4)
 
 
+def _peak_outage_start(profile, duration):
+	"""Zero-based start of a full outage window centered on the first critical peak."""
+	if not 1 <= duration <= len(profile):
+		raise ValueError('Outage duration must be positive and fit in the critical load profile.')
+	return min(len(profile) - duration, max(0, int(np.argmax(profile)) - duration // 2))
+
+
 def _set_allinputdata_outage_parameters(reopt_dirname, outage_duration):
 	'''
 	Set allInputData['outage_start_hour'] which is relevant for microgridDesign.py
@@ -1030,11 +1058,7 @@ def _set_allinputdata_outage_parameters(reopt_dirname, outage_duration):
 		allInputData = json.load(f)
 	# REopt uses one-based inclusive hours. Keep the full duration at either year boundary.
 	mg_load_series = pd.read_csv(f'{reopt_dirname}/criticalLoadShape.csv', header=None)[0]
-	if not 1 <= outage_duration <= len(mg_load_series):
-		raise ValueError('Outage duration must be positive and fit in the critical load profile.')
-	peak_hour = int(mg_load_series.idxmax()) + 1
-	latest_start = len(mg_load_series) - outage_duration + 1
-	allInputData['outage_start_hour'] = min(latest_start, max(1, peak_hour - outage_duration // 2))
+	allInputData['outage_start_hour'] = _peak_outage_start(mg_load_series, outage_duration) + 1
 	with open(reopt_dirname + '/allInputData.json', 'w') as f:
 		json.dump(allInputData, f, indent=4)
 
@@ -1300,6 +1324,9 @@ def _microgrid_design_output(reopt_dirname, logger):
 	loading = _generator_loading_warning(all_input_data, allOutData)
 	if loading:
 		warnings.append(f'{name} — {loading}')
+	if (sizes['battery_pow_existing'] or sizes['battery_cap_existing']) and not (sizes['battery_pow_total'] or sizes['battery_cap_total']):
+		warnings.append(f"{name} has {sizes['battery_pow_existing']:g} kW / {sizes['battery_cap_existing']:g} kWh "
+			"of existing storage. REopt selected no storage, so this design gives the batteries no dispatch or outage credit.")
 	for warning in warnings:
 		microgridup._warn_user(warning, logger)
 	mgd = mgd_template.render(
@@ -1334,22 +1361,24 @@ def _get_mg_specific_reopt_inputs(data, mg_name):
 
 
 def _create_production_factor_series_csv(data, logger, invalidate_cache):
-	'''
-	Do an initial REopt run to get "production_factor_series" vectors for solar and wind generators. Basically, situtations can occur where solar or
-	wind generators are in a circuit, but are not included in a microgrid (or the microgrid that they are included in has no critical loads).  If
-	either of these situations occur, our inputs to REopt are configured such that no "PV" or "Wind" data will be present in the REopt output and as a
-	result we won't be able to generate load shapes for those generators. To get around this issue, we just do an extra REopt run with solar and wind
-	enabled and then actual microgrids can read the "production_factor_series" data as needed
-
-	:param data: the data
-	:type data: MappingProxyType (an immutable dict)
-	:param logger: a logger
-	:type logger: Logger
-	:rtype: None
-	'''
+	"""Prepare reference profiles for existing generators without a yearly schedule."""
 	assert isinstance(data, MappingProxyType)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
+	# Include devices outside the islands. New generation uses each island's
+	# own dispatch. Do not make unrelated wind requests for a solar-only site.
+	_, assets = microgridup_hosting_cap._dispatch_tree('circuit.dss')
+	required = {name.partition('_')[0] for name, ob in assets.items()
+		if name.startswith(('solar_', 'wind_')) and name.endswith('_existing')
+		and ob.get('enabled') != 'no' and not ob.get('yearly')}
+	profile_csv = Path('production_factor_series.csv')
+	stamp = profile_csv.with_suffix('.sha256')
+	resources = {'PV': 'solar', 'Wind': 'wind'}
+	profiles = {f'{tech.lower()}_production_factor_series': np.zeros(8760) for tech in resources}
+	if not required:
+		stamp.unlink(missing_ok=True)
+		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
+		return
 	# Use private scratch space. 'loadshapes' is also a valid island name.
 	with tempfile.TemporaryDirectory(dir='.') as staging:
 		folder = str(Path(staging, 'profiles'))
@@ -1371,10 +1400,10 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		#   wind data
 		allInputData['latitude'] = lat
 		allInputData['longitude'] = lon
-		# - We only care about the inputs to the model insofar as they (1) include solar and wind output and (2) the model completes as quickly as
-		#   possible
-		allInputData['solar'] = True
-		allInputData['wind'] = True
+		for flag in resources.values():
+			allInputData[flag] = flag in required
+			if flag not in required:
+				allInputData[flag + 'Max'] = 0
 		allInputData['battery'] = False
 		allInputData['fossil'] = False
 		# This solve only supplies resource profiles. OMF defaults include an
@@ -1386,8 +1415,6 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		allInputData['batteryCapacityMax'] = 0
 		# Reuse only a complete pair of profiles for the same requested
 		# location, calendar and effective load (which sets the turbine class).
-		profile_csv = Path('production_factor_series.csv')
-		stamp = profile_csv.with_suffix('.sha256')
 		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime')}
 		key = sha256(json.dumps(request, sort_keys=True).encode())
 
@@ -1409,23 +1436,26 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		__neoMetaModel__.runForeground(folder)
 		try:
 			results = json.loads(Path(folder, 'results.json').read_text())
+			if not isinstance(results, dict):
+				raise ValueError('Expected a JSON object with resource profiles.')
 		except (OSError, ValueError) as exc:
 			logger.warning('Could not read REopt resource profiles: %s', exc)
 			results = {}
 		# OpenDSS uses 8,760 hourly multipliers. Never pad a partial year with NaNs
 		# or infer its length from an unrelated list in the input JSON.
-		profiles = {}
-		for technology in ('PV', 'Wind'):
+		for technology, flag in resources.items():
+			if flag not in required and technology not in results:
+				continue
 			try:
 				profile = np.asarray(results[technology]['production_factor_series'], dtype=float)
-				if profile.shape != (8760,) or not np.isfinite(profile).all():
-					raise ValueError('Expected 8760 finite hourly production factors')
+				if profile.shape != (8760,) or not np.isfinite(profile).all() or np.any(profile < 0):
+					raise ValueError('Expected 8760 finite, nonnegative hourly production factors')
 			except (KeyError, TypeError, ValueError):
 				microgridup._warn_user(
 					f'REopt did not provide a valid {technology} production profile. '
 					f'OpenDSS will use zero output for existing {technology} units that need a reference profile.', logger)
-				profile = np.zeros(8760)
 				complete = False
+				continue
 			profiles[f'{technology.lower()}_production_factor_series'] = profile
 		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
 		# Retry incomplete results on the next run. A zero-filled fallback
@@ -1499,7 +1529,8 @@ def _check_lehigh_design(data, mg_name, inputs, results):
 	critical = {name.lower() for name in data['CRITICAL_LOADS']}
 	load = meters[names].sum(axis=1).clip(lower=0)
 	priority = meters[[n for n in names if n in critical]].sum(axis=1).clip(lower=0)
-	assert results['status'] == 'optimal'
+	# _run validates both full and time-limited solves before this smoke test.
+	assert results['status'] in ('optimal', 'timed-out')
 	np.testing.assert_allclose(inputs['s']['electric_load']['loads_kw'], load)
 	np.testing.assert_allclose(results['ElectricLoad']['load_series_kw'], load)
 	np.testing.assert_allclose(results['ElectricLoad']['critical_load_series_kw'], priority)
@@ -1516,8 +1547,11 @@ def _check_lehigh_design(data, mg_name, inputs, results):
 			served += series[start:stop]
 	# The individual dispatch series in results.json are rounded.
 	np.testing.assert_allclose(served, priority.iloc[start:stop], atol=0.01)
-	# Keep a financial regression bound for the 12-meter Lehigh case.
-	assert abs(1 - results['Financial']['lcc'] / 16715965) < 0.05
+	# A feasible incumbent can fall outside the optimal cost regression band.
+	lcc = results['Financial']['lcc']
+	assert np.isfinite(lcc) and lcc > 0
+	if results['status'] == 'optimal':
+		assert abs(1 - lcc / 16715965) < 0.05
 
 
 def _test_apply_load_growth():
