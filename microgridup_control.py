@@ -8,7 +8,7 @@ import networkx as nx
 from collections import defaultdict
 from plotly import graph_objects, offline, subplots
 from scipy.interpolate import RegularGridInterpolator
-from omf.solvers.opendss import dssConvert, get_obj_by_name, newQstsPlot
+from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
 import microgridup_validation
 from microgridup_qsts import clear_optional_monitors, normalize_monitors
@@ -1610,6 +1610,30 @@ def _restore_january_storage(actions, result):
 		actions[step] = reset + actions.get(step, '')
 
 
+def _switch_actions(tree, faulted_lines, microgrids):
+	"""Isolate each fault and island once, then restore its original conducting poles."""
+	omd = dssConvert.evilDssTreeToGldTree(tree)
+	_, restore = microgridup_validation._switch_states(omd)
+	# A meter and a switch can share a name in different DSS classes.
+	branches = defaultdict(list)
+	for ob in omd.values():
+		if 'from' in ob and 'to' in ob:
+			branches[ob['name']].append(f"{ob['object']}.{ob['name']}")
+	targets = [f'line.{name}'.casefold() for name in faulted_lines]
+	for mg in microgrids.values():
+		switch = microgridup_validation._microgrid_switch(mg)
+		if len(branches[switch]) != 1:
+			raise ValueError(f'Expected one branch named "{switch}" in the control circuit.')
+		targets.append(branches[switch][0])
+	opening, closing = [], []
+	for target in dict.fromkeys(targets):
+		opening.append({'!CMD': 'open', 'object': target, 'term': '1'})
+		# A whole-terminal close would also connect normally open phases.
+		for pole in restore.get(target, ('0',)):
+			closing.append({'!CMD': 'close', 'object': target, 'term': '1', 'cond': pole})
+	return ''.join(dssConvert.dssLines(opening)), ''.join(dssConvert.dssLines(closing))
+
+
 def play(data, outage_start, outage_length, logger):
 	'''
 	Run a control simulation on circuit_plug_mgAll.dss
@@ -1641,18 +1665,7 @@ def play(data, outage_start, outage_length, logger):
 	actions_outage_start = 25
 	actions_outage_end = actions_outage_start + outage_length
 	actions = {}
-	# Opening one terminal without a conductor number opens all its phases.
-	open_line_actions = ''
-	close_line_actions = ''
-	for faulted_line in faulted_lines:
-		open_line_actions += f'''
-			open object=line.{faulted_line} term=1
-		'''
-		close_line_actions += f'''
-			close object=line.{faulted_line} term=1
-		'''
-	actions[actions_outage_start] = open_line_actions
-	actions[actions_outage_end] = close_line_actions
+	actions[actions_outage_start], actions[actions_outage_end] = _switch_actions(dssTree, faulted_lines, microgrids)
 	# Yearly DSS advances one hour before the first solve. Wrap the
 	# 24-hour warm-up into December when the outage starts in January.
 	actions[1] = f'set hour={(outage_start - 24) % 8760}\n'
@@ -1670,16 +1683,6 @@ def play(data, outage_start, outage_length, logger):
 	outage_balances = {}
 	# Add per-microgrid objects, edits and actions.
 	for mg_name, mg in microgrids.items():
-		# - Have all microgrids switch out of the circuit during fault.
-		switch_name = microgridup_validation._microgrid_switch(mg)
-		# HACK: we don't store whether the switch is a line or transformer in the microgrid dict, so make a best guess
-		switch_type = get_obj_by_name(switch_name, dssTree, cmd='new')['object'].split('.')[0]
-		actions[actions_outage_start] += f'''
-			open object={switch_type}.{switch_name} term=1
-		'''
-		actions[actions_outage_end] += f'''
-			close object={switch_type}.{switch_name} term=1
-		'''
 		# Get all microgrid fossil units, sorted by size
 		all_mg_fossil = [ob for ob in _island_devices(mg, dssTree)
 			if ob['object'].startswith('generator.fossil') and float(ob.get('kw', 0)) > 0]

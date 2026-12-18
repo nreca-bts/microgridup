@@ -1,4 +1,4 @@
-import csv, json, math
+import csv, json, math, shlex
 from pathlib import Path
 from types import MappingProxyType
 import networkx as nx
@@ -531,7 +531,7 @@ def _microgrids_by_load(MICROGRIDS):
 	return microgrids_by_load
 
 
-def _line_poles(ob, linecodes, previous):
+def _phase_poles(ob, linecodes, previous):
 	"""A later LineCode overrides Phases, including on Lehigh's line 632633."""
 	poles = previous or {'1', '2', '3'}
 	for key, value in ob.items():
@@ -543,10 +543,40 @@ def _line_poles(ob, linecodes, previous):
 	return poles
 
 
+def _transformer_connections(device, edit, selected):
+	"""Apply individual and array winding edits with the same active winding as OpenDSS."""
+	target = edit['!TARGET']
+	count = int(device.get('windings', 2))
+	winding = selected.get(target, count)
+	updates = {}
+	for prop, value in edit.items():
+		if prop == 'wdg':
+			winding = int(value)
+		elif prop == 'bus':
+			updates[winding] = value
+		elif prop in ('buses', 'conns', 'kvs', 'kvas', 'taps', '%rs'):
+			# A winding array leaves the last winding selected for later Bus edits.
+			winding = count
+			if prop == 'buses':
+				buses = shlex.shlex(value.strip('[]() '), posix=True)
+				buses.whitespace += ','
+				buses.whitespace_split = True
+				buses.commenters = ''
+				updates.update(enumerate(buses, 1))
+	selected[target] = winding
+	for number, connection in updates.items():
+		end = 'from' if number == 1 else 'to' if number == 2 else f'to{number - 1}'
+		code = '!FROCODE' if number == 1 else f'!{end.upper()}CODE'
+		bus, dot, nodes = connection.partition('.')
+		device = {**device, end: bus, code: dot + nodes}
+	return device
+
+
 def _effective_connections(omd):
-	"""Apply explicit Bus1/Bus2 edits in source order without mutating the authored circuit."""
+	"""Apply terminal and winding edits in source order without mutating the authored circuit."""
 	result = dict(omd)
 	devices = {}
+	selected = {}
 	for row, ob in omd.items():
 		if ob.get('object') != '!CMD':
 			if 'parent' in ob or ('from' in ob and 'to' in ob):
@@ -554,6 +584,9 @@ def _effective_connections(omd):
 		elif ob.get('name') == 'edit' and ob.get('!TARGET') in devices:
 			target = devices[ob['!TARGET']]
 			device = result[target]
+			if device.get('object') == 'transformer':
+				result[target] = _transformer_connections(device, ob, selected)
+				continue
 			for field, endpoint, code in (('bus1', 'from', '!FROCODE'), ('bus2', 'to', '!TOCODE'),
 					('bus1', 'parent', '!CONNCODE')):
 				if endpoint in device and ob.get(field):
@@ -563,17 +596,16 @@ def _effective_connections(omd):
 	return result
 
 
-def connected_omd(omd):
-	"""Exclude disabled and fully open branches and loads from the static feeder topology.
+def _switch_states(omd):
+	"""Return disconnected rows and the poles to restore on partially open first terminals.
 
 	OMF keeps edits and switching commands as separate rows in source order.
 	Track enabled state separately from terminal opens, so enabling a device
 	doesn't close it and closing one end doesn't reconnect an open opposite end.
 	"""
-	omd = _effective_connections(omd)
 	branches = {}
 	disabled = set()
-	line_poles = {}
+	phase_poles = {}
 	linecodes = {}
 	opened = {}
 	active_terminal = {}
@@ -591,10 +623,10 @@ def connected_omd(omd):
 			continue
 		branch = omd[row]
 		if cmd in ('new', 'edit'):
-			if branch.get('object') == 'line':
-				poles = _line_poles(ob, linecodes, line_poles.get(row))
-				if poles != line_poles.get(row):
-					line_poles[row] = poles
+			if branch.get('object') in ('line', 'transformer', 'load'):
+				poles = _phase_poles(ob, linecodes, phase_poles.get(row))
+				if poles != phase_poles.get(row):
+					phase_poles[row] = poles
 					opened.pop((row, '1'), None)
 					opened.pop((row, '2'), None)
 			if 'enabled' in ob:
@@ -615,17 +647,34 @@ def connected_omd(omd):
 			if term != '1' and (term != '2' or 'to2' in branch):
 				continue
 			open_poles = opened.setdefault((row, term), set())
-			# On transformers only a whole-terminal open establishes isolation.
-			poles = line_poles.get(row, {'0'})
+			# Conductor numbers are positions, independent of bus node labels.
+			poles = phase_poles.get(row, {'0'})
 			if cmd == 'open':
 				open_poles.update(poles if cond == '0' else {cond})
 			elif cond == '0' or '0' in poles:
 				open_poles.clear()
 			else:
 				open_poles.discard(cond)
-	for (row, _), open_poles in opened.items():
-		if line_poles.get(row, {'0'}) <= open_poles:
+	restore = {}
+	for (row, term), open_poles in opened.items():
+		poles = phase_poles.get(row, {'0'})
+		branch = omd[row]
+		closed = poles - open_poles
+		if term == '1' and closed != poles and closed:
+			restore[f"{branch['object']}.{branch['name']}"] = sorted(closed)
+		# Each conductor on a line must be closed at both ends. Transformer
+		# windings need not have the same phase mapping, so check each alone.
+		if branch.get('object') == 'line':
+			closed -= opened.get((row, '2' if term == '1' else '1'), set())
+		if not closed:
 			disabled.add(row)
+	return disabled, restore
+
+
+def connected_omd(omd):
+	"""Exclude disabled and fully open branches and loads from the static feeder topology."""
+	omd = _effective_connections(omd)
+	disabled, _ = _switch_states(omd)
 	return {row: ob for row, ob in omd.items() if row not in disabled}
 
 

@@ -40,7 +40,10 @@ class FeederConnectionTests(unittest.TestCase):
 		for state in ('disable load.clinic', 'edit load.clinic enabled=no', 'open load.clinic 1'):
 			with self.subTest(state=state):
 				omd = self.feeder(state)
-				self.assertAlmostEqual(self.engine.Circuit.TotalPower()[0], 0, places=4)
+				if state.startswith('open'):
+					self.assertTrue(self.engine.CktElement.IsOpen(1, 1))
+				else:
+					self.assertFalse(self.engine.CktElement.Enabled())
 				with self.assertRaisesRegex(ValueError, 'clinic.*substation'):
 					validation.raise_for_invalid_microgrids(self.mgs, omd)
 				other = {'mg': dict(self.mgs['medical'], loads=['pumps'])}
@@ -51,3 +54,104 @@ class FeederConnectionTests(unittest.TestCase):
 		omd = self.feeder('open load.clinic 1\ndisable load.clinic\nenable load.clinic\nclose load.clinic 1')
 		self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)
 		validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+	def test_transformer_edits_follow_the_selected_winding(self):
+		transformer = 'new transformer.sw phases=3 windings=2 buses=[a,unused] kvs=[12.47,12.47]'
+		for edits in (
+			'edit transformer.sw wdg=2 bus=mg.1.2.3.0',
+			'edit transformer.sw wdg=2\nedit transformer.sw bus=mg.1.2.3.0',
+			'edit transformer.sw wdg=1 bus=unused wdg=2 bus=mg.1.2.3.0 wdg=1 bus=a',
+			'edit transformer.sw wdg=1\nedit transformer.sw kvs=[12.47,12.47]\nedit transformer.sw bus=mg.1.2.3.0',
+			'edit transformer.sw buses=[a mg.1.2.3.0]',
+		):
+			with self.subTest(edits=edits):
+				omd = self.feeder(edits, transformer)
+				self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)
+				validation.raise_for_invalid_microgrids(self.mgs, omd)
+				self.assertEqual(validation._outage_branches(omd)['transformer', 'sw'], ('a', 'mg'))
+				device = next(o for o in validation.connected_omd(omd).values() if o.get('name') == 'sw')
+				self.assertEqual(device['!TOCODE'], '.1.2.3.0')
+				self.assertEqual(next(o['to'] for o in omd.values() if o.get('name') == 'sw'), 'unused')
+
+	def test_moving_transformer_primary_can_disconnect_a_load(self):
+		transformer = 'new transformer.sw phases=3 buses=[a,mg] kvs=[12.47,12.47]'
+		omd = self.feeder('edit transformer.sw wdg=1\nedit transformer.sw bus=detached', transformer)
+		self.assertAlmostEqual(self.engine.CktElement.VoltagesMagAng()[0], 0)
+		with self.assertRaisesRegex(ValueError, 'clinic.*substation'):
+			validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+	def test_opposite_terminals_can_break_every_conducting_path(self):
+		line = ('new line.sw bus1=a.1.3 bus2=mg.1.3 phases=2 '
+			'r1=.1 r0=.1 x1=.1 x0=.1 c1=0 c0=0')
+		omd = self.feeder('open line.sw 1 1\nopen line.sw 2 2', line)
+		self.assertAlmostEqual(self.engine.CktElement.VoltagesMagAng()[0], 0)
+		with self.assertRaisesRegex(ValueError, 'sw'):
+			validation.raise_for_invalid_microgrids(self.mgs, omd)
+		# Conductor 2 maps to node 3 at each end of this line.
+		omd = self.feeder('open line.sw 1 1\nopen line.sw 2 1', line)
+		self.assertAlmostEqual(sum(self.engine.CktElement.Powers()[::2]), 1, places=3)
+		validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+	def test_individually_opened_transformer_poles_cut_off_the_load(self):
+		xf = 'new transformer.sw phases=3 buses=[a,mg] kvs=[12.47,12.47]'
+		omd = self.feeder('open transformer.sw 1 1\nopen transformer.sw 1 2\nopen transformer.sw 1 3', xf)
+		self.assertAlmostEqual(self.engine.CktElement.VoltagesMagAng()[0], 0)
+		with self.assertRaisesRegex(ValueError, 'sw'):
+			validation.raise_for_invalid_microgrids(self.mgs, omd)
+
+
+class SwitchingTests(unittest.TestCase):
+	def test_control_restores_only_initially_closed_conductors(self):
+		import logging
+		import os
+		from pathlib import Path
+		from tempfile import TemporaryDirectory
+		from unittest.mock import patch
+		import microgridup
+		import microgridup_control as control
+
+		tmp = TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.addCleanup(os.chdir, os.getcwd())
+		os.chdir(tmp.name)
+		text = ('clear\nnew circuit.test bus1=src basekv=12.47\n'
+			'new line.in phases=2 bus1=src.1.3 bus2=a.1.3 r1=.1 r0=.1 x1=.1 x0=.1 c1=0 c0=0\n'
+			'new transformer.sw phases=3 windings=2 buses=[a,mg] kvs=[12.47,12.47]\n'
+			'open line.in 1\nclose line.in 1 2\n'
+			'open transformer.sw 1 1\nopen transformer.sw 1 2\nclose transformer.sw 1 1\n'
+			'new loadshape.profile npts=49 interval=1 useactual=yes mult=[' + ','.join(['1'] * 49) + ']\n'
+			'new load.clinic bus1=mg.3 phases=1 kv=7.2 kw=1 pf=1 yearly=profile\n'
+			'makebuslist\nset voltagebases=[12.47]\ncalcvoltagebases\n')
+		Path('circuit_plus_mgAll.dss').write_text(text)
+		data = microgridup.get_immutable_dict({
+			'MODEL_DIR': Path.cwd().name, 'FAULTED_LINES': ['IN'], 'REOPT_INPUTS': {'year': 2017},
+			'CRITICAL_LOADS': ['clinic'], 'MICROGRIDS': {'mg': {'switch': 'sw', 'gen_bus': 'mg',
+				'loads': ['clinic'], 'gen_obs_existing': []}}})
+		with patch.object(microgridup, 'PROJ_DIR', str(Path.cwd().parent)), patch.object(control.offline, 'plot'):
+			control.play(data, 24, 1, logging.getLogger(__name__))
+		# Replay the exact actions from the generated control script.
+		engine = dss.NewContext()
+		engine.Text.Command(f'redirect "{Path("dss_run_file.dss").resolve()}"')
+		for element, states in [('line.in', [True, False]), ('transformer.sw', [False, True, False])]:
+			with self.subTest(element=element):
+				engine.Circuit.SetActiveElement(element)
+				actual = [engine.CktElement.IsOpen(1, pole) for pole in range(1, len(states) + 1)]
+				self.assertEqual(actual, states)
+
+	def test_switch_name_shared_with_a_load_operates_the_branch(self):
+		from microgridup_control import _switch_actions
+
+		text = ('new circuit.test bus1=src basekv=12.47\n'
+			'new line.clinic bus1=src bus2=mg phases=3\n'
+			'new load.clinic bus1=mg.3 phases=1 kv=7.2 kw=1 pf=1')
+		tree = dssConvert.dssToTree(text, is_path=False)
+		mgs = {'medical': {'switch': 'clinic', 'gen_bus': 'mg', 'loads': ['clinic']}}
+		opening, closing = _switch_actions(tree, ['CLINIC'], mgs)
+		self.assertEqual(len(opening.splitlines()), 1)
+		engine = dss.NewContext()
+		engine.Text.Commands(text + '\n' + opening + 'solve')
+		engine.Circuit.SetActiveElement('line.clinic')
+		self.assertTrue(engine.CktElement.IsOpen(1, 3))
+		engine.Text.Commands(closing + 'solve')
+		engine.Circuit.SetActiveElement('line.clinic')
+		self.assertFalse(engine.CktElement.IsOpen(1, 3))
