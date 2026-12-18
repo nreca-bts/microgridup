@@ -1,0 +1,132 @@
+"""Dispatch, fuel and equipment assignment during island operation."""
+import logging
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+
+import microgridup
+import microgridup_control as control
+
+
+class IslandControlsTests(unittest.TestCase):
+	def setUp(self):
+		temp = TemporaryDirectory()
+		self.addCleanup(temp.cleanup)
+		self.addCleanup(os.chdir, os.getcwd())
+		os.chdir(temp.name)
+		self.logger = logging.getLogger(__name__)
+
+	def run_island(self, load_kw, devices, existing, profiles=None,
+			connection='bus1=remote.1.2.3 phases=3', kvar=0, switch='island'):
+		# The feeder switch and the generator can be on different buses.
+		shapes = []
+		for name, values in {'demand': load_kw, **(profiles or {})}.items():
+			pad = [10 if name == 'demand' else 0] * 24
+			mult = pad + values + pad
+			actual = 'yes' if name in ('demand', 'sun', 'wind') else 'no'
+			qmult = ''
+			if name == 'demand' and kvar:
+				qmult = ' qmult=[' + ','.join(map(str, [kvar] * len(mult))) + ']'
+			shapes.append(f'new object=loadshape.{name} npts={len(mult)} interval=1 useactual={actual} '
+				f'mult=[{",".join(map(str, mult))}]{qmult}\n')
+		Path('circuit_plus_mgAll.dss').write_text(
+			'clear\nnew object=circuit.test basekv=4.16 phases=3 bus1=grid\n'
+			'new object=line.island bus1=grid bus2=pcc phases=3 length=0.01\n'
+			'new object=line.branch bus1=pcc bus2=remote phases=3 length=0.01\n'
+			+ ''.join(shapes) +
+			f'new object=load.critical {connection} kv=4.16 kw=10 kvar=0 yearly=demand\n'
+			+ devices + 'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+		data = microgridup.get_immutable_dict({
+			'MODEL_DIR': Path.cwd().name, 'FAULTED_LINES': ['island'],
+			'REOPT_INPUTS': {'year': 2017}, 'CRITICAL_LOADS': ['critical'],
+			'MICROGRIDS': {'mg': {'switch': switch, 'gen_bus': 'pcc',
+				'loads': ['critical'], 'gen_obs_existing': existing}}})
+		with patch.object(microgridup, 'PROJ_DIR', str(Path.cwd().parent)), patch.object(control.offline, 'plot') as plot:
+			control.play(data, 24, len(load_kw), self.logger)
+		return {call.kwargs['filename']: call.args[0] for call in plot.call_args_list}
+
+	def test_existing_generator_away_from_new_der_bus_can_form_an_island(self):
+		self.run_island([50], 'new object=generator.fossil_remote_existing bus1=remote.1.2.3 '
+			'phases=3 kv=4.16 kw=100 pf=1\n', ['fossil_remote_existing'], switch=['island', ''])
+		monitors = pd.read_csv('timezcontrol_source.csv')
+		lead = monitors[monitors.Name == 'monvsource-leadgen_remote']
+		self.assertEqual(len(lead), 49)
+		self.assertAlmostEqual(lead.iloc[24][['P1(kW)', 'P2(kW)', 'P3(kW)']].sum(), 50, delta=.02)
+		table = pd.read_html('timezcontrol_sizing_chart.html', index_col=1)[0]
+		self.assertAlmostEqual(table.loc['Diesel fuel (gallons)', 'mg'], control.estimate_diesel_consumption(100, .5), delta=.01)
+
+	def test_fuel_and_overload_assigned_to_exact_source(self):
+		mgs = {'small': {'gen_bus': '1', 'loads': []}, 'large': {'gen_bus': '10', 'loads': []}}
+		pd.DataFrame({'Name': 'monvsource-leadgen_10', 'P1(kW)': [0]*24 + [101] + [0]*24}).to_csv('gen.csv', index=False)
+		_, diesel, _, traces, _, _ = control.extract_charting_data('gen.csv', mgs, ['P1(kW)'], 24, 1, {},
+			{'small': {'leadgen_1': 20}, 'large': {'leadgen_10': 100}}, 2017, {}, {}, {}, {}, self.logger)
+		self.assertEqual(diesel, {'large': control.estimate_diesel_consumption(100, 1)})
+		self.assertEqual(traces[0].legendgroup, 'large')
+		self.assertIn('large generator leadgen_10', Path('user_warnings.txt').read_text())
+
+	def test_manual_outage_charts_use_available_wind_solar_and_each_inverter_dispatch(self):
+		# First hour: wind serves 4 of 14 kW. The 1 kW / 100 kWh battery
+		# cannot supply 9 kW just because it holds most of the fleet energy.
+		# Second hour: solar supplies demand and recharges both units.
+		plots = self.run_island([14, 4],
+			'new object=generator.solar_pcc bus1=pcc phases=3 kv=4.16 kw=20 pf=1 yearly=sun\n'
+			'new object=generator.wind_pcc bus1=pcc phases=3 kv=4.16 kw=20 pf=1 yearly=wind\n'
+			'new object=storage.battery_slow_existing bus1=remote phases=3 kv=4.16 kwrated=1 kwhrated=100 '
+			'kwhstored=100 %reserve=0 %effcharge=100 %effdischarge=100 %idlingkw=0 dispmode=follow yearly=slow\n'
+			'new object=storage.battery_pcc bus1=pcc phases=3 kv=4.16 kwrated=9 kwhrated=10 '
+			'kwhstored=10 %reserve=0 %effcharge=100 %effdischarge=100 %idlingkw=0 dispmode=follow yearly=fast\n',
+			['battery_slow_existing'], {'sun': [0, 20], 'wind': [4, 0], 'slow': [0, 0], 'fast': [0, 0]})
+		traces = plots['timezcontrol_source_and_gen.csv.plot.html'].data
+		for device, expected in [('battery_slow_existing', [1, -1]), ('battery_pcc', [9, -9]),
+				('wind_pcc', [4, 0]), ('solar_pcc', [0, 14])]:
+			with self.subTest(device=device):
+				total = np.sum([trace.y[24:26] for trace in traces if device in trace.name], axis=0)
+				np.testing.assert_allclose(total, expected)
+		cycles = plots['timezcontrol_source_and_gen.csv_battery_cycles.plot.html'].data[0]
+		cycles_by_name = dict(zip(cycles.x, cycles.y))
+		self.assertAlmostEqual(cycles_by_name['mongenerator-battery_slow_existing'], .01, delta=.0001)
+		self.assertAlmostEqual(cycles_by_name['mongenerator-battery_pcc'], .9, delta=.0001)
+
+	def test_delta_source_uses_both_legs_for_fuel_and_phase_voltage(self):
+		connection = 'bus1=remote.2.3 phases=1 conn=delta'
+		self.run_island([80], f'new object=generator.fossil_remote_existing {connection} kv=4.16 kw=100 pf=1\n',
+			['fossil_remote_existing'], connection=connection, kvar=80)
+		monitors = pd.read_csv('timezcontrol_source.csv')
+		source = monitors[monitors.Name == 'monvsource-leadgen_remote'].iloc[24]
+		self.assertAlmostEqual(source[['P1(kW)', 'P2(kW)']].sum(), 80, delta=.05)
+		table = pd.read_html('timezcontrol_sizing_chart.html', index_col=1)[0]
+		self.assertAlmostEqual(table.loc['Diesel fuel (gallons)', 'mg'], control.estimate_diesel_consumption(100, .8), delta=.01)
+		report = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+		# A floating 4.16 kV source in the island has two opposing 2.08 kV
+		# legs, versus 4.16/sqrt(3) kV to ground on the three-phase feeder.
+		self.assertAlmostEqual(report.loc[0, 'Minimum phase voltage (pu)'], np.sqrt(3)/2, delta=.01)
+		sample = pd.read_csv('timezcontrol_load.csv').iloc[24]
+		v = [sample[f'V{i}'] * np.exp(1j * np.deg2rad(sample[f'VAngle{i}'])) for i in (2, 3)]
+		self.assertAlmostEqual(abs(v[0] - v[1]), 4160, delta=2)
+		self.assertFalse(list(Path.cwd().glob('*mgu_return_*.csv')))
+
+	def test_reactive_demand_exceeds_explicit_kva_even_below_kw_rating(self):
+		self.run_island([80], 'new object=generator.fossil_pcc bus1=pcc.1.2.3 phases=3 '
+			'kv=4.16 kw=100 kva=100 pf=1\n', [], kvar=80)
+		warnings = Path('user_warnings.txt').read_text()
+		self.assertIn('leadgen_pcc', warnings)
+		self.assertIn('100 kVA', warnings)
+		peak = float(warnings.split('Peak apparent power was ')[1].split()[0])
+		self.assertAlmostEqual(peak, np.hypot(80, 80), delta=.05)
+		self.assertNotIn('kW rating', warnings)
+
+	def test_two_phase_meter_uses_actual_nodes_for_voltage_summary(self):
+		load = {'phases': '2', 'bus1': 'remote.2.3'}
+		frame = pd.DataFrame({'V2(PU)': [1, 1], 'V3(PU)': [.99, 0]}, index=[25, 26])
+		self.assertEqual(control._outage_voltage_summary({'a': load}, {'monload-a': frame}, 24, 2), (0, 1))
+
+	def test_default_delta_source_uses_both_live_terminals(self):
+		switch, source = control._leadgen_objects({'object': 'generator.fossil_a', 'bus1': 'a',
+			'kv': '4.16', 'phases': '1', 'conn': 'll'})
+		self.assertEqual(switch['bus1'], 'a.1.2')
+		self.assertEqual(source['bus2'], 'bus_for_leadgen_a.2')

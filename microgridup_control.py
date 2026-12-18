@@ -1,5 +1,7 @@
 import os, csv, math, json, logging, re
+from pathlib import Path
 from types import MappingProxyType
+from uuid import uuid4
 import pandas as pd
 import numpy as np
 import networkx as nx
@@ -222,7 +224,7 @@ def precompute_mg_element_mapping(dssPath, microgrids, logger):
 	Precomputes a dictionary mapping each element to its microgrid ID.
     '''
 	# Get all elements for each microgrid.
-	all_mg_elements = get_all_mg_elements(dssPath, microgrids, logger)
+	all_mg_elements = get_all_mg_elements(dssPath, microgrids, logger=logger)
 	# Create a reverse mapping: element -> microgrid ID.
 	element_to_mg = {}
 	for mg_id, elements in all_mg_elements.items():
@@ -280,16 +282,19 @@ def _outage_voltage_summary(loads, monitors, outage_start, outage_length):
 		frame = monitors.get('monload-' + name)
 		if frame is None or not frame.index.is_unique:
 			return None
-		# OMF moves a single-phase meter to the corresponding feeder phase.
-		# Multiphase monitors use conductor order. Exclude the wye neutral.
+		# OMF maps every conductor to its feeder node. A two-phase load
+		# on B and C has no V1 column with data. Exclude a grounded neutral.
 		phases = int(load.get('phases', 3))
-		nodes = [n for n in load.get('bus1', '').split('.')[1:] if n != '0']
-		if phases == 1 and len(nodes) == 1:
-			columns = [f'V{nodes[0]}(PU)']
-		else:
-			if load.get('conn', '').lower() in ('delta', 'd', 'll'):
-				phases = min(3, phases + 1)
-			columns = [f'V{n}(PU)' for n in range(1, phases + 1)]
+		nodes = load.get('bus1', '').split('.')[1:]
+		if load.get('conn', '').lower() in ('delta', 'd', 'll') or (phases == 1 and len(nodes) == 2):
+			phases = min(3, phases + 1)
+		columns = []
+		for i in range(phases):
+			node = nodes[i] if i < len(nodes) else str(i + 1)
+			if node != '0':
+				columns.append(f'V{node}(PU)')
+		if not columns:
+			return None
 		samples = frame.reindex(index=hours, columns=columns)
 		voltages = samples.apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
 		if not np.isfinite(voltages).all() or np.any(voltages < 0):
@@ -398,6 +403,20 @@ def _parse_mult_field(dss_tree, mult_name):
                 return None
     return None
 
+def _island_devices(mg, tree):
+    """Include existing units anywhere in the island and new units at the DER bus."""
+    bus = mg['gen_bus'].casefold()
+    existing = {name.casefold() for name in mg.get('gen_obs_existing', ())}
+    for ob in tree:
+        kind, _, name = ob.get('object', '').partition('.')
+        if ob.get('!CMD', 'new') != 'new' or kind not in ('generator', 'storage'):
+            continue
+        if str(ob.get('enabled', 'yes')).casefold() in ('no', 'false', '0'):
+            continue
+        if name.casefold() in existing or ob.get('bus1', '').partition('.')[0].casefold() == bus:
+            yield ob
+
+
 def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger):
     '''
     Given a dssTree (read-only), compute:
@@ -446,19 +465,10 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         logger.warning(msg)
         raise ValueError(msg)
     all_loads_shapes_kw = np.sum(np.vstack(load_shapes), axis=0)
-    # Existing assets can be on a different bus inside the same island.
-    existing = {name.casefold() for name in mg_values.get('gen_obs_existing', ())}
-    def in_island(ob):
-        return (ob.get('bus1', '').split('.')[0].casefold() == gen_bus.casefold()
-                or ob.get('object', '').partition('.')[2].casefold() in existing)
-
-    rengen_list = [
-        ob for ob in dssTree
-        if in_island(ob)
-        and (('generator.solar' in ob.get('object', '')) or ('generator.wind' in ob.get('object', '')))
-    ]
+    devices = list(_island_devices(mg_values, dssTree))
+    rengen_list = [ob for ob in devices if ob['object'].startswith(('generator.solar', 'generator.wind'))]
+    rengen_shapes = []
     if rengen_list:
-        rengen_shapes = []
         for g in rengen_list:
             name = g.get('yearly')
             arr = _parse_mult_field(dssTree, name) if name else None
@@ -469,11 +479,7 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         all_rengen_shapes = np.sum(np.vstack(rengen_shapes), axis=0)
     else:
         all_rengen_shapes = np.zeros_like(all_loads_shapes_kw)
-    # Battery objects at gen_bus
-    batt_obj = [
-        ob for ob in dssTree
-        if in_island(ob) and ob.get('object', '').startswith('storage.')
-    ]
+    batt_obj = [ob for ob in devices if ob['object'].startswith('storage.')]
     # Deterministic ordering (small to large)
     batt_obj.sort(key=lambda x: float(x.get('kwhrated', 0.0)))
     batt_kws = [float(ob.get('kwrated', 0.0)) for ob in batt_obj]
@@ -494,6 +500,7 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
     cumulative_existing_batt_shapes = np.zeros_like(new_batt_loadshape)
     batt_obj_loadshape_names = []
     dispatch = {}
+    storage_kw = {}
     initial_energy = {}
     residual = new_batt_loadshape_sliced.copy()
     for ob, power, capacity in zip(batt_obj, batt_kws, batt_kwhs):
@@ -524,13 +531,23 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
             if t >= outage_start and power > 0:
                 dispatch[name][t - outage_start] = actual / power
                 residual[t - outage_start] -= actual
+        storage_kw[ob['object'].partition('.')[2]] = (dispatch[name] * power).tolist()
     # Existing manual-balance plots use positive charging, opposite DSS.
     total_surplus = np.maximum(-residual, 0).tolist()
     new_batt_loadshape_sliced = residual - new_batt_loadshape_sliced
+    # Allocate residual curtailment in proportion to each unit's available
+    # output in that hour. A dark PV array cannot take a share of wind power.
+    available = all_rengen_shapes[outage_start:outage_end]
+    used_fraction = np.divide(available - total_surplus, available,
+                              out=np.zeros_like(available), where=available > 0)
+    renewable_kw = {ob['object'].partition('.')[2]: (profile[outage_start:outage_end] * used_fraction).tolist()
+                    for ob, profile in zip(rengen_list, rengen_shapes)}
     # Build and return compute_result dict
     compute_result = {
         'gen_bus': gen_bus,
         'dispatch': dispatch,
+        'storage_kw': storage_kw,
+        'renewable_kw': renewable_kw,
         'initial_energy': initial_energy,
         'outage_start': int(outage_start),
         'outage_end': int(outage_end),
@@ -691,7 +708,10 @@ def form_rengen_proportional_loadshapes(rengen_mgs, rengen_kw_ratings, microgrid
 		generic_mg_loadshape = [1 if x==y else 0 for x,y in zip(gen_and_storage_shape,loadshapes_rounded)] # Bool indicator if generator and storage can support load for each hour during outage.
 		rengen_mgs[mg_key]["Generic loadshape (kw)"] = generic_mg_loadshape
 
-		# Divide up cumulative rengen loadshapes during outage proportionally by size to each rengen element. 
+		if 'renewable_kw' in rengen_mgs[mg_key]:
+			rengen_proportional_loadshapes[mg_key] = rengen_mgs[mg_key]['renewable_kw']
+			continue
+		# Legacy aggregate-only balances have no per-device schedules.
 		mg_specific_rengen = {} # Define temporary variable to grab the kw ratings of rengen elements specific to current microgrid. 
 		mg_proportional_rengen_shapes = {} # Define sub dictionary to be added to collection of all dictionaries.
 		for item in rengen_kw_ratings.get(mg_key, {}):
@@ -719,7 +739,10 @@ def form_storage_proportional_loadshapes(rengen_mgs, batt_kwh_ratings, microgrid
 	'''
 	storage_proportional_loadshapes = {} # Define variable to house all storage element-specific loadshapes organized by microgrid.
 	for mg_key in rengen_mgs:
-		# Divide up cumulative storage loadshapes during outage proportionally by size to each storage element.
+		if 'storage_kw' in rengen_mgs[mg_key]:
+			storage_proportional_loadshapes[mg_key] = rengen_mgs[mg_key]['storage_kw']
+			continue
+		# Legacy aggregate-only balances have no per-device schedules.
 		mg_specific_storage = {} # Define temporary variable to grab the kwh ratings of storage elements specific to current microgrid.
 		mg_proportional_storage_shapes = {} # Define sub dictionary to be added to collection of all dictionaries.
 		for item in batt_kwh_ratings.get(mg_key, {}):
@@ -856,11 +879,15 @@ def _warn_generator_limits(mg, name, duty, rating, logger):
 			f'Peak absorption was {round(float(reverse.max()), 5)} kW. Check curtailment, storage or generator dispatch.')
 	if issues and logger:
 		message = f'{mg} generator {name} cannot follow the simulated outage dispatch. ' + ' '.join(issues)
-		if os.path.exists('user_warnings.txt'):
-			with open('user_warnings.txt') as warnings:
-				if any(line.rstrip() == message for line in warnings):
-					return
-		microgridup._warn_user(message, logger)
+		_warn_once(message, logger)
+
+
+def _warn_once(message, logger):
+	if os.path.exists('user_warnings.txt'):
+		with open('user_warnings.txt') as warnings:
+			if any(line.rstrip() == message for line in warnings):
+				return
+	microgridup._warn_user(message, logger)
 
 
 def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_length, fossil_kw_ratings, vsource_kw_ratings, year, rengen_mgs, storage_proportional_loadshapes, batt_kwh_ratings, rengen_proportional_loadshapes, logger):
@@ -912,6 +939,23 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 		if logger:
 			logger.warning(msg)
 		return fossil_outage_kwh, diesel_dict, natural_gas_dict, fossil_traces, batt_cycles, glc_traces
+	# Resolve exact equipment names. A bus such as 1 is not the owner of
+	# leadgen_10, and an existing generator can form an island at another bus.
+	owners = {}
+	for mg, spec in microgrids.items():
+		for meter in spec.get('loads', ()):
+			owners['monload', meter.casefold()] = mg
+		for device in spec.get('gen_obs_existing', ()):
+			owners['mongenerator', device.casefold()] = mg
+		for kind in ('battery', 'wind', 'solar', 'fossil'):
+			owners['mongenerator', f"{kind}_{spec['gen_bus']}".casefold()] = mg
+		for source in vsource_kw_ratings.get(mg, {}):
+			owners['monvsource', source.casefold()] = mg
+			owners['unknown', 'line.line_for_' + source.casefold()] = mg
+		switch = microgridup_validation._microgrid_switch(spec)
+		if switch:
+			for kind in ('line', 'transformer'):
+				owners['unknown', f'{kind}.{switch}'.casefold()] = mg
 	# Loop through objects in circuit by monitor
 	for monitor_name_phases in gen_data['Name'].unique(): # The 'Name' column in the csvs is usually something like 'monvsource-leadgen_634_air_control.1.2.3'. Break it up to clearly access parts at a time.
         # Separate monitor label.
@@ -922,24 +966,13 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			monitor = 'unknown'
 			name_phases = monitor_name_phases
 		# Separate phases.
-		name, phases = remove_trailing_numbers(name_phases)
+		name = name_phases
+		if (monitor, name.casefold()) not in owners:
+			name, _ = remove_trailing_numbers(name_phases)
 		# If object is a generator, name will start with 'solar_', 'wind_', or 'fossil_'. If object is a vsource, name may start with 'leadgen_', or it may not in which case it is merely a vsource.
 		generator_type = get_generator_type(monitor, name) # E.g. leadgen, 634_air_control. Returns None if object is not a generator. 
 
-		# Set appropriate legend group based on microgrid.
-		legend_group = 'Not_in_MG'
-		for key in microgrids:
-			try:
-				if microgrids[key]['gen_bus'] in name or name in microgrids[key]['loads'] or name in microgrids[key].get('gen_obs_existing', ()):
-					legend_group = key
-					break
-			except Exception:
-				msg = f'Unable to set a legend group for {name}. Skipping.'
-				print(msg)
-				if logger:
-					logger.warning(f'Unable to set a legend group for {name}. Skipping.')
-				continue
-
+		legend_group = owners.get((monitor, name.casefold()), 'Not_in_MG')
 		frame = gen_data[gen_data['Name'] == monitor_name_phases]
 		is_switch = 'Type' in frame and frame['Type'].eq('Switch').all()
 		if is_switch:
@@ -1520,8 +1553,9 @@ def _leadgen_objects(generator):
 	# to retain the feeder's 120-degree displacement and phase-to-neutral kV.
 	# A single-phase wye generator uses its phase-to-neutral rating directly.
 	# Existing delta generators can have an extra explicit line terminal.
-	terminals = phases + int(phases < 3 and generator.get('conn', '').startswith('d'))
-	nodes = [n for n in nodes[:terminals] if n != '0'] or [str(i + 1) for i in range(phases)]
+	delta = generator.get('conn', '').lower() in ('d', 'delta', 'll')
+	terminals = min(3, phases + int(delta or (phases == 1 and len(nodes) == 2)))
+	nodes = [n for n in nodes[:terminals] if n != '0'] or [str(i + 1) for i in range(terminals)]
 	source_bus = f'bus_for_leadgen_{bus}'
 	source = {
 		'!CMD': 'new', 'object': f'vsource.leadgen_{bus}', 'basekv': str(kv),
@@ -1537,6 +1571,47 @@ def _leadgen_objects(generator):
 		'bus2': source_bus + '.' + '.'.join(source_nodes),
 	}
 	return switch, source
+
+
+def _complete_source_monitors(prefix, return_monitors, kva_ratings, outage_length, logger):
+	"""Include both live terminals in the lead generator's signed power."""
+	if not return_monitors and not kva_ratings:
+		return
+	path = Path(f'{prefix}_source.csv')
+	sources = pd.read_csv(path)
+	for n in (1, 2, 3):
+		# The current reference direction is into the source, as for real power.
+		angle = np.deg2rad(sources[f'VAngle{n}'] - sources[f'IAngle{n}'])
+		sources[f'Q{n}(kvar)'] = -sources[f'V{n}'] * sources[f'I{n}'] * np.sin(angle) / 1000
+	outage = slice(24, 24 + outage_length)
+	for name, monitor in return_monitors.items():
+		# OpenDSS prefixes monitor exports with the active circuit name.
+		# Each export has a unique name so reruns cannot reuse stale samples.
+		files = list(Path.cwd().glob(f'*{monitor}*.csv'))
+		if len(files) != 1:
+			raise ValueError(f'Missing or ambiguous return terminal monitor for {name}.')
+		second = pd.read_csv(files[0])
+		files[0].unlink()
+		rows = sources.index[sources['Name'] == 'monvsource-' + name][outage]
+		second = second.iloc[outage]
+		if len(rows) != outage_length or not np.array_equal(sources.loc[rows, 'hour'], second['hour']):
+			raise ValueError(f'Incomplete return terminal monitor for {name}.')
+		# The lead switch is open outside the outage. Its return leg is node 2.
+		sources.loc[rows, 'P2(kW)'] = -second['P1 (kW)'].to_numpy()
+		sources.loc[rows, 'Q2(kvar)'] = -second['Q1 (kvar)'].to_numpy()
+	sources.to_csv(path, index=False)
+	# A voltage source has no alternator limit. Check only explicit ratings,
+	# without assuming a power factor or altering the simulated dispatch.
+	for name, (mg, rating) in kva_ratings.items():
+		frame = sources[sources['Name'] == 'monvsource-' + name].iloc[outage]
+		kw = frame[['P1(kW)', 'P2(kW)', 'P3(kW)']].sum(axis=1)
+		kvar = frame[['Q1(kvar)', 'Q2(kvar)', 'Q3(kvar)']].sum(axis=1)
+		kva = np.hypot(kw, kvar)
+		over = kva[kva > rating + max(1e-3, rating * 1e-4)]
+		if len(over):
+			_warn_once(f'{mg} generator {name} exceeded the {rating:g} kVA rating in {len(over)} outage '
+				f'{"hour" if len(over) == 1 else "hours"}. Peak apparent power was {over.max():.2f} kVA. '
+				'Check reactive demand and generator capability.', logger)
 
 
 def _shed_loads(tree, names, critical, start, end):
@@ -1629,6 +1704,8 @@ def play(data, outage_start, outage_length, logger):
 	year = int(data['REOPT_INPUTS']['year'])
 	# Initialize dict of vsource ratings 
 	vsource_kw_ratings = defaultdict(dict)
+	return_monitors = {}
+	kva_ratings = {}
 	# Initialize dict of rengen mg labels and data.
 	rengen_mgs = {}
 	# Keep track of any renewable-only microgrids.
@@ -1639,7 +1716,7 @@ def play(data, outage_start, outage_length, logger):
 	# Add per-microgrid objects, edits and actions.
 	for mg_name, mg in microgrids.items():
 		# - Have all microgrids switch out of the circuit during fault.
-		switch_name = mg['switch']
+		switch_name = microgridup_validation._microgrid_switch(mg)
 		# HACK: we don't store whether the switch is a line or transformer in the microgrid dict, so make a best guess
 		switch_type = get_obj_by_name(switch_name, dssTree, cmd='new')['object'].split('.')[0]
 		actions[actions_outage_start] += f'''
@@ -1649,12 +1726,8 @@ def play(data, outage_start, outage_length, logger):
 			close object={switch_type}.{switch_name} term=1
 		'''
 		# Get all microgrid fossil units, sorted by size
-		gen_bus = mg['gen_bus']
-		all_mg_fossil = [
-			ob for ob in dssTree
-			if ob.get('bus1','x.x').split('.')[0].lower() == gen_bus.lower()
-			and 'generator.fossil' in ob.get('object', '')
-		]
+		all_mg_fossil = [ob for ob in _island_devices(mg, dssTree)
+			if ob['object'].startswith('generator.fossil') and float(ob.get('kw', 0)) > 0]
 		all_mg_fossil.sort(key=lambda x:float(x.get('kw')))
 		# Insert a vsource for the largest fossil unit in each microgrid.
 		if len(all_mg_fossil) > 0: # i.e. if we have a fossil generator
@@ -1664,7 +1737,17 @@ def play(data, outage_start, outage_length, logger):
 			big_gen_index = dssTree.index(big_gen_ob)
 			switch, source = _leadgen_objects(big_gen_ob)
 			line_name = switch['object']
-			vsource_kw_ratings[mg_name][source['object'].split('.', 1)[1]] = big_gen_ob.get("kw")
+			name = source['object'].split('.', 1)[1]
+			vsource_kw_ratings[mg_name][name] = big_gen_ob.get("kw")
+			if 'kva' in big_gen_ob:
+				kva_ratings[name] = (mg_name, float(big_gen_ob['kva']))
+			if 'bus2' in source:
+				# OMF monitors terminal 1. A single-phase line-to-line source
+				# has a live return, so measure terminal 2 before reclosing.
+				monitor = 'mgu_return_' + uuid4().hex
+				return_monitors[name] = monitor
+				actions[1] += f"new object=monitor.{monitor} element={source['object']} terminal=2 mode=1 ppolar=no\n"
+				actions[actions_outage_end] = f'export monitors {monitor}\n' + actions[actions_outage_end]
 			dssTree[big_gen_index:big_gen_index + 1] = [switch, source]
 			# Disable the new lead gen by default.
 			actions[1] += f'''
@@ -1699,7 +1782,9 @@ def play(data, outage_start, outage_length, logger):
 			rengen_mgs[mg_name] = {"All loads loadshapes during outage (kw)":list(all_loads_shapes_kw[outage_start:outage_end]),
 			"All rengen loadshapes during outage (kw)":list(all_rengen_shapes[outage_start:outage_end]),
 			"Cumulative battery loadshape during outage (kw)":list(-new_batt_loadshape),
-			"Surplus rengen":total_surplus}
+			"Surplus rengen":total_surplus,
+			"storage_kw":compute_result['storage_kw'],
+			"renewable_kw":compute_result['renewable_kw']}
 	# print("vsource_kw_ratings",vsource_kw_ratings)
 	# print("rengen_mgs",rengen_mgs)
 	# Additional calcv to make sure the simulation runs.
@@ -1710,6 +1795,11 @@ def play(data, outage_start, outage_length, logger):
 	dssConvert.treeToDss(new_dss_tree, 'circuit_control.dss')
 	# Precompute element to mg mapping to be used for speedy lookup later.
 	element_to_mg = precompute_mg_element_mapping('circuit_control.dss', microgrids, logger)
+	# Explicit generation assignments take precedence over graph traversal,
+	# which can include equipment below another island's open switch.
+	for mg_name, mg in microgrids.items():
+		for device in _island_devices(mg, new_dss_tree):
+			element_to_mg[device['object'].partition('.')[2]] = mg_name
 	# Run the simulation.  can hang, so wait at most 4 minutes for it to complete
 	FPREFIX = 'timezcontrol'
 	clear_optional_monitors(FPREFIX)
@@ -1722,6 +1812,7 @@ def play(data, outage_start, outage_length, logger):
 		filePrefix=FPREFIX
 	)
 	normalize_monitors(FPREFIX, new_dss_tree)
+	_complete_source_monitors(FPREFIX, return_monitors, kva_ratings, outage_length, logger)
 	if os.path.exists(f'{FPREFIX}_gen.csv') or os.path.exists(f'{FPREFIX}_source.csv'):
 		# Merge gen and source csvs for plotting fossil loading percentages
 		inputs = [name for name in (f'{FPREFIX}_gen.csv', f'{FPREFIX}_source.csv') if os.path.exists(name)]
