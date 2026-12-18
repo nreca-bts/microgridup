@@ -57,7 +57,7 @@ class ProjectWriteTests(unittest.TestCase):
 		return self.client.post('/uploadDss', data=dict(MODEL_DIR=name, onEditFlow='true',
 			BASE_DSS_NAME=(BytesIO(circuit), 'circuit.dss')))
 
-	def test_run_owns_staged_inputs_and_project_until_worker_finishes(self):
+	def pause_worker(self):
 		ready, resume = multiprocessing.Event(), multiprocessing.Event()
 		process = multiprocessing.Process
 
@@ -71,6 +71,10 @@ class ProjectWriteTests(unittest.TestCase):
 		self.addCleanup(self.worker.join, 10)
 		self.addCleanup(resume.set)
 		self.assertTrue(ready.wait(15))
+		return response, resume
+
+	def test_run_owns_staged_inputs_and_project_until_worker_finishes(self):
+		_, resume = self.pause_worker()
 		with patch.object(gui.multiprocessing, 'Process') as other:
 			self.assertEqual(self.submit(999).status_code, 409)
 			other.assert_not_called()
@@ -95,12 +99,33 @@ class ProjectWriteTests(unittest.TestCase):
 		self.assertEqual(self.client.post('/wizard_to_dss', data=wizard).status_code, 200)
 		self.assertEqual(self.client.post('/duplicate', json={'project': 'west', 'new_name': 'copy'}).status_code, 200)
 
+	def test_starting_worker_hides_the_previous_result_until_the_run_starts(self):
+		(self.project / 'logs.log').write_text('old run')
+		response, resume = self.pause_worker()
+		# The worker still owns the project, but hasn't opened the run marker yet.
+		self.assertEqual(self.client.get('/get_logs/west').get_json(), {'logs': []})
+		with self.subTest(previous='complete'):
+			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+			self.assertEqual(self.client.get(response.location).status_code, 200)
+		(self.project / '0crashed.txt').touch()
+		with self.subTest(previous='crashed'):
+			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+		self.project.rename(self.root / 'saved')
+		with self.subTest(previous='new'):
+			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+			self.assertEqual(self.client.get(response.location).status_code, 200)
+		resume.set()
+		self.worker.join(10)
+		self.assertEqual(self.worker.exitcode, 0)
+		self.assertEqual(self.client.get('/check_status/west').status_code, 404)
+
 	def test_copy_reserves_its_destination_before_publishing_it(self):
 		copytree = gui.shutil.copytree
 		during_copy = []
 
 		def copy(source, target):
 			with gui.app.app_context():
+				self.assertEqual(self.client.get('/check_status/west').get_json()['status'], 'complete')
 				during_copy.append(self.upload('copy').status_code)
 			return copytree(source, target)
 

@@ -124,7 +124,10 @@ class _ProjectRun:
 
 	def __call__(self, data):
 		with self.lock:
-			microgridup.main(data)
+			try:
+				microgridup.main(data)
+			finally:
+				self.lock.truncate(0)
 
 
 @app.before_request
@@ -157,6 +160,7 @@ def _reserve_projects():
 		g.project_locks[name] = lock
 		try:
 			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			lock.truncate(0)  # Discard any launch flag left by a killed worker.
 		except BlockingIOError:
 			return jsonify(message=f'Project "{name}" is busy. Wait until it finishes before changing it.'), 409
 
@@ -172,7 +176,7 @@ def _release_projects(error):
 def get_logs(model_name):
     # Read the logs from the corresponding log file.
     log_file = os.path.join(microgridup.PROJ_DIR, model_name, 'logs.log')
-    if os.path.exists(log_file):
+    if os.path.exists(log_file) and not _starting_run(Path(microgridup.PROJ_DIR, model_name)):
         with open(log_file, 'r') as file:
             logs = file.readlines()
     else:
@@ -250,7 +254,29 @@ def rfile(project, filename):
 def rnested_file(project, subfolder, filename):
 	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project, subfolder), filename)
 
+def _starting_run(directory):
+	"""The GUI handed off this project, but main has not published its run marker."""
+	if (directory / '0running.txt').is_file():
+		return False
+	try:
+		with (Path(microgridup.MGU_DIR) / 'uploads' / f'.project-{directory.name}').open('rb') as lock:
+			if lock.read() != b'run':
+				return False
+			# An upload or duplicate holds an unmarked lock. A failed launch
+			# can leave a flag behind but cannot keep its lock after exit.
+			import fcntl
+			try:
+				fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+			except BlockingIOError:
+				return True
+	except FileNotFoundError:
+		pass
+	return False
+
+
 def _project_status(directory):
+	if _starting_run(directory):
+		return 'starting'
 	if not directory.is_dir():
 		return None
 	if (directory / '0crashed.txt').is_file():
@@ -272,7 +298,7 @@ def load(project):
 		return redirect(f'/data/projects/{project}/output_final.html')
 	if status == 'incomplete':
 		return 'This project has no active run or completed report. Check the saved inputs using Edit on the home page.', 409
-	return render_template('template_in_progress.html', model_name=project, in_data=_saved_inputs(directory), crashed=status == 'crashed')
+	return render_template('template_in_progress.html', model_name=project, in_data={} if status == 'starting' else _saved_inputs(directory), crashed=status == 'crashed')
 
 
 @app.route('/check_status/<project>')
@@ -282,7 +308,7 @@ def check_status(project):
 		return jsonify(message='Project not found.'), 404
 	if status == 'complete':
 		return jsonify(status=status, url=f'/data/projects/{project}/output_final.html')
-	return jsonify(status=status)
+	return jsonify(status='in_progress' if status == 'starting' else status)
 
 
 @app.route('/edit/<project>')
@@ -758,8 +784,15 @@ def run():
 	del data['mgParameterOverrides']
 	del data['PARTITION_PARAMS']
 	# Kickoff the run
-	new_proc = multiprocessing.Process(target=_ProjectRun(g.project_locks[model_name]), args=(data,))
-	new_proc.start()
+	lock = g.project_locks[model_name]
+	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=(data,))
+	lock.write(b'run')
+	lock.flush()
+	try:
+		new_proc.start()
+	except Exception:
+		lock.truncate(0)
+		raise
 	# Redirect to home after waiting a little for the file creation to happen.
 	time.sleep(5)
 	return redirect(f'/load/{model_name}')
