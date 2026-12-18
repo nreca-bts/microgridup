@@ -947,9 +947,19 @@ def _existing_generation_credits(reopt_dirname, output, battery_kw, battery_kwh,
 	"""Gross and after-incentive credits for variable costs REopt charged for reused equipment."""
 	if not (battery_kw or battery_kwh or wind_kw):
 		return 0, 0
-	kw_rate = output.get('batteryPowerCost1', 0)
-	kwh_rate = output.get('batteryCapacityCost1', 0)
-	wind_rate = output.get('windCost1', 0)
+	# Match the capital breakdown when OMF omits a unit price. Use the
+	# configured rate only for a missing field, preserving explicit zeros.
+	configured = {}
+	if path.isfile(f'{reopt_dirname}/allInputData.json'):
+		with open(f'{reopt_dirname}/allInputData.json') as file:
+			configured = json.load(file)
+
+	def rate(key):
+		return float(output.get(f'{key}1', configured.get(key, 0)))
+
+	kw_rate = rate('batteryPowerCost')
+	kwh_rate = rate('batteryCapacityCost')
+	wind_rate = rate('windCost')
 	gross = battery_kw * kw_rate + battery_kwh * kwh_rate + wind_kw * wind_rate
 	# Prefer the optimizer's actual tax and incentive treatment. Older saved
 	# projects may only have the configured investment tax credits available.
@@ -960,15 +970,12 @@ def _existing_generation_credits(reopt_dirname, output, battery_kw, battery_kwh,
 	scenario = inputs.get('s', {})
 	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
 	financial = scenario.get('financial', {})
-	battery_factor = 1 - output.get('batteryItcFraction1', 0)
+	battery_factor = 1 - float(output.get('batteryItcFraction1', configured.get('batteryItcPercent', 0)))
 	net_kw = _storage_upfront_rate(storage, financial, 'kw', 'inverter_replacement_year', kw_rate * battery_factor)
 	net_kwh = _storage_upfront_rate(storage, financial, 'kwh', 'battery_replacement_year', kwh_rate * battery_factor)
 	net_wind = inputs.get('cap_cost_slope', {}).get('Wind')
 	if wind_kw and not isinstance(net_wind, (int, float)):
-		wind_itc = 0
-		if path.isfile(f'{reopt_dirname}/allInputData.json'):
-			with open(f'{reopt_dirname}/allInputData.json') as file:
-				wind_itc = float(json.load(file).get('windItcPercent', 0))
+		wind_itc = float(configured.get('windItcPercent', 0))
 		net_wind = wind_rate * (1 - wind_itc)
 	net = battery_kw * net_kw + battery_kwh * net_kwh + (wind_kw * net_wind if wind_kw else 0)
 	# Rounding and older outputs must never wipe out unrelated microgrid hardware costs.
