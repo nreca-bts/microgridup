@@ -119,6 +119,20 @@ class ReoptCacheTests(unittest.TestCase):
 		sleep.assert_called_once_with(2)
 
 	@patch('time.sleep')
+	def test_wind_processing_failure_retries_without_changing_resource(self, sleep):
+		def solve(directory):
+			if self.solver.call_count == 2:
+				return write_solved_profiles(directory)
+			Path(directory, 'stderr.txt').write_text(
+				'Error occurred when calling Wind Toolkit: HTTP.Exceptions.StatusError(400, "GET",\n'
+				'│ {"status":400,"errors":["Data processing failure."]}\nERROR: LoadError: nothing')
+
+		self.solver.side_effect = solve
+		self.run_island()
+		self.assertEqual(self.solver.call_count, 2)
+		sleep.assert_called_once_with(2)
+
+	@patch('time.sleep')
 	def test_persistent_timeout_names_the_service_and_stops(self, sleep):
 		def timeout(directory):
 			Path(directory, 'stderr.txt').write_text(
@@ -133,6 +147,7 @@ class ReoptCacheTests(unittest.TestCase):
 	def test_solver_or_input_errors_are_not_retried(self):
 		for message, result in [('ERROR: infeasible', False),
 			('Error occurred when calling PVWatts: invalid location', False),
+			('Error occurred when calling Wind Toolkit: HTTP.Exceptions.StatusError(400, "invalid location")', False),
 			('Error occurred when calling PVWatts: HTTP.Exceptions.TimeoutError(10)', True)]:
 			with self.subTest(message=message):
 				def fail(directory):

@@ -43,12 +43,17 @@ runs:
     - name: REopt design checks
       if: inputs.group != 'lehigh'
       shell: bash
-      run: docker run --rm mguim -m tests.smoke design
+      # Julia HTTP exceptions can contain the complete weather request URL.
+      run: |
+        set -o pipefail
+        docker run --rm mguim -m tests.smoke design 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
     - name: Full backend scenarios
       shell: bash
       env:
         GROUP: ${{ inputs.group }}
-      run: docker run --rm mguim -m tests.backend_full "$GROUP"
+      run: |
+        set -o pipefail
+        docker run --rm mguim -m tests.backend_full "$GROUP" 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
     - name: Wait for a successful response from the GUI
       if: inputs.group != 'mackelroy'
       shell: bash

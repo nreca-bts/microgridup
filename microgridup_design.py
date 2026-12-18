@@ -357,8 +357,8 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	return True
 
 
-def _solar_timeout(folder):
-	"""Look for a solar HTTP timeout during either REopt input construction."""
+def _retryable_resource_error(folder):
+	"""Recognize specific data service failures during either REopt input construction."""
 	try:
 		if (folder / 'results.json').exists():
 			# run_reopt catches the second lookup failure. OMF's stderr may
@@ -375,25 +375,32 @@ def _solar_timeout(folder):
 				return None
 	except (OSError, ValueError, KeyError, TypeError):
 		return None
-	for service in ('PVWatts', 'Solar Dataset Query API'):
+	if not isinstance(error, str):
+		return None
+	for service in ('PVWatts', 'Solar Dataset Query API', 'Wind Toolkit'):
 		message = f'Error occurred when calling {service}: HTTP.Exceptions.TimeoutError('
-		if isinstance(error, str) and message in error:
-			return service
+		if message in error:
+			return f'{service} timed out'
+	# Wind Toolkit also uses 400 for invalid inputs. Only retry its explicit
+	# processing failure, never a generic bad request or unsupported location.
+	if ('Error occurred when calling Wind Toolkit: HTTP.Exceptions.StatusError(400,' in error
+			and '"Data processing failure."' in error):
+		return 'Wind Toolkit reported a data processing failure'
 	return None
 
 
 def _run_reopt_model(directory, logger):
-	"""Retry only failed solar lookups. Keep result validation with each caller."""
+	"""Retry only failed resource lookups. Keep result validation with each caller."""
 	folder = Path(directory)
 	# OMF records Julia failures in stderr.txt and resets it on each run.
 	__neoMetaModel__.runForeground(directory)
 	for delay in (2, 5):
 		if (folder / 'allOutputData.json').exists():
 			return
-		service = _solar_timeout(folder)
-		if not service:
+		detail = _retryable_resource_error(folder)
+		if not detail:
 			return
-		logger.warning('%s timed out in %s. Retrying in %s seconds.', service, directory, delay)
+		logger.warning('%s in %s. Retrying in %s seconds.', detail, directory, delay)
 		time.sleep(delay)
 		__neoMetaModel__.runForeground(directory)
 
@@ -1002,9 +1009,9 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
 			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
-	service = _solar_timeout(Path(reopt_dirname))
-	if service:
-		raise ReoptRunError(f'{service} timed out while fetching solar data for {reopt_dirname}.')
+	detail = _retryable_resource_error(Path(reopt_dirname))
+	if detail:
+		raise ReoptRunError(f'{detail} while fetching resource data for {reopt_dirname}.')
 	# OMF can fail reading missing outputs after REopt has written a more specific error.
 	try:
 		with open(f'{reopt_dirname}/results.json') as f:
