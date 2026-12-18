@@ -115,3 +115,16 @@ class MeterProfileTests(unittest.TestCase):
 			dss.Solution.Solve()
 			dss.Loads.Name('clinic')
 			self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+
+	def test_initial_kvar_before_kw_uses_native_load_power_factor(self):
+		Path('base.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=mg\n'
+			'new load.clinic bus1=mg phases=3 kv=4.16 kvar=75 kw=100\n')
+		dss.Text.Command(f'redirect "{Path("base.dss").resolve()}"')
+		dss.Solution.Solve()
+		dss.Loads.Name('clinic')
+		ratio = dss.Loads.kvar() / dss.Loads.kW()
+		_make_full_dss(MappingProxyType({'gen_obs_existing': []}), [], 'base.dss', 'built.dss')
+		dss.Text.Command(f'redirect "{Path("built.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		self.check_power(ratio)

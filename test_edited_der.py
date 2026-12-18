@@ -205,3 +205,17 @@ class EditedDERTests(unittest.TestCase):
 		warnings = Path('user_warnings.txt').read_text()
 		self.assertIn('battery_mg differed', warnings)
 		self.assertIn('5.00 kW', warnings)
+
+	def test_initial_kvar_before_kw_uses_native_generator_power_factor(self):
+		self.assemble([
+			'new generator.solar_a_existing bus1=mg kv=12.47 kvar=75 kw=100',
+			'edit generator.solar_a_existing kw=50',
+		], ['solar_a_existing'], sizePV1=50, sizePVExisting1=50, powerPV1=[20] * 8760)
+		kw = self.power('generator.solar_a_existing')
+		kvar = -sum(dss.CktElement.Powers()[1::2])
+		self.assertAlmostEqual(kw, 20, delta=.01)
+		# Compare the replay to the power factor OpenDSS actually derived.
+		dss.Text.Command(f'redirect "{Path("circuit.dss").resolve()}"')
+		dss.Solution.Solve()
+		rated = self.power('generator.solar_a_existing')
+		self.assertAlmostEqual(kvar, -sum(dss.CktElement.Powers()[1::2]) * kw / rated, delta=.01)

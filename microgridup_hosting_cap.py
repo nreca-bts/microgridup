@@ -356,9 +356,29 @@ def _dispatch_tree(filename):
 	tree = []
 	assets = {}
 	loads = {}
+	ratings = None
 	for row in dssConvert.dssToTree(filename):
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
+		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
+		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):
+			# With kvar before kW, DSS uses the load's prior PF or the
+			# generator's prior kW. Resolve only these numeric fields in a
+			# private context so we need no hard-coded engine defaults.
+			if ratings is None:
+				# Creating a context can itself reset the working directory.
+				cwd = os.getcwd()
+				try:
+					ratings = dss.NewContext()
+					ratings.Basic.AllowChangeDir(False)
+				finally:
+					os.chdir(cwd)
+				ratings.Text.Command('new circuit.ratings')
+			kind = obj.partition('.')[0]
+			power = ' '.join(f'{k}={float(v)}' for k, v in row.items() if k in ('kw', 'kvar', 'pf'))
+			ratings.Text.Command(f'new {kind}.unit{len(tree)} bus1=sourcebus {power}')
+			del row['kvar']
+			row['pf'] = str(ratings.Loads.PF() if kind == 'load' else ratings.Generators.PF())
 		if obj.startswith('load.'):
 			if cmd == 'new':
 				loads[obj] = row
@@ -369,7 +389,7 @@ def _dispatch_tree(filename):
 				load = loads[obj]
 				# In a load edit, setting kW after kvar reselects the prior
 				# power factor. Only a subsequent kvar selects the kW/kvar pair.
-				if 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw'):
+				if early_kvar:
 					del row['kvar']
 				# Editing kW alone in DSS preserves the current power factor.
 				if 'kw' in row and 'kvar' not in row and 'kvar' in load:
