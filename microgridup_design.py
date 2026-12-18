@@ -2,6 +2,7 @@ import os, json, shutil, statistics, logging
 import requests
 from contextlib import contextmanager
 import tempfile
+from hashlib import sha256
 from types import MappingProxyType
 from pathlib import Path
 import jinja2 as j2
@@ -1117,17 +1118,18 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 	assert isinstance(data, MappingProxyType)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
-	if not Path('production_factor_series.csv').exists() or invalidate_cache:
-		shutil.rmtree('reopt_loadshapes', ignore_errors=True)
-		microgridDesign.new('reopt_loadshapes')
+	# Use private scratch space. 'loadshapes' is also a valid island name.
+	with tempfile.TemporaryDirectory(dir='.') as staging:
+		folder = str(Path(staging, 'profiles'))
+		microgridDesign.new(folder)
 		# - The load shape for production_factor_series.csv needs to be the same as for the microgrid(s) in order to use the same wind turbine size
 		#   class. This is tricky because technically different microgrids could have sufficiently different load shapes such that one microgrid could
 		#   use a smaller size class and another microgrid would use a larger size class, so which size class should production_factor_series.csv use?
 		#   For now, we just use whatever size class mg0 uses and assume all microgrids have similar load profiles (and thus, similar size classes)
 		#   - We could make use of multiprocessing if we had to for 4 simultaneous REopt runs
 		first_mg_name = list(data['MICROGRIDS'].keys())[0]
-		_set_allinputdata_load_shape_parameters(data, first_mg_name, 'reopt_loadshapes', logger)
-		with open('reopt_loadshapes/allInputData.json') as f:
+		_set_allinputdata_load_shape_parameters(data, first_mg_name, folder, logger)
+		with open(Path(folder, 'allInputData.json')) as f:
 			allInputData = json.load(f)
 		settings = _get_mg_specific_reopt_inputs(data, first_mg_name)
 		allInputData['maxRuntimeSeconds'] = settings['maxRuntimeSeconds']
@@ -1150,12 +1152,31 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		allInputData['dieselMax'] = 0
 		allInputData['batteryPowerMax'] = 0
 		allInputData['batteryCapacityMax'] = 0
-		with open('reopt_loadshapes/allInputData.json', 'w') as f:
+		# Reuse only a complete pair of profiles for the same requested
+		# location, calendar and effective load (which sets the turbine class).
+		profile_csv = Path('production_factor_series.csv')
+		stamp = profile_csv.with_suffix('.sha256')
+		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime')}
+		key = sha256(json.dumps(request, sort_keys=True).encode())
+
+		def fingerprint():
+			digest = key.copy()
+			digest.update(profile_csv.read_bytes())
+			return digest.hexdigest()
+
+		if not invalidate_cache and profile_csv.is_file() and stamp.is_file() and stamp.read_bytes() == fingerprint().encode():
+			return
+		stamp.unlink(missing_ok=True)
+		with open(Path(folder, 'allInputData.json'), 'w') as f:
 			json.dump(allInputData, f, indent=4)
-		_maybe_inject_wind_speed_fallback('reopt_loadshapes', lat, lon, logger)
-		__neoMetaModel__.runForeground('reopt_loadshapes')
+		_maybe_inject_wind_speed_fallback(folder, lat, lon, logger)
+		# The weather fallback can fill missing days with defaults. Such
+		# profiles still have 8760 values but must be retried next time.
+		weather_inputs = json.loads(Path(folder, 'allInputData.json').read_text())
+		complete = weather_inputs.get('windFallbackCalendarVersion') != 0
+		__neoMetaModel__.runForeground(folder)
 		try:
-			results = json.loads(Path('reopt_loadshapes/results.json').read_text())
+			results = json.loads(Path(folder, 'results.json').read_text())
 		except (OSError, ValueError) as exc:
 			logger.warning('Could not read REopt resource profiles: %s', exc)
 			results = {}
@@ -1172,9 +1193,13 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 					f'REopt did not provide a valid {technology} production profile. '
 					f'OpenDSS will use zero output for existing {technology} units that need a reference profile.', logger)
 				profile = np.zeros(8760)
+				complete = False
 			profiles[f'{technology.lower()}_production_factor_series'] = profile
-		pd.DataFrame(profiles).to_csv('production_factor_series.csv', index=False)
-		shutil.rmtree('reopt_loadshapes')
+		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
+		# Retry incomplete results on the next run. A zero-filled fallback
+		# must never silently replace missing renewable production for good.
+		if complete:
+			stamp.write_text(fingerprint())
 
 
 def apply_load_growth(immutable_data, logger):

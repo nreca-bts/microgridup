@@ -237,6 +237,71 @@ class ComparisonTests(unittest.TestCase):
 		self.assertTrue((profiles['wind_production_factor_series'] == 0).all())
 		self.assertIn('Wind', Path('user_warnings.txt').read_text())
 
+	def test_resource_cache_tracks_site_year_load_and_profile_contents(self):
+		def solve(folder):
+			result = {tech: {'production_factor_series': [.25] * 8760} for tech in ('PV', 'Wind')}
+			Path(folder, 'results.json').write_text(json.dumps(result))
+
+		def run():
+			design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, False)
+
+		with patch.object(design, '_maybe_inject_wind_speed_fallback'), \
+				patch.object(design.microgridup_hosting_cap, 'get_microgrid_coordinates', return_value=(38., -77.)) as coords, \
+				patch.object(design.__neoMetaModel__, 'runForeground', side_effect=solve) as model:
+			run()
+			run()
+			self.assertEqual(model.call_count, 1)
+			coords.return_value = (42., -71.)
+			run()
+			self.assertEqual(model.call_count, 2)
+			self.data['REOPT_INPUTS']['year'] += 1
+			run()
+			self.assertEqual(model.call_count, 3)
+			loads = pd.read_csv('loads.csv')
+			loads.iloc[0, :] = 1000
+			loads.to_csv('loads.csv', index=False)
+			run()
+			self.assertEqual(model.call_count, 4)
+			Path('production_factor_series.csv').write_text('truncated')
+			run()
+			self.assertEqual(model.call_count, 5)
+			self.assertEqual(len(pd.read_csv('production_factor_series.csv')), 8760)
+
+	def test_missing_weather_results_do_not_permanently_disable_renewables(self):
+		with patch.object(design, '_maybe_inject_wind_speed_fallback'), \
+				patch.object(design.__neoMetaModel__, 'runForeground') as model:
+			for _ in range(2):
+				design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, False)
+			self.assertEqual(model.call_count, 2)
+			self.assertIn('PV', Path('user_warnings.txt').read_text())
+
+	def test_incomplete_weather_fallback_is_retried_even_with_full_output_arrays(self):
+		def inject(folder, *args):
+			path = Path(folder, 'allInputData.json')
+			inputs = json.loads(path.read_text())
+			inputs['windFallbackCalendarVersion'] = 0
+			path.write_text(json.dumps(inputs))
+
+		def solve(folder):
+			result = {tech: {'production_factor_series': [.25] * 8760} for tech in ('PV', 'Wind')}
+			Path(folder, 'results.json').write_text(json.dumps(result))
+
+		with patch.object(design, '_maybe_inject_wind_speed_fallback', side_effect=inject), \
+				patch.object(design.__neoMetaModel__, 'runForeground', side_effect=solve) as model:
+			for _ in range(2):
+				design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, False)
+			self.assertEqual(model.call_count, 2)
+
+	def test_weather_run_preserves_island_named_loadshapes(self):
+		self.data['MICROGRIDS'] = {'loadshapes': self.data['MICROGRIDS']['mg0']}
+		saved = Path('reopt_loadshapes', 'results.json')
+		saved.parent.mkdir()
+		saved.write_text('{}')
+		with patch.object(design, '_maybe_inject_wind_speed_fallback'), \
+				patch.object(design.__neoMetaModel__, 'runForeground'):
+			design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, True)
+		self.assertEqual(saved.read_text(), '{}')
+
 	def test_overview_does_not_count_unused_capacity_as_negative_equipment(self):
 		overview = design._generation_overview(
 			dict(batteryKwExisting=99, batteryKwhExisting=407, solarExisting=100, windExisting=0, genExisting=0),
