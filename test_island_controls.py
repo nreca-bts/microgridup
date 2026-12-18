@@ -279,3 +279,52 @@ class IslandControlsTests(unittest.TestCase):
 		source = pd.read_csv('timezcontrol_source.csv')
 		lead = source[source.Name == 'monvsource-leadgen_pcc'].iloc[24]
 		self.assertAlmostEqual(sum(lead[f'P{i}(kW)'] for i in (1, 2, 3)), 50, delta=.02)
+
+	def storage_case(self, settings, commands, first_kw=0):
+		from microgridup_hosting_cap import _dispatch_tree
+		profile = ','.join(map(str, [first_kw / 10] + [0] * 25))
+		Path('case.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=site\n'
+			'new loadshape.demand npts=26 interval=1 useactual=yes mult=[' + '10,' * 25 + '10]\n'
+			f'new loadshape.store npts=26 interval=1 mult=[{profile}]\n'
+			'new load.critical bus1=site kv=4.16 kw=10 pf=1 yearly=demand\n'
+			f'new storage.battery_site bus1=site kv=4.16 kwrated=10 {settings} '
+			'%reserve=0 %effcharge=100 %effdischarge=100 %idlingkw=0 dispmode=follow yearly=store\n'
+			+ commands + 'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+		tree, _ = _dispatch_tree('case.dss')
+		balance = control.compute_manual_balance(25, 26, {'gen_bus': 'site', 'loads': ['critical']}, tree, self.logger)
+		replay = control.apply_manual_balance_to_tree(balance, tree, self.logger)
+		control.dssConvert.treeToDss(replay, 'replay.dss')
+		return balance, tree, replay
+
+	def stored_energy(self, filename):
+		import opendssdirect as dss
+		cwd = Path.cwd()
+		try:
+			engine = dss.NewContext()
+			engine.Basic.AllowChangeDir(False)
+			engine.Text.Command(f'redirect "{cwd / filename}"')
+			engine.Circuit.SetActiveElement('storage.battery_site')
+			return float(engine.Properties.Value('kwhstored'))
+		finally:
+			os.chdir(cwd)
+
+	def test_storage_balance_uses_the_last_energy_setting_in_opendss_order(self):
+		for settings, edit in [('kwhrated=10 kwhstored=10', '%stored=20'),
+				('kwhrated=10 %stored=20', 'kwhstored=10'), ('kwhrated=10 kwhstored=1', 'kwhrated=10')]:
+			with self.subTest(settings=settings, edit=edit):
+				result, _, _ = self.storage_case(settings, 'edit storage.battery_site ' + edit + '\n')
+				expected = self.stored_energy('case.dss')
+				self.assertEqual(result['initial_energy']['storage.battery_site'], expected)
+				self.assertEqual(result['storage_kw']['battery_site'], [expected])
+				self.assertEqual(control._outage_balance_summary(result), (10, int(expected < 10)))
+
+	def test_storage_warmup_cannot_be_reset_by_rating_or_switch_rows(self):
+		for edit in ('', 'edit storage.battery_site kv=4.16\n'):
+			with self.subTest(edit=edit):
+				result, before, after = self.storage_case('kwhstored=10 kwhrated=10',
+					'open storage.battery_site 1\nclose storage.battery_site 1\n' + edit, first_kw=2)
+				# One 2 kWh discharge precedes the 24-hour warm-up.
+				self.assertEqual(result['initial_energy']['storage.battery_site'], 8)
+				self.assertEqual(self.stored_energy('replay.dss'), 8)
+				self.assertEqual([ob for ob in before if ob['!CMD'] != 'new'], [ob for ob in after if ob['!CMD'] != 'new'])

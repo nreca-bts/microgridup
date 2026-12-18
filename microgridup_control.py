@@ -513,7 +513,16 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
             raise ValueError(f"Missing or invalid storage profile for {ob['object']}.")
         batt_obj_loadshape_names.append(name)
         cumulative_existing_batt_shapes += schedule * power
-        energy = float(ob.get('kwhstored', capacity * float(ob.get('%stored', 100)) / 100))
+        # DSS applies properties in order. Setting kWhRated refills the
+        # bank, even when an EDIT assigns the same capacity again.
+        energy = capacity
+        for key, value in ob.items():
+            if key == 'kwhrated':
+                energy = capacity
+            elif key == 'kwhstored':
+                energy = float(value)
+            elif key == '%stored':
+                energy = capacity * float(value) / 100
         reserve = capacity * float(ob.get('%reserve', 20)) / 100
         charge_eff = float(ob.get('%effcharge', 90)) / 100
         discharge_eff = float(ob.get('%effdischarge', 90)) / 100
@@ -576,7 +585,11 @@ def apply_manual_balance_to_tree(compute_result, dssTree, logger):
     new_dss_tree = [dict(ob) for ob in dssTree]
     for ob in new_dss_tree:
         key = ob.get('object', '')
-        if key in compute_result['initial_energy']:
+        if ob.get('!CMD', 'new') == 'new' and key in compute_result['initial_energy']:
+            # Assign the replay energy last, after the rating. OPEN, CLOSE
+            # and terminal EDIT rows must keep their original arguments.
+            ob.pop('%stored', None)
+            ob.pop('kwhstored', None)
             ob['kwhstored'] = str(compute_result['initial_energy'][key])
         if not key.startswith('loadshape.'):
             continue
