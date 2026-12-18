@@ -1684,6 +1684,35 @@ def _switch_actions(tree, faulted_lines, microgrids):
 	return ''.join(dssConvert.dssLines(opening)), ''.join(dssConvert.dssLines(closing))
 
 
+def _control_outage_report(microgrids, year, start, duration, logger):
+	"""Identify the single event applied to the feeder and any different sizing events."""
+	def timestamp(calendar, hour):
+		return (pd.Timestamp(int(calendar), 1, 1) + pd.Timedelta(hours=hour)).strftime('%Y-%m-%d %H:%M')
+
+	actual = timestamp(year, start)
+	unit = 'hour' if duration == 1 else 'hours'
+	report = f'<p>The control simulation starts the outage at {actual} for {duration} {unit} across all islands.</p>'
+	differences = []
+	for name in sorted(microgrids):
+		path = Path(f'reopt_{name}', 'allInputData.json')
+		if not path.is_file():
+			continue  # Standalone control simulation
+		inputs = json.loads(path.read_text())
+		if not {'outage_start_hour', 'outageDuration', 'year'} <= inputs.keys():
+			continue
+		design_start = timestamp(inputs['year'], int(inputs['outage_start_hour']) - 1)
+		design_duration = int(inputs['outageDuration'])
+		if (design_start, design_duration) != (actual, duration):
+			differences.append({'Island': name, 'REopt sizing outage start': design_start, 'Duration (h)': design_duration})
+	if differences:
+		message = (f'Control simulates one {duration}-hour outage beginning {actual}. '
+			'Some islands were sized for a different outage. See the Control tab for their sizing intervals.')
+		microgridup._warn_user(message, logger)
+		report += '<p>The following REopt sizing intervals differ from this simulation.</p>'
+		report += pd.DataFrame(differences).to_html(index=False, border=0)
+	return report
+
+
 def play(data, outage_start, outage_length, logger):
 	'''
 	Run a control simulation on circuit_plug_mgAll.dss
@@ -1881,6 +1910,7 @@ def play(data, outage_start, outage_length, logger):
 			</style>
 		</head>
 		<body style="margin:0px">'''
+	output_slug += _control_outage_report(microgrids, year, outage_start, outage_length, logger)
 	if os.path.isfile(f'{FPREFIX}_source_and_gen.csv.plot.html'):
 		output_slug += f'''
 			<iframe src="{FPREFIX}_source_and_gen.csv.plot.html"></iframe>'''
@@ -1893,8 +1923,6 @@ def play(data, outage_start, outage_length, logger):
 	if os.path.isfile(f'{FPREFIX}_source_and_gen.csv_battery_cycles.plot.html'):
 		output_slug += f'''
 			<iframe src="{FPREFIX}_source_and_gen.csv_battery_cycles.plot.html"></iframe>'''
-	output_slug += '''
-		</body>'''
 	print(f'Control microgrids count {len(microgrids)} and renewable count {len(rengen_fnames)}')
 	logger.warning(f'Control microgrids count {len(microgrids)} and renewable count {len(rengen_fnames)}')
 	if len(microgrids) != len(rengen_fnames):
@@ -1911,7 +1939,7 @@ def play(data, outage_start, outage_length, logger):
 	output_slug += f'<iframe src="{FPREFIX}_land_use_chart.html" style="height: 300px"></iframe>'
 	output_slug += f'<iframe src="{FPREFIX}_sizing_chart.html" style="height: 300px"></iframe>'
 	with open('output_control.html','w') as outFile:
-		outFile.write(output_slug)
+		outFile.write(output_slug + '</body>')
 	# Undo directory change.
 	os.chdir(curr_dir)
 

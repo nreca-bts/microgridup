@@ -212,3 +212,27 @@ class IslandControlsTests(unittest.TestCase):
 		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
 		self.assertAlmostEqual(summary.loc[0, 'Minimum phase voltage (pu)'], np.sqrt(3)/2, delta=.001)
 		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, delta=.001)
+
+	def test_outage_report_distinguishes_the_simulated_interval_from_sizing(self):
+		# REopt sized for the last two hours of a leap-year profile.
+		folder = Path('reopt_mg')
+		folder.mkdir()
+		(folder / 'allInputData.json').write_text('{"year": 2020, "outage_start_hour": 8759, "outageDuration": 2}')
+		self.run_island([25, 26], 'new object=generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n', [])
+		report = Path('output_control.html').read_text()
+		self.assertIn('2017-01-02 00:00', report)
+		self.assertIn('2020-12-30 22:00', report)
+		self.assertIn('REopt', report)
+		self.assertIn('sizing', Path('user_warnings.txt').read_text())
+
+	def test_matching_control_and_sizing_hours_are_not_flagged(self):
+		folder = Path('reopt_mg')
+		folder.mkdir()
+		(folder / 'allInputData.json').write_text('{"year": 2017, "outage_start_hour": 25, "outageDuration": 2}')
+		self.run_island([25, 26], 'new object=generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n', [])
+		report = Path('output_control.html').read_text()
+		self.assertIn('2017-01-02 00:00', report)
+		self.assertIn('2 hours', report)
+		self.assertNotIn('REopt sizing', report)
+		if Path('user_warnings.txt').is_file():
+			self.assertNotIn('sizing intervals', Path('user_warnings.txt').read_text())
