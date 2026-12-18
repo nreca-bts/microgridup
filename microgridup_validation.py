@@ -384,19 +384,21 @@ def raise_for_invalid_gen_buses(MICROGRIDS, omd):
 	:type omd: dict
 	:rtype: None
 	'''
-	omd_by_name = {ob.get('name'): ob for ob in omd.values() if ob.get('name')}
-	buses = {name: ob for name, ob in omd_by_name.items() if ob.get('object') == 'bus'}
+	buses = {ob['name']: ob for ob in omd.values() if ob.get('object') == 'bus'}
+	load_parents = {ob['name']: str(ob['parent']).split('.')[0] for ob in omd.values()
+		if ob.get('object') == 'load' and ob.get('parent')}
 	G, edges_by_name = _circuit_graph(omd)
 	substations = _substation_buses(omd, G)
 	islands = _outage_islands(MICROGRIDS, G, edges_by_name)
-	shared_loads = {load for load, mg_names in _microgrids_by_load(MICROGRIDS).items() if len(mg_names) > 1}
+	owners = {}
+	assets = {}
 	problems = []
 	for mg_name, mg in MICROGRIDS.items():
 		loads = set(mg.get('loads', []))
 		gen_bus = mg.get('gen_bus')
 		if gen_bus not in buses:
 			msg = f'Microgrid "{mg_name}": the generation bus "{gen_bus}" is not a bus in the circuit.'
-			load_buses = {str(omd_by_name[load]['parent']).split('.')[0] for load in loads if omd_by_name.get(load, {}).get('parent')}
+			load_buses = {load_parents[load] for load in loads if load in load_parents}
 			# - form_microgrids() falls back to the microgrid's first load or generator when its loads are on more than one bus
 			if (gen_bus in loads or gen_bus in mg.get('gen_obs_existing', [])) and len(load_buses) > 1:
 				msg += f' Its loads are on more than one bus ({_name_list(load_buses)}), so a generation bus can\'t be chosen automatically. Enter one in the microgrid\'s Gen Bus input.'
@@ -407,14 +409,28 @@ def raise_for_invalid_gen_buses(MICROGRIDS, omd):
 			problems.append(f'Microgrid "{mg_name}": the generation bus "{gen_bus}" has no coordinates in the circuit file, and REopt needs them for the site location.')
 		elif not _switch_problem(mg_name, mg, G, edges_by_name, substations):
 			island = nx.node_connected_component(islands, gen_bus) if gen_bus in islands else {gen_bus}
-			# - Shared loads have their own error
-			unreachable = loads - island - shared_loads
+			unreachable = {load for load in loads if ('load', load) not in island}
 			if unreachable:
 				problems.append(
 					f'Microgrid "{mg_name}": when the microgrids\' switches open, {_name_list(unreachable)} can\'t be reached from the generation bus '
 					f'"{gen_bus}". Choose a generation bus on the microgrid\'s side of its switch "{_microgrid_switch(mg)}" that no other microgrid\'s switch '
 					'cuts off.'
 				)
+			# Independent REopt designs must describe separate electrical islands,
+			# even when the load lists or the names of the switches differ.
+			owner = owners.setdefault(frozenset(island), mg_name)
+			if owner != mg_name:
+				problems.append(f'Microgrids "{owner}" and "{mg_name}" remain on the same island with all switches open. '
+					'Combine them or choose switches that separate them.')
+			for asset in mg.get('gen_obs_existing', []):
+				key = asset.casefold()
+				if key in assets:
+					problems.append(f'Existing equipment "{asset}" was assigned twice (in "{assets[key]}" and "{mg_name}"). '
+						'Assign it only once.')
+				elif not any((kind, asset) in island for kind in ('generator', 'storage')):
+					problems.append(f'Microgrid "{mg_name}": "{asset}" must be an existing generator or battery '
+						f'that is connected to bus "{gen_bus}" after all microgrid switches open.')
+				assets[key] = mg_name
 	_raise_problems('The microgrids can\'t be run as defined:', problems)
 
 
@@ -430,12 +446,11 @@ def get_outside_load_warnings(MICROGRIDS, omd):
 	:return: warning messages for the user
 	:rtype: list
 	'''
-	omd_by_name = {ob.get('name'): ob for ob in omd.values() if ob.get('name')}
-	buses = {name: ob for name, ob in omd_by_name.items() if ob.get('object') == 'bus'}
+	buses = {ob['name'] for ob in omd.values() if ob.get('object') == 'bus'}
 	G, edges_by_name = _circuit_graph(omd)
 	substations = _substation_buses(omd, G)
 	islands = _outage_islands(MICROGRIDS, G, edges_by_name)
-	all_loads = {name for name, ob in omd_by_name.items() if ob.get('object') == 'load' and name in islands}
+	all_loads = {ob['name'] for ob in omd.values() if ob.get('object') == 'load'}
 	loads_in_microgrids = set(_microgrids_by_load(MICROGRIDS))
 	warnings = []
 	for mg_name, mg in MICROGRIDS.items():
@@ -443,7 +458,7 @@ def get_outside_load_warnings(MICROGRIDS, omd):
 		if gen_bus not in buses or _switch_problem(mg_name, mg, G, edges_by_name, substations):
 			continue
 		island = nx.node_connected_component(islands, gen_bus) if gen_bus in islands else {gen_bus}
-		outside_loads = {load for load in island & all_loads if load.casefold() not in loads_in_microgrids}
+		outside_loads = {load for load in all_loads if ('load', load) in island and load.casefold() not in loads_in_microgrids}
 		if outside_loads:
 			warnings.append(
 				f'Microgrid "{mg_name}": loads that are in no microgrid ({_name_list(outside_loads)}) would be in this microgrid\'s island during an '
@@ -506,23 +521,23 @@ def _microgrids_by_load(MICROGRIDS):
 
 def _circuit_graph(omd):
 	'''
-	Build the circuit graph the way dssConvert.dss_to_networkx() does: lines and transformers are edges between buses, and loads, generators, etc.
-	hang off their parent bus. Phase suffixes (e.g. "675.1.2") are dropped so every reference to a bus meets at one node
+	Keep each parallel branch as a separate edge. Only buses use bare names.
+	A load called "675" must not electrically connect its parent to bus 675.
 
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
 	:return: the graph, and the edge of each line and transformer keyed by its name
 	:rtype: tuple
 	'''
-	G = nx.DiGraph()
+	G = nx.MultiDiGraph()
 	edges_by_name = {}
 	for ob in omd.values():
 		if 'from' in ob and 'to' in ob:
 			edge = (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
-			G.add_edge(*edge)
+			G.add_edge(*edge, key=ob.get('name'))
 			edges_by_name.setdefault(ob.get('name'), edge)
-		if 'name' in ob and 'parent' in ob and ob.get('object') not in ('circuit', 'vsource'):
-			G.add_edge(str(ob['parent']).split('.')[0], ob['name'])
+		if 'name' in ob and 'parent' in ob and ob.get('object') in ('load', 'generator', 'storage'):
+			G.add_edge(str(ob['parent']).split('.')[0], (ob['object'], ob['name']))
 	return G, edges_by_name
 
 
@@ -538,8 +553,15 @@ def _substation_buses(omd, G):
 	:return: the substation buses
 	:rtype: set
 	'''
-	source_buses = {str(ob.get('parent')).split('.')[0] for ob in omd.values() if ob.get('object') in ('circuit', 'vsource')}
-	substations = {n for n in source_buses if n in G and G.in_degree(n) == 0}
+	substations = set()
+	for ob in omd.values():
+		if ob.get('object') not in ('circuit', 'vsource') or not ob.get('parent'):
+			continue
+		bus = str(ob['parent']).split('.')[0]
+		# The main source remains the substation even if the first feeder
+		# element is written with its terminals reversed.
+		if bus in G and (ob['object'] == 'circuit' or ob.get('name') == 'source' or G.in_degree(bus) == 0):
+			substations.add(bus)
 	if not substations:
 		substations = {n for n in G.nodes() if G.in_degree(n) == 0 and G.out_degree(n) > 0}
 	return substations
@@ -565,11 +587,11 @@ def _switch_problem(mg_name, mg, G, edges_by_name, substations):
 		return f'Microgrid "{mg_name}": the switch "{switch}" is not a line or transformer in the circuit.'
 	# - Open only this microgrid's switch and see which of its loads can still reach a substation
 	opened = G.to_undirected()
-	opened.remove_edge(*edges_by_name[switch])
+	opened.remove_edge(*edges_by_name[switch], key=switch)
 	connected = set()
 	for substation in substations:
 		connected |= nx.node_connected_component(opened, substation)
-	still_connected = set(mg.get('loads', [])) & connected
+	still_connected = {load for load in mg.get('loads', []) if ('load', load) in connected}
 	if still_connected:
 		return (f'Microgrid "{mg_name}": opening switch "{switch}" leaves {_name_list(still_connected)} connected to the substation, so the microgrid '
 			'can\'t island. Choose a switch upstream of all of its loads (loads on different branches need a switch above the bus where the branches '
@@ -605,7 +627,7 @@ def _outage_islands(MICROGRIDS, G, edges_by_name):
 	'''
 	islands = G.to_undirected()
 	switches = {_microgrid_switch(mg) for mg in MICROGRIDS.values()}
-	islands.remove_edges_from([edges_by_name[s] for s in switches if s in edges_by_name])
+	islands.remove_edges_from((*edges_by_name[s], s) for s in switches if s in edges_by_name)
 	return islands
 
 ####################
@@ -663,7 +685,7 @@ def get_suggested_outage_locations(path_to_dss):
 	'''
 	omd = dssConvert.dssToOmd(path_to_dss, '', write_out=False)
 	G = _circuit_graph(omd)[0]
-	# - Find the lines between each pair of buses. The graph has one edge per pair of buses, so the graph alone can't tell a line from a transformer
+	# - Find the lines between each pair of buses, excluding transformers.
 	lines_by_bus_pair = {}
 	for ob in omd.values():
 		if ob.get('object') == 'line' and 'from' in ob and 'to' in ob:
