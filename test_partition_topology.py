@@ -1,6 +1,7 @@
 """Keep user-assigned islands aligned with feeder topology and per-island inputs."""
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import networkx as nx
@@ -109,3 +110,39 @@ class TransformerSwitchTests(unittest.TestCase):
 		self.assertEqual(partition.get_edge_name('bus1', 'meter', devices), 'correct')
 		with self.assertRaises(partition.SwitchNotFoundError):
 			partition.get_edge_name('bus', 'meter', devices)
+
+
+class InactiveBranchTests(unittest.TestCase):
+	def test_partition_and_outage_suggestions_use_the_energized_feeder(self):
+		from microgridup_validation import get_suggested_outage_locations
+
+		source = FIXTURES / 'wizard_base_3mg.dss'
+		# A disabled parallel line precedes reg0. The open cross-tie to reg1
+		# would give reg0_end a second parent if counted as a closed branch.
+		spares = ('new line.spare bus1=sub_bus bus2=reg0_end enabled=no\n'
+			'new line.tie bus1=reg1_end bus2=reg0_end\nopen line.tie 1\n')
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'ties.dss'
+			text = source.read_text()
+			start = text.index('new object=line.reg0 ')
+			path.write_text(text[:start] + spares + text[start:])
+			critical = ['634a_data_center']
+			params = json.dumps({'pairings': {'mg0': critical}, 'gen_obs_existing': {'mg0': ''}})
+			for method in ('manual', 'loadGrouping'):
+				with self.subTest(method=method):
+					mg = _get_microgrids(critical, method, 1, str(path), params)['mg0']
+					self.assertEqual(mg['switch'], 'reg0')
+			self.assertEqual(get_suggested_outage_locations(str(path)), get_suggested_outage_locations(str(source)))
+
+	def test_controller_does_not_assign_meters_across_an_open_tie(self):
+		from microgridup_control import get_all_mg_elements
+
+		source = FIXTURES / 'wizard_base_3mg.dss'
+		tie = '\nnew line.tie bus1=reg1_end bus2=reg0_end\nopen line.tie 1\n'
+		hospital = {'switch': 'reg1', 'gen_bus': 'reg1_end', 'loads': ['675a_hospital']}
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'tie.dss'
+			path.write_text(source.read_text() + tie)
+			elements = get_all_mg_elements(str(path), {'hospital': hospital})['hospital']
+			self.assertIn('675a_hospital', elements)
+			self.assertNotIn('634a_data_center', elements)

@@ -520,6 +520,83 @@ def _microgrids_by_load(MICROGRIDS):
 	return microgrids_by_load
 
 
+def _line_poles(ob, linecodes, previous):
+	"""A later LineCode overrides Phases, including on Lehigh's line 632633."""
+	poles = previous or {'1', '2', '3'}
+	for key, value in ob.items():
+		if key in ('phases', 'linecode'):
+			phases = str(value) if key == 'phases' else linecodes.get(value)
+			poles = set('123'[:int(phases)]) if phases in ('1', '2', '3') else {'0'}
+		elif key in ('geometry', 'spacing'):
+			poles = {'0'}  # Unknown conductor count. Require a whole-terminal open.
+	return poles
+
+
+def connected_omd(omd):
+	"""Exclude disabled and fully open branches from the static feeder topology.
+
+	OMF keeps edits and switching commands as separate rows in source order.
+	Track enabled state separately from terminal opens, so enabling a device
+	doesn't close it and closing one end doesn't reconnect an open opposite end.
+	"""
+	branches = {}
+	disabled = set()
+	line_poles = {}
+	linecodes = {}
+	opened = {}
+	active_terminal = {}
+	for row, ob in omd.items():
+		if ob.get('object') == 'linecode':
+			linecodes[ob['name']] = str(ob.get('nphases', 3))
+			continue
+		if 'from' in ob and 'to' in ob:
+			branches[f"{ob.get('object')}.{ob.get('name')}"] = row
+			cmd = 'new'
+		elif ob.get('object') == '!CMD' and ob.get('!TARGET') in branches:
+			row = branches[ob['!TARGET']]
+			cmd = ob['name']
+		else:
+			continue
+		branch = omd[row]
+		if cmd in ('new', 'edit'):
+			if branch.get('object') == 'line':
+				poles = _line_poles(ob, linecodes, line_poles.get(row))
+				if poles != line_poles.get(row):
+					line_poles[row] = poles
+					opened.pop((row, '1'), None)
+					opened.pop((row, '2'), None)
+			if 'enabled' in ob:
+				# DSS interprets only Y(es) and T(rue) as true, even for enabled=1.
+				cmd = 'enable' if str(ob['enabled']).strip("'\"").lower().startswith(('y', 't')) else 'disable'
+		if cmd == 'disable':
+			disabled.add(row)
+		elif cmd == 'enable':
+			disabled.discard(row)
+		elif cmd in ('open', 'close'):
+			# OpenDSS consumes terminal and conductor positionally, even with labels.
+			args = [str(v) for k, v in ob.items() if k not in ('object', 'name', '!TARGET')]
+			# An omitted terminal reuses this branch's most recently selected one.
+			term = args[0] if args else active_terminal.get(row, '1')
+			active_terminal[row] = term
+			cond = args[1] if len(args) > 1 else '0'
+			# A tertiary may still carry power when only the secondary opens.
+			if term != '1' and (term != '2' or 'to2' in branch):
+				continue
+			open_poles = opened.setdefault((row, term), set())
+			# On transformers only a whole-terminal open establishes isolation.
+			poles = line_poles.get(row, {'0'})
+			if cmd == 'open':
+				open_poles.update(poles if cond == '0' else {cond})
+			elif cond == '0' or '0' in poles:
+				open_poles.clear()
+			else:
+				open_poles.discard(cond)
+	for (row, _), open_poles in opened.items():
+		if line_poles.get(row, {'0'}) <= open_poles:
+			disabled.add(row)
+	return {row: ob for row, ob in omd.items() if row not in disabled}
+
+
 def _circuit_graph(omd):
 	'''
 	Keep each parallel branch as a separate edge. Only buses use bare names.
@@ -532,7 +609,7 @@ def _circuit_graph(omd):
 	'''
 	G = nx.MultiDiGraph()
 	edges_by_name = {}
-	for ob in omd.values():
+	for ob in connected_omd(omd).values():
 		if 'from' in ob and 'to' in ob:
 			edge = (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
 			G.add_edge(*edge, key=ob.get('name'))
@@ -544,8 +621,8 @@ def _circuit_graph(omd):
 
 def _substation_buses(omd, G):
 	'''
-	The substation is the bus of the circuit's source. A second source further down the feeder (e.g. behind a normally open tie switch, which the
-	graph shows as closed) has an edge coming in and is skipped. Without a source bus, use the roots of the graph
+	The substation is the bus of the circuit's source. Ignore secondary sources with incoming branches.
+	Without a source bus, use the roots of the graph.
 
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
@@ -585,9 +662,15 @@ def _switch_problem(mg_name, mg, G, edges_by_name, substations):
 	'''
 	switch = _microgrid_switch(mg)
 	if switch not in edges_by_name:
-		return f'Microgrid "{mg_name}": the switch "{switch}" is not a line or transformer in the circuit.'
+		return f'Microgrid "{mg_name}": the switch "{switch}" is not a closed, enabled line or transformer in the circuit.'
 	# - Open only this microgrid's switch and see which of its loads can still reach a substation
 	opened = G.to_undirected()
+	# An unrelated switch must not get credit for a meter already cut off by an open branch.
+	before = set().union(*(nx.node_connected_component(opened, s) for s in substations))
+	offline = {load for load in mg.get('loads', []) if ('load', load) not in before}
+	if offline:
+		return (f'Microgrid "{mg_name}": {_name_list(offline)} must be connected to a substation before opening '
+			f'switch "{switch}". Check for missing loads, disabled branches or open ties.')
 	opened.remove_edge(*edges_by_name[switch], key=switch)
 	connected = set()
 	for substation in substations:
@@ -685,6 +768,7 @@ def get_suggested_outage_locations(path_to_dss):
 	:rtype: list
 	'''
 	omd = dssConvert.dssToOmd(path_to_dss, '', write_out=False)
+	omd = connected_omd(omd)
 	G = _circuit_graph(omd)[0]
 	# - Find the lines between each pair of buses, excluding transformers.
 	lines_by_bus_pair = {}

@@ -543,6 +543,7 @@ def previewPartitions():
 	omd_path = os.path.join(output_dir, 'preview_partitions_omd.omd')
 	omd = dssConvert.dssToOmd(CIRC_FILE, omd_path, RADIUS=0.0004, write_out=True)
 	# Convert omd to NetworkX graph because omd has full coordinates.
+	omd = microgridup_validation.connected_omd(omd)
 	G = dssConvert.dss_to_networkx(CIRC_FILE, omd=omd)
 	# Check to see if omd contains coordinates for each important node.
 	if has_full_coords(omd):
@@ -608,7 +609,8 @@ def has_cycles():
 		dss_path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss' # Reusing circuit.dss in project directory.
 	else:
 		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
-	G = dssConvert.dss_to_networkx(dss_path)
+	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0, write_out=False)
+	G = dssConvert.dss_to_networkx(dss_path, omd=microgridup_validation.connected_omd(omd))
 	try:
 		list(topological_sort(G))
 		return jsonify(result=False)
@@ -849,8 +851,9 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	assert isinstance(quantity, int)
 	assert isinstance(dss_path, str)
 	assert isinstance(partition_params_json, str)
-	G = dssConvert.dss_to_networkx(dss_path)
 	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0.0004, write_out=False)
+	omd = microgridup_validation.connected_omd(omd)
+	G = dssConvert.dss_to_networkx(dss_path, omd=omd)
 	if partition_method == 'lukes':
 		mg_groups = form_mg_groups(G, critical_loads, 'lukes', json.loads(partition_params_json))
 		microgrids = form_microgrids(G, mg_groups, omd)

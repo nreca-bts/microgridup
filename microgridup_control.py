@@ -164,12 +164,10 @@ def get_all_mg_elements(dssPath, microgrids, omdPath=None, logger=None):
 	Compute all elements in each microgrid by starting from the 'first node' and collecting descendants. If the starting node is missing from the graph, fall back to using explicit microgrid load/gen lists.
 	'''
 	# Build dssTree and networkx graph.
-	if not dssPath:
-		dssTree = dssConvert.omdToTree(omdPath)
-		G = dssConvert.dss_to_networkx(None, dssTree)
-	else:
-		dssTree = dssConvert.dssToTree(dssPath)
-		G = dssConvert.dss_to_networkx(dssPath)
+	dssTree = dssConvert.dssToTree(dssPath) if dssPath else dssConvert.omdToTree(omdPath)
+	omd = microgridup_validation.connected_omd(dssConvert.evilDssTreeToGldTree(dssTree))
+	G = dssConvert.dss_to_networkx(dssPath, omd=omd)
+	transformer_names = {f"transformer.{ob['name']}" for ob in omd.values() if ob.get('object') == 'transformer'}
 	first_nodes = get_first_nodes_of_mgs(dssTree, microgrids, logger)
 	all_mg_elements = {}
 	for key in first_nodes:
@@ -196,7 +194,7 @@ def get_all_mg_elements(dssPath, microgrids, omdPath=None, logger=None):
 		# Collect transformers that connect inside/outside the set
 		transformers = set()
 		for obj in dssTree:
-			if 'transformer' in obj.get('object',''):
+			if obj.get('object') in transformer_names:
 				buses_field = obj.get('buses')
 				if not buses_field:
 					continue
