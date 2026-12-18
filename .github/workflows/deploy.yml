@@ -1,0 +1,51 @@
+name: Deploy MicrogridUP
+run-name: MicrogridUP ${{ inputs.operation }} · ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy the tested main image, check the current service, or restore the previous image
+        type: choice
+        required: true
+        default: deploy
+        options: [deploy, check, rollback]
+
+permissions: {}
+concurrency:
+  group: microgridup-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'nreca-bts/microgridup' && github.ref == 'refs/heads/main'
+    environment: microgridup-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify the release and deployment target
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          TARGET: ${{ secrets.MICROGRIDUP_DEPLOY_TARGET }}
+        run: python3 -I .github/scripts/deploy.py plan
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ steps.plan.outputs.role }}
+          role-session-name: microgridup-${{ github.run_id }}
+          role-duration-seconds: 4500
+          mask-aws-account-id: true
+      - name: Run the MicrogridUP command and wait for its result
+        env:
+          RELEASE: ${{ steps.plan.outputs.release }}
+          TARGET: ${{ secrets.MICROGRIDUP_DEPLOY_TARGET }}
+        run: python3 -I .github/scripts/deploy.py execute

@@ -949,10 +949,10 @@ def main():
 		'mackelroy': (test_mackelroy,),
 	}
 	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument('group', nargs='?', choices=groups, help='Run one group. By default run all scenarios.')
+	parser.add_argument('group', nargs='?', choices=(*groups, 'all'), default='all', help='Run one group. By default run all scenarios.')
 	group = parser.parse_args().group
 	for name, scenarios in groups.items():
-		if group is None or group == name:
+		if group in ('all', name):
 			for scenario in scenarios:
 				print(f'Running {scenario.__name__}', flush=True)
 				scenario()

@@ -26,9 +26,9 @@ docker run --rm mguim -m tests.smoke design
 docker run --rm mguim -m tests.backend_full
 ```
 
-The backend command runs all six scenarios. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. CI runs the groups on separate runners and requires both to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+The backend command runs all six scenarios. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Pull requests run the groups on separate runners and requires both to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
 
-Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. Both runners read the Docker layer cache populated on `main`. Every run still executes the solver and power-flow scenarios.
+Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. Both runners read the Docker layer cache populated on `main`. The release job runs every check on the single image it publishes.
 
 ## Browser checks
 

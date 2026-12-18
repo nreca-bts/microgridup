@@ -1,0 +1,113 @@
+"""Select a successful main build and invoke the platform's single-app SSM document."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = "nreca-bts/microgridup"
+DIGEST = r"sha256:[0-9a-f]{64}"
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def api(path):
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"]))
+
+
+def tested_digest(sha):
+    runs = api("actions/workflows/build-and-test.yml/runs?"
+               f"branch=main&event=push&head_sha={sha}&per_page=1")["workflow_runs"]
+    require(runs and runs[0]["head_sha"] == sha and runs[0]["head_branch"] == "main"
+            and runs[0]["event"] == "push" and runs[0]["conclusion"] == "success",
+            "Wait for build-and-test on this main commit to succeed. No older build will be used.")
+    run = runs[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run(["gh", "run", "download", str(run["id"]), "--repo", REPO,
+                                 "--name", f"microgridup-release-{run['run_attempt']}", "--dir", tmp])
+        require(result.returncode == 0, "Release record missing or expired. Re-run the main push build.")
+        record = (Path(tmp) / "release.txt").read_text().split()
+    require(len(record) == 2 and record[0] == sha and re.fullmatch(DIGEST, record[1]),
+            "Invalid release record or wrong commit.")
+    print(f"Build {run['id']} / attempt {run['run_attempt']} · ghcr.io/{REPO}@{record[1]}")
+    return record[1]
+
+
+def target():
+    try:
+        config = json.loads(os.environ.get("TARGET", ""))
+        valid = (set(config) == {"role", "instance", "document"}
+                 and re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+", config["role"])
+                 and re.fullmatch(r"i-(?:[a-f0-9]{8}|[a-f0-9]{17})", config["instance"])
+                 and re.fullmatch(r"[A-Za-z0-9_.-]{3,128}", config["document"])
+                 and not config["document"].startswith("AWS-"))
+    except (ValueError, TypeError, KeyError):
+        valid = False
+    require(valid, "Set MICROGRIDUP_DEPLOY_TARGET to the DeployTarget stack output.")
+    for value in config.values():
+        print(f"::add-mask::{value}", flush=True)
+    return config
+
+
+def plan(config):
+    env = os.environ
+    require(env["GITHUB_RUN_ATTEMPT"] == "1", "Use a new dispatch. Replaying a rollback can reverse it.")
+    op, sha = env["OPERATION"], env["GITHUB_SHA"]
+    require(op in ("deploy", "check", "rollback"), "Unknown operation.")
+    require(api("git/ref/heads/main")["object"]["sha"] == sha, "main moved. Start a new dispatch.")
+    release = tested_digest(sha) if op == "deploy" else op
+    with open(env["GITHUB_OUTPUT"], "a") as output:
+        print(f"role={config['role']}\nrelease={release}", file=output)
+    with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"Requested **{op}** for `{sha}` · `{release}`", file=summary)
+
+
+def ssm(*args):
+    # Even stderr can contain host details. Never forward raw AWS output to public logs.
+    return subprocess.run(["aws", "ssm", *args, "--output", "json"], text=True,
+                          capture_output=True, timeout=90,
+                          env={**os.environ, "AWS_MAX_ATTEMPTS": "1" if args[0] == "send-command" else "4"})
+
+
+def execute(config, release, run_id):
+    require(release in ("check", "rollback") or re.fullmatch(DIGEST, release), "Invalid release.")
+    result = ssm("send-command", "--document-name", config["document"], "--instance-ids", config["instance"],
+                 "--parameters", json.dumps({"Release": [release]}), "--timeout-seconds", "120",
+                 "--comment", f"MicrogridUP Actions run {run_id}", "--query", "Command.CommandId")
+    require(result.returncode == 0, "SSM did not confirm submission. Inspect Run Command before retrying.")
+    command = json.loads(result.stdout)
+    print(f"Submitted. Look up MicrogridUP Actions run {run_id} in Systems Manager.", flush=True)
+    deadline = time.monotonic() + 3750
+    while time.monotonic() < deadline:
+        result = ssm("get-command-invocation", "--command-id", command, "--instance-id", config["instance"],
+                     "--query", "[Status,ResponseCode]")
+        if result.returncode:
+            require("InvocationDoesNotExist" in result.stderr, "Lost SSM status. Check Run Command before retrying.")
+        else:
+            status, code = json.loads(result.stdout)
+            if status == "Success" and code == 0:
+                print("The platform command succeeded.")
+                return
+            require(status in ("Pending", "InProgress", "Delayed", "Cancelling"),
+                    "Platform command failed. Inspect the private SSM result before retrying.")
+        time.sleep(5)
+    raise SystemExit("Timed out. The command may still be running. Check SSM before retrying.")
+
+
+if __name__ == "__main__":
+    config = target()
+    if sys.argv[1:] == ["plan"]:
+        plan(config)
+    elif sys.argv[1:] == ["execute"]:
+        try:
+            execute(config, os.environ["RELEASE"], os.environ["GITHUB_RUN_ID"])
+        except subprocess.TimeoutExpired:
+            sys.exit("AWS request timed out. Check SSM before retrying.")
+    else:
+        sys.exit("Expected plan or execute.")
