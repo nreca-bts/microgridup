@@ -86,11 +86,12 @@ def _interruptions(events):
 	"""Use one interval per customer interruption, not one per fault report."""
 	groups = _interruption_groups(events)
 	rows = groups.head(1)[['Start', 'Finish', 'Duration_min']].copy()
-	# Keep the first record's precise minutes unless another fault extends it.
-	ends = groups['Finish'].transform('max').loc[rows.index]
-	extended = ends > rows['Finish']
-	rows['Finish'] = ends
-	rows.loc[extended, 'Duration_min'] = (ends[extended] - rows.loc[extended, 'Start']).dt.total_seconds() / 60
+	# Timestamps determine overlap and reliability indices. For customer-minute
+	# totals, retain the CSV's subsecond precision even when a later fault extends service loss.
+	rows['Finish'] = groups['Finish'].transform('max').loc[rows.index]
+	offsets = (events['Start'] - groups['Start'].transform('min')).dt.total_seconds() / 60
+	durations = offsets + events['Duration_min']
+	rows['Duration_min'] = durations.groupby(groups.ngroup()).transform('max').loc[rows.index]
 	return rows
 
 
@@ -126,7 +127,8 @@ def _replay_critical(events, internal, data):
 		shifted = cutoffs[covered & ~restored]
 		residual.loc[shifted.index, 'Backup expired'] = True
 		residual.loc[shifted.index, 'Start'] = shifted
-		residual.loc[shifted.index, 'Duration_min'] = (rows.loc[shifted.index, 'Finish'] - shifted).dt.total_seconds() / 60
+		covered_minutes = (shifted - rows.loc[shifted.index, 'Start']).dt.total_seconds() / 60
+		residual.loc[shifted.index, 'Duration_min'] = (rows.loc[shifted.index, 'Duration_min'] - covered_minutes).clip(lower=0)
 	return residual, legacy, unmodeled
 
 
@@ -141,13 +143,34 @@ def _caidi(minutes):
 	return round(minutes.mean(), 3) if len(minutes) else 0
 
 
-def _annual_stats(events, year, load_count):
-	"""Compute indices from per-meter interruptions in their start year."""
+def _annual_downtime(events):
+	"""Split sustained customer minutes at midnight on January 1 for availability."""
+	# Classify each whole interruption before splitting it. Two short portions can
+	# be a single sustained outage, and a restoration at midnight ends the interval.
+	minutes = _sustained_minutes(events)
+	starts = events.loc[minutes.index, 'Start']
+	ends = events.loc[minutes.index, 'Finish']
+	if ends.dt.tz != starts.dt.tz:
+		ends = ends.dt.tz_convert(starts.dt.tz)
+	crossing = starts.dt.year != ends.dt.year
+	totals = minutes[~crossing].groupby(starts.dt.year).sum().to_dict()
+	for start, end in zip(starts[crossing], ends[crossing]):
+		while start < end:
+			stop = min(end, pd.Timestamp(year=start.year + 1, month=1, day=1, tz=start.tz))
+			totals[start.year] = totals.get(start.year, 0) + (stop - start).total_seconds() / 60
+			start = stop
+	return totals
+
+
+def _annual_stats(events, year, load_count, downtime=None):
+	"""Count interruptions in their start year and lost service time in each affected year."""
+	if downtime is None:
+		downtime = _annual_downtime(events)
 	rows = events[events['Start'].dt.year == year]
 	minutes = _sustained_minutes(rows)
 	saidi = minutes.sum() / load_count
 	saifi = len(minutes) / load_count
-	asai = 1 - saidi / ((366 if isleap(year) else 365) * 1440)
+	asai = 1 - downtime.get(year, 0) / (load_count * (366 if isleap(year) else 365) * 1440)
 	maifi = (len(rows) - len(minutes)) / load_count
 	return [round(saidi, 3), round(saifi, 3), _caidi(minutes), round(asai, 8), round(maifi, 3)]
 
@@ -230,11 +253,12 @@ def main(in_csv, data, in_dss, out_html):
 	microgrid_events = pd.concat(categories.values())
 	atomic_outages = _interruptions(atomic_outages)
 	microgrids_df = pd.concat(interruptions.values())
-	# - Compare every year that has an outage in the file. The microgrid adjustment moves an outage's start later, which can move it into the next
-	#   year
-	years = sorted(set(no_microgrids_df['Start'].dt.year) | set(microgrids_df['Start'].dt.year))
+	# Include years with sustained service loss even if no new outage starts.
+	scenarios = [(events, _annual_downtime(events)) for events in (atomic_outages, microgrids_df)]
+	years = set(no_microgrids_df['Start'].dt.year) | set(microgrids_df['Start'].dt.year)
+	years = sorted(years.union(*(downtime for _, downtime in scenarios)))
 	df = pd.DataFrame(
-		[_annual_stats(events, year, load_count) for year in years for events in (atomic_outages, microgrids_df)],
+		[_annual_stats(events, year, load_count, downtime) for year in years for events, downtime in scenarios],
 		columns=['SAIDI', 'SAIFI', 'CAIDI', 'ASAI', 'MAIFI'],
 		index=[f'stats_{kind}_{year}' for year in years for kind in ('raw', 'new')])
 	fig = go.Figure(data=[
@@ -317,9 +341,12 @@ Leap load years include February 29 and end on December 30.</p>
 The charts count overlapping intervals for the same meter once.
 Overlapping external faults for a meter share the survival estimate at their first start. Adjacent fault records remain separate.
 If an internal fault clears just as external backup expires, the interruption continues.
-Sustained interruptions exceed 200 seconds.
-SAIDI and CAIDI use minutes, SAIFI and MAIFI use interruptions per customer, and ASAI is the fraction of time service was available.
-The timeline includes momentary interruptions. Each interruption counts in its start month and year.</p>
+The reliability indices use elapsed time from the timestamps. Sustained interruptions exceed 200 seconds.
+Customer-minute totals retain fractional durations that agree with the timestamps to within one second.
+SAIDI and CAIDI use minutes. SAIFI and MAIFI use interruptions per customer.
+These four indices and the timeline count each interruption in its start month and year. The timeline includes momentary interruptions.
+ASAI measures availability over each calendar year. It counts only the portion of each sustained interruption that falls in that year,
+using the start timestamp's time zone. Rates per customer use the circuit's load definitions, including disabled loads.</p>
 """)
 		if mismatch:
 			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
