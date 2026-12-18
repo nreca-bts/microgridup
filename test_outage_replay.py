@@ -124,6 +124,42 @@ new object=load.outside bus1=upstream.1
 		self.assertIn('February 29', report)
 		self.assertNotIn('Legacy average', report)
 
+	def test_leap_load_year_keeps_february_29_and_ends_december_30(self):
+		self.data['REOPT_INPUTS'] = {'year': 2024}
+		hours = [0] * 8760
+		hours[58 * 24 + 1] = 0.25  # February 28
+		hours[59 * 24 + 1] = 0.5   # February 29
+		hours[60 * 24 + 1] = 0.75  # March 1
+		hours[-1] = 0.25  # December 30 at 23:00
+		Path('reopt_mg/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': hours}))
+		table = self.replay(
+			'01,2020-02-28 01:10,2020-02-28 02:10,60,clinic',
+			'01,2020-02-29 01:10,2020-02-29 02:10,60,clinic',
+			'01,2021-03-01 01:10,2021-03-01 02:10,60,clinic',
+			'01,2021-12-30 23:15,2021-12-31 00:15,60,clinic',
+			'01,2021-12-31 23:15,2022-01-01 00:15,60,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [45, 30, 15, 45, 60])
+		self.assertIn('December 31', Path('report.html').read_text())
+
+	def test_load_year_override_and_legacy_average_use_different_calendars(self):
+		self.data['REOPT_INPUTS'] = {'year': 2023}
+		self.data['MICROGRIDS']['mg']['parameter_overrides'] = {'reopt_inputs': {'year': '2024'}}
+		event = '01,2021-12-31 23:15,2022-01-01 00:45,90,clinic'
+		self.assertEqual(self.replay(event)['Microgrid Customer Outage Minutes'][0], 30)
+		Path('reopt_mg/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': [1] * 8760}))
+		self.assertEqual(self.replay(event)['Microgrid Customer Outage Minutes'][0], 90)
+		del self.data['MICROGRIDS']['mg']['parameter_overrides']
+		self.assertEqual(self.replay(event)['Microgrid Customer Outage Minutes'][0], 30)
+
+	def test_unmodeled_start_gets_no_new_credit_from_overlapping_january_fault(self):
+		self.data['REOPT_INPUTS'] = {'year': 2024}
+		Path('reopt_mg/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': [1] * 8760}))
+		self.replay(
+			'01,2020-12-31 23:30,2021-01-01 00:15,45,clinic',
+			'1,2021-01-01 00:00,2021-01-01 00:45,45,clinic',
+			'1,2021-01-01 01:00,2021-01-01 01:45,45,clinic')
+		self.assertEqual(self.charts['Microgrid Customer Outage Minutes'], {'2020-12': 75, '2021-01': 0})
+
 	def test_internal_faults_and_shed_meters_need_no_profile(self):
 		Path('reopt_mg/allOutputData.json').unlink()
 		table = self.replay(

@@ -67,6 +67,25 @@ class ReliabilityEventsTest(unittest.TestCase):
 		self.assertEqual(self.charts['Microgrid Customer Outage Minutes'], {'2020-01': 45})
 		self.assertEqual(self.charts['Critical Inside Microgrid']['CAIDI'], 45)
 
+	def test_backup_expiring_exactly_when_internal_fault_clears_does_not_restore_service(self):
+		self.replay(
+			'01,2020-01-01 01:00,2020-01-01 02:02,62,clinic',
+			'001,2020-01-01 01:58,2020-01-01 02:00,2,clinic')
+		# There was no restoration at 02:00. The internal fault clears while the original fault is still active.
+		stats = self.charts['Microgrid (2020)']
+		self.assertEqual(stats['CAIDI'], 4)
+		self.assertEqual(stats['SAIFI'], 0.333)
+		self.assertEqual(stats['MAIFI'], 0)
+		self.assertEqual(self.charts['Critical Inside Microgrid']['CAIDI'], 4)
+
+	def test_backup_expiry_connects_a_third_fault_starting_at_the_cutoff(self):
+		self.replay(
+			'01,2020-01-01 01:00,2020-01-01 02:02,62,clinic',
+			'001,2020-01-01 01:58,2020-01-01 02:00,2,clinic',
+			'na,2020-01-01 02:00,2020-01-01 02:03,3,clinic')
+		self.assertEqual(self.charts['Microgrid (2020)']['CAIDI'], 5)
+		self.assertEqual(self.charts['Microgrid (2020)']['MAIFI'], 0)
+
 	def test_sustained_threshold_applies_to_union_but_not_adjacent_events(self):
 		self.replay(
 			'001,2020-01-01 01:00:00,2020-01-01 01:02:00,2,clinic',
@@ -96,6 +115,40 @@ class ReliabilityEventsTest(unittest.TestCase):
 		self.assertIn('repeated meter names', self.warnings[0])
 		self.assertEqual(table['Meter Count'].tolist(), [1, 1, 1])
 		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [15, 30, 0])
+
+	def test_internal_series_reactor_is_not_a_grid_side_fault(self):
+		# The topology already treats a series reactor as an edge.
+		path = Path('circuit.dss')
+		path.write_text(path.read_text().replace('line.001', 'reactor.001'))
+		table = self.replay(
+			'001,2020-01-01 01:00,2020-01-01 01:10,10,clinic',
+			'Reactor.001,2020-01-01 02:00,2020-01-01 02:15,15,clinic')
+		self.assertEqual(self.warnings, [])
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [10, 15])
+
+	def test_same_name_line_and_transformer_keep_distinct_fault_locations(self):
+		# An upstream transformer and an internal line can share a bare DSS name.
+		path = Path('circuit.dss')
+		rest = path.read_text().split('\n', 1)[1]
+		transformer = 'new object=transformer.001 buses=[source.1,upstream.1]\n'
+		for circuit in (transformer + rest, rest + transformer):
+			with self.subTest(first=circuit.splitlines()[0]):
+				path.write_text(circuit)
+				table = self.replay(
+					'Transformer.001,2020-01-01 01:00,2020-01-01 01:10,10,clinic',
+					'Line.001,2020-01-01 02:00,2020-01-01 02:15,15,clinic')
+				self.assertEqual(self.warnings, [])
+				self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [0, 15])
+				self.assertEqual(self.charts['Critical Inside Microgrid']['CAIDI'], 15)
+
+	def test_ambiguous_bare_component_warns_and_receives_no_backup_credit(self):
+		path = Path('circuit.dss')
+		path.write_text(path.read_text().replace('line.01 bus1=source.1 bus2=upstream.1',
+			'transformer.001 buses=[source.1,upstream.1]'))
+		table = self.replay('001,2020-01-01 01:00,2020-01-01 01:15,15,clinic')
+		self.assertEqual(len(self.warnings), 1)
+		self.assertIn('multiple branches', self.warnings[0])
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [15])
 
 
 if __name__ == '__main__':

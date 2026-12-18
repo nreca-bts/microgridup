@@ -17,19 +17,21 @@ from omf.solvers.opendss import dssConvert
 from omf.models.microgridControl import customerCost1, utilityOutageTable
 
 
-def _internal_components(omd, microgrids):
+def _internal_components(omd, microgrids, branches):
 	"""Trace the same physical islands as validation, regardless of branch orientation."""
 	graph, edges = validation._circuit_graph(omd)
 	edges = {str(name).strip().casefold(): edge for name, edge in edges.items()}
 	switches = {name: str(validation._microgrid_switch(mg)).strip().casefold() for name, mg in microgrids.items()}
 	islands = graph.to_undirected()
-	islands.remove_edges_from(edges[switch] for switch in switches.values())
+	switch_edges = {edges[switch] for switch in switches.values()}
+	islands.remove_edges_from(switch_edges)
 	components = {}
 	for name, mg in microgrids.items():
 		root = str(mg.get('gen_bus') or edges[switches[name]][1]).strip().casefold()
 		buses = nx.node_connected_component(islands, root)
-		components[name] = {key for key, (source, target) in edges.items()
-			if key not in switches.values() and source in buses and target in buses}
+		internal = {key for key, (source, target) in branches.items()
+			if source in buses and target in buses and (source, target) not in switch_edges}
+		components[name] = internal | {bare for _, bare in internal}
 	return components
 
 
@@ -56,19 +58,27 @@ def _critical_survival_profile(name):
 	return [average] * 8760, True
 
 
-def _start_hour(timestamp):
-	"""Return the zero-based local hour in a nonleap year, mapping February 29 to February 28."""
-	day = 28 if (timestamp.month, timestamp.day) == (2, 29) else timestamp.day
-	days = (dt(2001, timestamp.month, day) - dt(2001, 1, 1)).days
-	return days * 24 + timestamp.hour
+def _start_hour(timestamp, load_year=None):
+	"""Return the zero-based REopt profile hour, or None for an unmodeled start."""
+	# Saved projects without a load year used the nonleap convention.
+	year = 2001 if load_year is None else int(load_year)
+	day = 28 if (timestamp.month, timestamp.day) == (2, 29) and not isleap(year) else timestamp.day
+	days = (dt(year, timestamp.month, day) - dt(year, 1, 1)).days
+	# REopt uses the first 8,760 hours, dropping December 31 in leap years.
+	return days * 24 + timestamp.hour if days < 365 else None
 
 
 def _interruption_groups(events):
-	"""Group strictly overlapping intervals for the same meter, including nested faults."""
+	"""Group overlapping intervals per meter. A backup cutoff is not a restoration."""
 	ordered = events.sort_values(['Meter', 'Start', 'Finish'], ascending=[True, True, False])
 	# The immediately preceding fault may have ended while an earlier fault is still active.
 	ends = ordered.groupby('Meter')['Finish'].cummax()
-	first = ordered['Meter'].ne(ordered['Meter'].shift()) | ordered['Start'].ge(ends.shift())
+	adjacent = ordered['Start'].eq(ends.shift())
+	if 'Backup expired' in ordered:
+		# If a previous fault clears just as backup expires, service never resumed.
+		# Another record may also start at this instant and sort before the clipped interval.
+		adjacent &= ~ordered.groupby(['Meter', 'Start'])['Backup expired'].transform('any')
+	first = ordered['Meter'].ne(ordered['Meter'].shift()) | ordered['Start'].gt(ends.shift()) | adjacent
 	return ordered.groupby(first.fillna(True).cumsum(), sort=False)
 
 
@@ -84,25 +94,40 @@ def _interruptions(events):
 	return rows
 
 
-def _replay_critical(events, internal):
+def _replay_critical(events, internal, data):
 	"""Overlapping external faults share one backup window. Internal faults get no credit."""
 	residual = events.copy()
+	residual['Backup expired'] = False
 	external = events.loc[[component not in internal[mg] for component, mg in zip(events['Component'], events['Microgrid'])]]
 	legacy = []
+	unmodeled = set()
 	for mg, rows in external.groupby('Microgrid'):
 		hours, used_average = _critical_survival_profile(mg)
+		load_year = None
 		if used_average:
 			legacy.append(mg)
+		else:
+			overrides = data['MICROGRIDS'][mg].get('parameter_overrides', {}).get('reopt_inputs', {})
+			load_year = overrides.get('year', data.get('REOPT_INPUTS', {}).get('year'))
+
+		def backup_cutoff(start):
+			index = _start_hour(start, load_year)
+			if index is None:
+				unmodeled.add(mg)
+				return start
+			return start + pd.Timedelta(hours=hours[index])
+
 		starts = _interruption_groups(rows)['Start'].transform('min').reindex(rows.index)
-		cutoffs = starts.map(lambda start: start + pd.Timedelta(hours=hours[_start_hour(start)]))
+		cutoffs = starts.map(backup_cutoff)
 		# An event starting after backup ran out retains its original start.
 		covered = cutoffs > rows['Start']
 		restored = cutoffs >= rows['Finish']
 		residual.drop(index=rows.index[covered & restored], inplace=True)
 		shifted = cutoffs[covered & ~restored]
+		residual.loc[shifted.index, 'Backup expired'] = True
 		residual.loc[shifted.index, 'Start'] = shifted
 		residual.loc[shifted.index, 'Duration_min'] = (rows.loc[shifted.index, 'Finish'] - shifted).dt.total_seconds() / 60
-	return residual, legacy
+	return residual, legacy, unmodeled
 
 
 def _sustained_minutes(events):
@@ -148,8 +173,9 @@ def main(in_csv, data, in_dss, out_html):
 	'''
 	tree = dssConvert.dssToTree(in_dss)
 	omd = dssConvert.evilDssTreeToGldTree(tree)
-	load_names = validation._outage_aliases(omd, ('load',))
-	component_names = validation._outage_aliases(omd, ('line', 'transformer'))
+	load_names = validation._outage_load_aliases(omd)
+	branches = validation._outage_branches(omd)
+	component_names = validation._outage_component_aliases(branches)
 	no_microgrids_df = validation._read_outages_csv(in_csv)
 	no_microgrids_df['Meters Affected'] = no_microgrids_df['Meters Affected'].map(
 		lambda names: validation._unique_outage_meters(names, load_names))
@@ -176,7 +202,8 @@ def main(in_csv, data, in_dss, out_html):
 	critical_without_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (pd.isna(atomic_outages['Microgrid']))]
 	critical_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (~pd.isna(atomic_outages['Microgrid']))]
 	# The control simulation sheds noncritical loads. REopt's survival profile only covers critical loads.
-	critical_mg, legacy = _replay_critical(critical_mg, _internal_components(omd, data['MICROGRIDS']))
+	internal = _internal_components(omd, data['MICROGRIDS'], branches)
+	critical_mg, legacy, unmodeled = _replay_critical(critical_mg, internal, data)
 	# A load may also have edit commands. Count its definition only once.
 	load_count = len({x['object'] for x in tree if x.get('!CMD') == 'new' and x.get('object', '').startswith('load.')})
 	categories = {
@@ -284,10 +311,12 @@ def main(in_csv, data, in_dss, out_html):
 </head><body>
 <p>Noncritical loads are shed. Meters outside an island stay interrupted, as do critical loads affected by a fault inside their island.
 For external faults, critical loads receive REopt survival hours from the recorded start month, day and hour.
-February 29 uses February 28. Coverage begins at the recorded minute and second.</p>
+Coverage begins at the recorded minute and second. Nonleap or unspecified load years use February 28 for February 29.
+Leap load years include February 29 and end on December 30.</p>
 <p>The history retains each fault record. Where records overlap, use the charts for totals.
 The charts count overlapping intervals for the same meter once.
-Overlapping external faults for a meter share the survival estimate at their first start. Adjacent records remain separate.
+Overlapping external faults for a meter share the survival estimate at their first start. Adjacent fault records remain separate.
+If an internal fault clears just as external backup expires, the interruption continues.
 Sustained interruptions exceed 200 seconds.
 SAIDI and CAIDI use minutes, SAIFI and MAIFI use interruptions per customer, and ASAI is the fraction of time service was available.
 The timeline includes momentary interruptions. Each interruption counts in its start month and year.</p>
@@ -295,6 +324,9 @@ The timeline includes momentary interruptions. Each interruption counts in its s
 		if mismatch:
 			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
 				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>')
+		if unmodeled:
+			report.write(f'<p>REopt has no December 31 start hours for {escape(", ".join(sorted(unmodeled)))}. '
+				'Interruptions starting that day remain unchanged in the replay.</p>')
 		if legacy:
 			report.write(f'<p>Legacy average survival used for {escape(", ".join(sorted(legacy)))} because hourly profiles were unavailable.</p>')
 		report.write('\n'.join([caidi_groupings_html, years_grouping_html, outage_timeline_html, table_html, '</body></html>']))

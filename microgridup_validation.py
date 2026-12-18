@@ -1008,11 +1008,24 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 	_raise_problems('The outages CSV can\'t be used:', problems)
 
 
-def _outage_aliases(omd, kinds):
-	"""Resolve bare and OpenDSS-qualified names, keeping literal circuit names first."""
-	names = {(ob['object'], str(ob['name']).strip().casefold()) for ob in omd.values() if ob.get('object') in kinds}
-	aliases = {f'{kind}.{name}': name for kind, name in names}
-	aliases.update({name: name for _, name in names})
+def _outage_branches(omd):
+	"""Keep the class and both endpoints for every branch traced by _circuit_graph."""
+	return {(ob['object'], str(ob['name']).strip().casefold()): (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
+		for ob in omd.values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
+
+
+def _outage_load_aliases(omd):
+	"""Resolve bare and qualified load names, keeping literal circuit names first."""
+	names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
+	aliases = {f'load.{name}': name for name in names}
+	aliases.update({name: name for name in names})
+	return aliases
+
+
+def _outage_component_aliases(branches):
+	"""A line and transformer may have the same name on opposite sides of a switch."""
+	aliases = {f'{kind}.{name}': (kind, name) for kind, name in branches}
+	aliases.update({name: name for _, name in branches})
 	return aliases
 
 
@@ -1046,7 +1059,7 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	outages = _read_outages_csv(outages_csv_path)
 	warnings = []
-	load_names = _outage_aliases(omd, ('load',))
+	load_names = _outage_load_aliases(omd)
 	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names, load_names).split()))
 	if duplicates.any():
 		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
@@ -1063,10 +1076,17 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which aren\'t loads in the circuit, so the '
 			'resilience results count them as noncritical loads outside every microgrid. Meter names must match the circuit\'s load names and be '
 			'separated by spaces.')
-	component_names = _outage_aliases(omd, ('line', 'transformer'))
+	branches = _outage_branches(omd)
+	component_names = _outage_component_aliases(branches)
+	from collections import Counter
+	counts = Counter(name for _, name in branches)
+	ambiguous = {name for name in outages['ComponentAff'] if counts[name.casefold()] > 1}
+	if ambiguous:
+		warnings.append(f'Outages CSV: multiple branches share these names in "ComponentAff": {_name_list(ambiguous)}. '
+			'Specify the class, e.g. Line.001 or Transformer.001. A bare name is treated as internal if any match is internal.')
 	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
-		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t lines or transformers in the '
+		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t branches in the '
 			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for critical microgrid loads.')
 	return warnings
 
