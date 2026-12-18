@@ -114,7 +114,7 @@ def verify_password(username, password):
 @app.route('/get_logs/<model_name>')
 def get_logs(model_name):
     # Read the logs from the corresponding log file.
-    log_file = os.path.join('data/projects', model_name, 'logs.log')
+    log_file = os.path.join(microgridup.PROJ_DIR, model_name, 'logs.log')
     if os.path.exists(log_file):
         with open(log_file, 'r') as file:
             logs = file.readlines()
@@ -122,22 +122,31 @@ def get_logs(model_name):
         logs = []
     return jsonify({"logs": logs})
 
+def _saved_inputs(directory):
+	"""The project list and run log remain useful even after a failed save."""
+	try:
+		data = json.loads((directory / 'allInputData.json').read_text())
+	except (ValueError, OSError):
+		return {}
+	return data if isinstance(data, dict) else {}
+
+
 def list_projects():
-	projects = [x for x in os.listdir(microgridup.PROJ_DIR) if not x.startswith('.copy-') and os.path.isdir(f'{microgridup.PROJ_DIR}/{x}')]
-	project_timestamps = {}
-	project_descriptions = {}
-	
-	for project in projects:
-		input_data_path = os.path.join(microgridup.PROJ_DIR, project, 'allInputData.json')
-		if os.path.exists(input_data_path):
-			with open(input_data_path) as json_file:
-				data = json.load(json_file)
-				if 'CREATION_DATE' in data and data['CREATION_DATE']:
-					timestamp = datetime.datetime.strptime(data['CREATION_DATE'], '%Y-%m-%d %H:%M:%S')
-					project_timestamps[project] = timestamp
-				if 'DESCRIPTION' in data and data['DESCRIPTION']:
-					project_descriptions[project] = data['DESCRIPTION']
+	projects, project_timestamps, project_descriptions = [], {}, {}
+	for folder in Path(microgridup.PROJ_DIR).iterdir():
+		if folder.name.startswith('.copy-') or not folder.is_dir():
+			continue
+		projects.append(folder.name)
+		data = _saved_inputs(folder)
+		if data.get('DESCRIPTION'):
+			project_descriptions[folder.name] = data['DESCRIPTION']
+		if data.get('CREATION_DATE'):
+			try:
+				project_timestamps[folder.name] = datetime.datetime.strptime(data['CREATION_DATE'], '%Y-%m-%d %H:%M:%S')
+			except (TypeError, ValueError):
+				continue
 	return projects, project_timestamps, project_descriptions
+
 
 @app.route('/')
 def home():
@@ -156,43 +165,49 @@ def rfile(project, filename):
 def rnested_file(project, subfolder, filename):
 	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project, subfolder), filename)
 
+def _project_status(directory):
+	if not directory.is_dir():
+		return None
+	if (directory / '0crashed.txt').is_file():
+		return 'crashed'
+	if (directory / '0running.txt').is_file():
+		return 'in_progress'
+	if (directory / 'output_final.html').is_file():
+		return 'complete'
+	return 'incomplete'
+
+
 @app.route('/load/<project>')
 def load(project):
-	ana_files = os.listdir(f'{microgridup.PROJ_DIR}/{project}')
-	input_data_path = os.path.join(microgridup.PROJ_DIR, project, 'allInputData.json')
-	if os.path.exists(input_data_path):
-		with open(input_data_path) as json_file:
-			data = json.load(json_file)
-	else:
-		print('Error: Input data failed to save.')
-	if '0running.txt' in ana_files:
-		return render_template('template_in_progress.html', model_name=project, in_data=data, crashed=False)
-	elif '0crashed.txt' in ana_files:
-		return render_template('template_in_progress.html', model_name=project, in_data=data, crashed=True)
-	elif 'output_final.html' in ana_files:
+	directory = Path(microgridup.PROJ_DIR, project)
+	status = _project_status(directory)
+	if status is None:
+		return 'Project not found.', 404
+	if status == 'complete':
 		return redirect(f'/data/projects/{project}/output_final.html')
-	else:
-		return 'Model is in an inconsistent state. Please delete and recreate.'
-	
+	if status == 'incomplete':
+		return 'This project has no active run or completed report. Check the saved inputs using Edit on the home page.', 409
+	return render_template('template_in_progress.html', model_name=project, in_data=_saved_inputs(directory), crashed=status == 'crashed')
+
+
 @app.route('/check_status/<project>')
 def check_status(project):
-	'''Used by template_in_progress.html to redirect to output_final.html once it exists. Used by template_home.html to update status in boxes.'''
-	files = os.listdir(f'{microgridup.PROJ_DIR}/{project}')
-	if 'output_final.html' in files and '0running.txt' not in files and '0crashed.txt' not in files:
-		return jsonify(status='complete', url=f'/data/projects/{project}/output_final.html')
-	elif '0crashed.txt' in files:
-		return jsonify(status='crashed')
-	else:
-	    return jsonify(status='in_progress')
+	status = _project_status(Path(microgridup.PROJ_DIR, project))
+	if status is None:
+		return jsonify(message='Project not found.'), 404
+	if status == 'complete':
+		return jsonify(status=status, url=f'/data/projects/{project}/output_final.html')
+	return jsonify(status=status)
+
 
 @app.route('/edit/<project>')
 def edit(project):
 	project_dir = Path(microgridup.PROJ_DIR, project)
-	try:
-		with (project_dir / 'allInputData.json').open() as in_data_file:
-			in_data = json.load(in_data_file)
-	except FileNotFoundError:
+	if not (project_dir / 'allInputData.json').is_file():
 		return 'No saved project inputs were found.', 404
+	in_data = _saved_inputs(project_dir)
+	if not in_data:
+		return 'The saved project inputs are incomplete or unreadable.', 409
 	if not (project_dir / 'loads_original.csv').is_file() and (
 		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC')
 	):
@@ -259,7 +274,9 @@ def duplicate():
 		if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
 			return jsonify(message='The project started running during duplication. Try again later.'), 409
 		input_file = staged / 'allInputData.json'
-		inputs = json.loads(input_file.read_text())
+		inputs = _saved_inputs(staged)
+		if not inputs:
+			return jsonify(message='The saved project inputs are incomplete or unreadable.'), 409
 		inputs['MODEL_DIR'] = new_name
 		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
 			if inputs.get(field):

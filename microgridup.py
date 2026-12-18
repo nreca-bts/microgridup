@@ -1,5 +1,6 @@
 import os, json, datetime, traceback, re, sys, logging, shutil, copy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
 import pandas as pd
 import numpy as np
@@ -101,17 +102,20 @@ def main(data, invalidate_cache=True, open_results=False):
 	# Create initial files.
 	if not os.path.isdir(absolute_model_directory):
 		os.mkdir(absolute_model_directory)
+	# Other requests can read this file while a run starts. Publish a
+	# complete replacement on the same filesystem before changing directory.
+	with TemporaryDirectory(dir=absolute_model_directory) as staging:
+		saved = Path(staging, 'allInputData.json')
+		with saved.open('w') as inputs_file:
+			json.dump(inputs, inputs_file, indent=4)
+		saved.replace(Path(absolute_model_directory, saved.name))
+	immutable_data = get_immutable_dict(data)
 	# HACK: work in directory because we're very picky about the current dir.
 	curr_dir = os.getcwd()
 	if curr_dir != absolute_model_directory:
 		os.chdir(absolute_model_directory)
 	if os.path.exists("user_warnings.txt"):
 		os.remove("user_warnings.txt")
-	# - Dump the inputs for future reference. MappingProxyObjects can't be seralized, so use the original mutable data
-	with open('allInputData.json', 'w') as inputs_file:
-		json.dump(inputs, inputs_file, indent=4)
-	# - Now that the data object has been set up, we shouldn't need to change it anymore, so create an immutable copy to pass around
-	immutable_data = get_immutable_dict(data)
 	# Setup logging.
 	log_file = f'{absolute_model_directory}/logs.log'
 	if os.path.exists(log_file):
