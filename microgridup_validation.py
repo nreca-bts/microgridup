@@ -294,7 +294,9 @@ def raise_for_microgrids_without_parameter_overrides(MICROGRIDS):
 	:type MICROGRIDS: dict or MappingProxyType
 	:rtype: None
 	'''
-	missing = [mg_name for mg_name, mg in MICROGRIDS.items() if 'reopt_inputs' not in mg.get('parameter_overrides', {})]
+	missing = [name for name, mg in MICROGRIDS.items()
+		if not isinstance(mg.get('parameter_overrides'), (dict, MappingProxyType))
+		or not isinstance(mg['parameter_overrides'].get('reopt_inputs'), (dict, MappingProxyType))]
 	if missing:
 		raise ValueError(f'Please preview your microgrid partitions, then run the project again. The run has no parameter overrides for {_name_list(missing)}, '
 			'which the page only sends for microgrids that were previewed. A run that is started from Python needs a "parameter_overrides" dict that holds '
@@ -384,6 +386,12 @@ def raise_for_invalid_switches(MICROGRIDS, omd):
 	_raise_problems('The microgrids can\'t be run as defined:', [problem for problem in problems if problem])
 
 
+def _valid_coordinates(bus):
+	"""Only geographic coordinates can be sent to the REopt weather service."""
+	return (-90 <= _input_number(bus.get('latitude')) <= 90
+		and -180 <= _input_number(bus.get('longitude')) <= 180)
+
+
 def raise_for_invalid_gen_buses(MICROGRIDS, omd):
 	'''
 	Raise a ValueError if a microgrid's generation bus isn't a bus, has no coordinates (REopt needs the site location), or can't reach the
@@ -417,8 +425,9 @@ def raise_for_invalid_gen_buses(MICROGRIDS, omd):
 			else:
 				msg += ' Check the name in the microgrid\'s Gen Bus input.'
 			problems.append(msg)
-		elif not (buses[gen_bus].get('latitude') and buses[gen_bus].get('longitude')):
-			problems.append(f'Microgrid "{mg_name}": the generation bus "{gen_bus}" has no coordinates in the circuit file, and REopt needs them for the site location.')
+		elif not _valid_coordinates(buses[gen_bus]):
+			problems.append(f'Microgrid "{mg_name}": the generation bus "{gen_bus}" needs valid coordinates for REopt. '
+				'Use latitude from -90 to 90 and longitude from -180 to 180 in degrees.')
 		elif not _switch_problem(mg_name, mg, G, edges_by_name, substations):
 			island = nx.node_connected_component(islands, gen_bus) if gen_bus in islands else {gen_bus}
 			unreachable = {load for load in loads if ('load', load) not in island}
@@ -610,7 +619,7 @@ def _effective_connections(omd):
 
 def is_enabled_property(kind, key):
 	"""DSS prefix matching depends on the device's property order."""
-	if kind in ('load', 'generator'):
+	if kind in ('load', 'generator', 'vsource'):
 		return bool(key) and 'enabled'.startswith(key)
 	if kind in ('line', 'transformer', 'storage'):
 		# E alone selects another property, such as EffCurve on storage.
@@ -618,7 +627,7 @@ def is_enabled_property(kind, key):
 	return key == 'enabled'
 
 
-def _switch_states(omd):
+def _switch_states(omd, terminal_kind='load'):
 	"""Return disconnected rows, first-terminal poles to restore and isolated windings.
 
 	OMF keeps edits and switching commands as separate rows in source order.
@@ -638,7 +647,7 @@ def _switch_states(omd):
 		if ob.get('name') == 'edit' and ob.get('!TARGET', '').startswith('linecode.') and 'nphases' in ob:
 			linecodes[ob['!TARGET'].partition('.')[2]] = _dss_position(ob['nphases'])
 			continue
-		if ('from' in ob and 'to' in ob) or ob.get('object') == 'load':
+		if ('from' in ob and 'to' in ob) or ob.get('object') == terminal_kind:
 			branches[f"{ob.get('object')}.{ob.get('name')}"] = row
 			cmd = 'new'
 		elif ob.get('object') == '!CMD' and ob.get('!TARGET') in branches:
@@ -648,7 +657,7 @@ def _switch_states(omd):
 			continue
 		branch = omd[row]
 		if cmd in ('new', 'edit'):
-			if branch.get('object') in ('line', 'transformer', 'load'):
+			if branch.get('object') in ('line', 'transformer', terminal_kind):
 				poles = _phase_poles(ob, linecodes, phase_poles.get(row))
 				if poles != phase_poles.get(row):
 					phase_poles[row] = poles
@@ -688,9 +697,9 @@ def _switch_states(omd):
 		closed = poles - open_poles
 		if term == '1' and closed != poles and closed:
 			restore[f"{branch['object']}.{branch['name']}"] = sorted(closed)
-		# Each conductor on a line must be closed at both ends. Transformer
+		# A line or source conductor must be closed at both ends. Transformer
 		# windings need not have the same phase mapping, so check each alone.
-		if branch.get('object') == 'line':
+		if branch.get('object') in ('line', 'vsource'):
 			closed -= opened.get((row, '2' if term == '1' else '1'), set())
 		if not closed:
 			if 'to2' in branch:
@@ -700,8 +709,11 @@ def _switch_states(omd):
 	return disabled, restore, isolated
 
 
-def storage_connections(rows):
-	"""Track storage switches in file order before dispatch collapses the EDIT rows.
+_DISPATCHED_DER = ('storage.battery_', 'generator.solar_', 'generator.wind_', 'generator.fossil_')
+
+
+def der_connections(rows):
+	"""Track DER switches in file order before dispatch collapses the EDIT rows.
 
 	Return unavailable names, partly open names and obsolete switch rows.
 	Include the return conductor when checking for a path through the unit.
@@ -709,12 +721,13 @@ def storage_connections(rows):
 	histories = {}
 	for index, row in enumerate(rows):
 		target = row.get('object', '')
-		if target.startswith('storage.battery_'):
+		if target.startswith(_DISPATCHED_DER):
 			histories.setdefault(target.partition('.')[2], []).append(index)
 	offline, partial, obsolete = set(), set(), set()
 	for name, commands in histories.items():
 		if not any(rows[i]['!CMD'] == 'open' for i in commands):
 			continue
+		kind = rows[commands[0]]['object'].partition('.')[0]
 		phases, delta, enabled = 3, False, True
 		conductors = 4
 		opened, switches = set(), []
@@ -725,7 +738,7 @@ def storage_connections(rows):
 				enabled = cmd == 'enable'
 			elif cmd in ('new', 'edit'):
 				for key, value in row.items():
-					if is_enabled_property('storage', key):
+					if is_enabled_property(kind, key):
 						enabled = str(value).strip("'\"").lower().startswith(('y', 't'))
 					elif key and 'phases'.startswith(key):
 						phases = int(_dss_position(value))
@@ -754,6 +767,12 @@ def storage_connections(rows):
 				else:
 					opened.difference_update(poles)
 				switches.append(index)
+				# A fully restored generator needs no switching commands.
+				# Replaying OPEN then CLOSE in a yearly solve can freeze
+				# generation at the peak instead of following the profile.
+				if kind == 'generator' and not opened:
+					obsolete.update(switches)
+					switches.clear()
 		if not enabled or not opened:
 			continue
 		# A partial CLOSE can restore DSS injection even when individual
@@ -832,8 +851,8 @@ def _circuit_graph(omd):
 
 def _substation_buses(omd, G):
 	'''
-	The substation is the bus of the circuit's source. Ignore secondary sources with incoming branches.
-	Without a source bus, use the roots of the graph.
+	Every active grid source supplies its bus regardless of feeder direction.
+	Only infer roots for diagrams without a source definition.
 
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
@@ -842,23 +861,29 @@ def _substation_buses(omd, G):
 	:return: the substation buses
 	:rtype: set
 	'''
-	substations = set()
-	main = None
-	for ob in omd.values():
+	# DSS creates Vsource.Source implicitly. OMF represents an edit that
+	# moves a source as another vsource row, not a separate command.
+	records = {}
+	sources = {}
+	for row, ob in omd.items():
 		if ob.get('object') == 'circuit':
-			main = str(ob.get('parent') or 'sourcebus').split('.')[0]
-		elif ob.get('object') == 'vsource' and ob.get('parent'):
+			ob = dict(ob, object='vsource', name='source', parent=ob.get('parent') or 'sourcebus')
+		if ob.get('object') == 'vsource' and ob.get('parent'):
+			name = ob['name']
 			bus = str(ob['parent']).split('.')[0]
-			# Edit Vsource.Source moves the circuit's implicit source.
-			if ob.get('name') == 'source':
-				main = bus
-			elif bus in G and G.in_degree(bus) == 0:
-				substations.add(bus)
-	if main in G:
-		substations.add(main)
-	if not substations:
-		substations = {n for n in G.nodes() if G.in_degree(n) == 0 and G.out_degree(n) > 0}
-	return substations
+			if name in sources:
+				original, _ = sources[name]
+				sources[name] = (original, bus)
+				records[row] = {**ob, 'object': '!CMD', 'name': 'edit', '!TARGET': f'vsource.{name}'}
+			else:
+				sources[name] = (row, bus)
+				records[row] = ob
+		elif ob.get('!TARGET', '').startswith('vsource.'):
+			records[row] = ob
+	if not sources:
+		return {n for n in G.nodes() if G.in_degree(n) == 0 and G.out_degree(n) > 0}
+	disabled, _, _ = _switch_states(records, terminal_kind='vsource')
+	return {bus for row, bus in sources.values() if row not in disabled and bus in G}
 
 
 def _switch_problem(mg_name, mg, G, edges_by_name, substations):
@@ -1163,21 +1188,40 @@ def _invalid_measurements(values):
 	return ~np.isfinite(pd.to_numeric(values, errors='coerce'))
 
 
+def _active_meters(omd):
+	"""Include loads outside all islands, but respect the final state of each load terminal."""
+	return {ob['name'].casefold() for ob in connected_omd(omd).values() if ob.get('object') == 'load'}
+
+
 def read_project_loads():
-	"""Read the working table after growth. Only legacy projects may still have an index."""
+	"""Use the modeled loads for the hosting search and the full-site electricity bill."""
 	# New runs keep the original separately. apply_load_growth has already
 	# removed its optional index, even if a real meter now looks like one.
-	if Path('loads_original.csv').is_file():
-		return pd.read_csv('loads.csv')
-	return read_meter_loads('loads.csv')
+	loads = pd.read_csv('loads.csv') if Path('loads_original.csv').is_file() else read_meter_loads('loads.csv')
+	if Path('circuit.dss').is_file():
+		# A wizard project can use only a subset of the uploaded columns.
+		# Keep the originals intact so the user can add other loads later.
+		omd = dssConvert.dssToOmd('circuit.dss', '', RADIUS=0, write_out=False)
+		active = _active_meters(omd)
+		loads = loads.loc[:, loads.columns.str.casefold().isin(active)]
+	return loads
 
 
 def read_load_csv(path, header='infer'):
-	"""Reject binary corruption before pandas truncates a field at a NUL byte."""
+	"""Reject binary corruption and blank readings that pandas would silently skip."""
 	with open(path, 'rb') as stream:
+		seen_header = header is None
+		blank = None
 		for number, line in enumerate(stream, start=1):
 			if b'\x00' in line:
 				raise ValueError(f'Unexpected NUL byte on line {number}. Export the readings as a UTF-8 CSV.')
+			if not line.removeprefix(b'\xef\xbb\xbf').strip():
+				if seen_header and blank is None:
+					blank = number
+			elif blank is not None:
+				raise ValueError(f'Blank reading on line {blank}. Each hour needs a value.')
+			else:
+				seen_header = True
 		stream.seek(0)
 		return pd.read_csv(stream, header=header)
 
@@ -1207,6 +1251,13 @@ def _outage_times(values):
 	unanchored = values.str.fullmatch(f'now|today|{clock}', case=False)
 	if unanchored.any():
 		raise ValueError(f'Include a calendar date on {_outage_line_list(values, unanchored)}')
+	# Pandas can drop zone abbreviations or interpret them in the server's
+	# own time zone. This silently changes elapsed minutes across DST.
+	zones = values.str.extract(r'\d:\d{1,2}(?:\.\d+)?\s*([A-Za-z]{2,})$', expand=False).str.upper()
+	ambiguous = zones.notna() & ~zones.isin(['AM', 'PM', 'UTC', 'GMT'])
+	if ambiguous.any():
+		raise ValueError(f'Use UTC or a numeric time zone offset on {_outage_line_list(values, ambiguous)}.')
+	values = values.str.replace(r'(?i)\s*GMT$', ' UTC', regex=True)
 	try:
 		return pd.to_datetime(values)
 	except ValueError:
@@ -1444,10 +1495,7 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 	'''
 	problems = []
 	for label, inputs in _rate_inputs_by_run(REOPT_INPUTS, MICROGRIDS):
-		try:
-			if not math.isfinite(float(inputs.get('wholesaleCost', 0))):
-				raise ValueError
-		except (TypeError, ValueError, OverflowError):
+		if not math.isfinite(_input_number(inputs.get('wholesaleCost', 0))):
 			problems.append(f'{label}: the Exported Power Cost ($/kWh) must be a finite number.')
 		rate_text = _custom_rate_text(inputs)
 		# - A custom rate replaces the energy and demand costs
@@ -1457,12 +1505,9 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 			except ValueError as e:
 				problems.append(f'{label}: {e}')
 			continue
-		try:
-			energy_cost = float(inputs.get('energyCost'))
-			demand_cost = float(inputs.get('demandCost'))
-			if not (math.isfinite(energy_cost) and math.isfinite(demand_cost)):
-				raise ValueError
-		except (TypeError, ValueError, OverflowError):
+		energy_cost = _input_number(inputs.get('energyCost'))
+		demand_cost = _input_number(inputs.get('demandCost'))
+		if not (math.isfinite(energy_cost) and math.isfinite(demand_cost)):
 			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) must be finite numbers.')
 			continue
 		if energy_cost == 0 and demand_cost == 0:
@@ -1509,6 +1554,10 @@ def _check_urdb_rate(urdb_response):
 	flat_errors, flat_demand = _flat_demand_rate_errors(urdb_response)
 	charge_errors, fixed_charge, min_charge = _fixed_charge_errors(urdb_response)
 	errors = energy_errors + tou_errors + flat_errors + charge_errors + _lookback_errors(urdb_response)
+	# REopt prices the peak in kW even when the URDB record says kVA.
+	for structure, unit in [('flatdemandstructure', 'flatdemandunit'), ('demandratestructure', 'demandrateunit')]:
+		if structure in urdb_response and urdb_response.get(unit, 'kW') != 'kW':
+			errors.append(f'"{unit}" must be "kW". REopt cannot price demand in {json.dumps(urdb_response[unit])}.')
 	if errors:
 		return errors, []
 	# - The rest needs a rate that REopt can read: what it bills for every tier of the periods that the schedules use
@@ -1693,11 +1742,16 @@ def _lookback_errors(urdb_response):
 	for key in ('lookbackpercent', 'lookbackrange'):
 		if key in urdb_response and not _is_number(urdb_response[key]):
 			errors.append(f'"{key}" must be a number, not {json.dumps(urdb_response[key])}.')
+	percent = urdb_response.get('lookbackpercent', 0)
+	if _is_number(percent) and not 0 <= percent <= 1:
+		errors.append('"lookbackpercent" must be a fraction from 0 to 1, e.g. 0.75 for 75%.')
+	months = urdb_response.get('lookbackmonths', [])
+	if not isinstance(months, list) or len(months) not in (0, 12) or any(m not in (0, 1) for m in months):
+		errors.append('"lookbackmonths" must be empty or contain 12 binary flags, one per month.')
 	lookback_range = urdb_response.get('lookbackrange', 0)
-	if _is_number(lookback_range) and not float(lookback_range).is_integer():
-		errors.append('"lookbackrange" must be a whole number of months.')
-	elif (_is_number(lookback_range) and lookback_range != 0 and isinstance(urdb_response.get('lookbackmonths'), list)
-		and len(urdb_response['lookbackmonths']) == 12):
+	if _is_number(lookback_range) and (lookback_range < 0 or not float(lookback_range).is_integer()):
+		errors.append('"lookbackrange" must be a nonnegative whole number of months.')
+	elif _is_number(lookback_range) and lookback_range != 0 and isinstance(months, list) and len(months) == 12:
 		errors.append('The rate has both "lookbackrange" and 12 "lookbackmonths", which stops REopt. Use only one of them.')
 	return errors
 
@@ -1782,6 +1836,62 @@ def _custom_rate_text(inputs):
 # - Whole-run checks: what the GUI's Run checks before it starts microgridup.main(), and what main() checks and warns about for callers that skip the GUI
 #########################################################################################################################################################
 
+def _check_design_settings(data):
+	"""Catch infeasible limits and invalid costs before the independent solves start."""
+	problems = []
+	relay_keys = ('singlePhaseRelayCost', 'threePhaseRelayCost')
+	project = data['REOPT_INPUTS']
+	runs = [('Project', project, data)]
+	for name, island in data['MICROGRIDS'].items():
+		overrides = island['parameter_overrides']
+		if any(key in overrides for key in relay_keys) or overrides['reopt_inputs']:
+			runs.append((f'Microgrid "{name}"', {**project, **overrides['reopt_inputs']}, overrides))
+	for label, settings, costs in runs:
+		def number(key, default=0):
+			return _input_number(settings.get(key, default))
+
+		for key in relay_keys:
+			if not 0 <= _input_number(costs.get(key, 0)) < math.inf:
+				problems.append(f'{label}: {key} must be a finite nonnegative cost.')
+		for key in ('fossil', 'solar', 'wind', 'battery', 'solarCanCurtail', 'solarCanExport', 'dieselOnlyRunsDuringOutage'):
+			if key in settings and not isinstance(settings[key], bool):
+				problems.append(f'{label}: {key} must be a Boolean (true or false).')
+		for key in ('minGenLoading', 'batterySocMinFraction', 'solarItcPercent', 'windItcPercent', 'batteryItcPercent'):
+			if not 0 <= number(key) <= 1:
+				problems.append(f'{label}: {key} must be a fraction from 0 to 1.')
+		for key in ('fuelAvailable', 'dieselGenCost', 'dieselFuelCostGal', 'dieselCO2Factor', 'dieselOMCostKw', 'dieselOMCostKwh',
+				'solarCost', 'windCost', 'batteryPowerCost', 'batteryCapacityCost', 'batteryPowerCostReplace',
+				'batteryCapacityCostReplace', 'value_of_lost_load'):
+			if not 0 <= number(key) < math.inf:
+				problems.append(f'{label}: {key} must be finite and nonnegative.')
+		for key in ('discountRate', 'omCostEscalator'):
+			if not -1 < number(key) < math.inf:
+				problems.append(f'{label}: {key} must be finite and above -1.')
+		# REopt's cost curve and pro forma only implement five- and seven-year
+		# schedules. Other values can silently lose the depreciation benefit.
+		for key in ('solarMacrsOptionYears', 'windMacrsOptionYears', 'batteryMacrsOptionYears', 'dieselMacrsOptionYears'):
+			if number(key) not in (0, 5, 7):
+				problems.append(f'{label}: REopt supports {key} of 0 (off), 5 or 7 years.')
+		for flag, key in [('solar', 'solar'), ('wind', 'wind'), ('fossil', 'diesel'),
+				('battery', 'batteryPower'), ('battery', 'batteryCapacity')]:
+			if not settings.get(flag, True):
+				continue
+			low = number(key + 'Min')
+			high = number(key + 'Max', low)
+			if not 0 <= low <= high < math.inf:
+				problems.append(f'{label}: check {key}Min and {key}Max. Limits must be finite, nonnegative and in order.')
+		if settings.get('battery', True):
+			for required, other in [('batteryPowerMin', 'batteryCapacityMax'), ('batteryCapacityMin', 'batteryPowerMax')]:
+				if number(required) > 0 and other in settings and number(other) == 0:
+					problems.append(f'{label}: a positive {required} requires a positive {other}.')
+		for key in ('analysisYears', 'maxRuntimeSeconds'):
+			if key in settings and (not number(key).is_integer() or number(key) < 1):
+				problems.append(f'{label}: {key} must be a positive integer.')
+		if 'outageDuration' in settings and (type(settings['outageDuration']) is not int or not 1 <= settings['outageDuration'] <= 8760):
+			problems.append(f'{label}: outageDuration must be an integer from 1 to 8760 hours.')
+	_raise_problems('Check these project settings:', problems)
+
+
 def raise_for_invalid_run_inputs(data):
 	'''
 	Run every check on the rest of the inputs, in order: the microgrids' parameter overrides, the Outage Location(s), the load CSV, the specific load
@@ -1797,6 +1907,7 @@ def raise_for_invalid_run_inputs(data):
 	if int(data['QSTS_STEPS']) < 1:
 		raise ValueError('Interconnection analysis needs at least one hourly time step.')
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
+	_check_design_settings(data)
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	raise_for_invalid_outage_locations(data['FAULTED_LINES'], omd)
 	circuit_loads = [ob['name'] for ob in omd.values() if ob.get('object') == 'load']
@@ -1838,12 +1949,21 @@ def get_input_warnings(data):
 	'''
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	warnings = get_outside_load_warnings(data['MICROGRIDS'], omd) + get_no_critical_load_warnings(data['MICROGRIDS'], data['CRITICAL_LOADS'])
-	partial = set()
-	if any(ob.get('name') == 'open' and ob.get('!TARGET', '').startswith('storage.battery_') for ob in omd.values()):
-		_, partial, _ = storage_connections(dssConvert.dssToTree(data['BASE_DSS']))
-	if partial:
-		warnings.append(f'Storage terminals are partly open on {_name_list(partial)}. '
-			'REopt uses the full nameplate rating. Check the open phases before relying on this dispatch.')
+	if data.get('LOAD_CSV'):
+		active = _active_meters(omd)
+		unused = [name for name in read_meter_loads(data['LOAD_CSV']).columns if name.casefold() not in active]
+		if unused:
+			warnings.append(f'Load CSV columns {_name_list(unused)} have no active load in the circuit. '
+				'The hosting capacity search and full-site economic comparison exclude them.')
+	if any(ob.get('name') == 'open' and ob.get('!TARGET', '').startswith(_DISPATCHED_DER) for ob in omd.values()):
+		offline, partial, _ = der_connections(dssConvert.dssToTree(data['BASE_DSS']))
+		if partial:
+			warnings.append(f'DER terminals are partly open on {_name_list(partial)}. '
+				'REopt uses the full nameplate rating. Check the open phases before relying on this dispatch.')
+		generators = {name for name in offline if not name.startswith('battery_')}
+		if generators:
+			warnings.append(f'Open generator terminals on {_name_list(generators)}. These units are excluded '
+				'from sizing and dispatch. Verify the original circuit used for hosting capacity.')
 	if data['OUTAGE_CSV']:
 		warnings += get_outages_csv_warnings(data['OUTAGE_CSV'], omd)
 	return warnings + get_rate_warnings(data['REOPT_INPUTS'], data['MICROGRIDS'])
@@ -1901,6 +2021,14 @@ def _line_list(line_numbers, limit=8):
 	return shown
 
 
+def _input_number(value):
+	"""Accept numeric form fields but never convert a Boolean to an equipment cost or rating."""
+	try:
+		return float(value) if not isinstance(value, bool) else math.nan
+	except (TypeError, ValueError, OverflowError):
+		return math.nan
+
+
 def _is_number(value):
 	'''
 	:param value: a value from parsed JSON
@@ -1908,4 +2036,4 @@ def _is_number(value):
 	:return: whether the value is a finite number. JSON's true and false don't count, though Python treats bools as ints
 	:rtype: bool
 	'''
-	return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+	return isinstance(value, (int, float)) and math.isfinite(_input_number(value))

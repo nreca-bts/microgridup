@@ -57,25 +57,26 @@ def _profile_stem(name):
 	return re.sub(r'[\s,]', '_', name.lower())
 
 
-def _warn_storage_tracking(tree, logger):
+def _warn_dispatch_tracking(tree, logger):
 	"""Compare signed AC schedules to the power OpenDSS actually accepted."""
 	objects = {row.get('object'): row for row in tree if row.get('!CMD') == 'new'}
 	samples = None
-	for key, battery in objects.items():
-		if not key or not key.startswith('storage.battery_') or battery.get('dispmode') != 'follow':
+	for key, unit in objects.items():
+		if not key or not key.startswith(microgridup_validation._DISPATCHED_DER) or unit.get('enabled') == 'no':
+			continue
+		storage = key.startswith('storage.')
+		if storage and (unit.get('dispmode') != 'follow' or unit.get('%idlingkw') != '0' or 'kwrated' not in unit):
 			continue
 		name = key.partition('.')[2]
-		shape = battery.get('yearly')
+		shape = unit.get('yearly')
 		profile = objects.get(f'loadshape.{shape}', {})
-		# Restrict the check to MicrogridUP's hourly, per-unit FOLLOW profiles.
+		# Generated profiles are in kW for generators and per-unit for storage.
 		stem = _profile_stem(name)
 		if (not re.fullmatch(re.escape(stem) + r'(?:_dispatch_\d+)?_shape', shape or '')
-				or profile.get('useactual') != 'no'
-				or profile.get('interval') != '1' or battery.get('%idlingkw') != '0'
-				or 'kwrated' not in battery or battery.get('enabled') == 'no'):
+				or profile.get('useactual') != ('no' if storage else 'yes') or profile.get('interval') != '1'):
 			continue
-		fractions = microgridup_control._parse_mult_field(tree, shape)
-		if fractions is None or len(fractions) != 8760:
+		schedule = microgridup_control._parse_mult_field([profile], shape)
+		if schedule is None or len(schedule) != 8760:
 			continue
 		if samples is None:
 			samples = pd.read_csv('timeseries_gen.csv')
@@ -85,18 +86,21 @@ def _warn_storage_tracking(tree, logger):
 		if rows.empty:
 			continue
 		hours = rows.hour.to_numpy(dtype=int)
-		request = fractions[(hours - 1) % len(fractions)] * float(battery['kwrated'])
-		# Monitors count power into the device as positive. FOLLOW does the reverse.
+		request = schedule[(hours - 1) % len(schedule)]
+		if storage:
+			request *= float(unit['kwrated'])
+		# Monitors count power into the device as positive.
 		actual = -rows.filter(items=['P1(kW)', 'P2(kW)', 'P3(kW)']).sum(axis=1, min_count=1).to_numpy()
 		error = np.abs(actual - request)
-		missed = np.flatnonzero(error > .01)
+		# Allow for solver convergence and rounded OpenDSS exports.
+		missed = np.flatnonzero(error > .01 + .001 * np.abs(request))
 		if missed.size:
 			worst = missed[error[missed].argmax()]
 			microgridup._warn_user(
-				f'Grid-connected OpenDSS power for {name} differed from its schedule by over 0.01 kW '
+				f'Grid-connected OpenDSS power for {name} differed from its schedule by over 0.01 kW + 0.1% '
 				f'in {missed.size} of {len(rows)} hours. Largest difference at hour {hours[worst]} '
 				f'was {error[worst]:.2f} kW (scheduled {request[worst]:.2f}, simulated {actual[worst]:.2f}, '
-				'positive for discharge).', logger)
+				'positive for output).', logger)
 
 
 def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
@@ -111,7 +115,7 @@ def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 	tree = dssConvert.dssToTree(CIRCUIT_FILE)
 	normalize_monitors('timeseries', tree)
 	if os.path.exists(f'timeseries_gen.csv'):
-		_warn_storage_tracking(tree, logger)
+		_warn_dispatch_tracking(tree, logger)
 		_make_chart('timeseries_gen.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Generator Output", "Average hourly kW")
 	_make_chart('timeseries_load.csv', 'Name', 'hour', ['V1(PU)','V2(PU)','V3(PU)'], YEAR, QSTS_STEPS, "Load Voltage", "PU", ansi_bands = True)
 	_make_chart('timeseries_source.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Voltage Source Output", "Average hourly kW")
@@ -164,18 +168,14 @@ def get_microgrid_coordinates(microgrid):
 	tree = dssConvert.dssToTree('circuit.dss')
 	evil_glm = dssConvert.evilDssTreeToGldTree(tree)
 	# using evil_glm to get around the fact that buses in openDSS are created in memory and do not exist in the BASE_NAME dss file
-	for ob in evil_glm.values():
-		ob_name = ob.get('name','')
-		ob_type = ob.get('object','')
-		# pull out long and lat of the gen_bus
-		if ob_type == "bus" and ob_name == microgrid['gen_bus']:
-			try:
-				ob_lat = float(ob['latitude'])
-				ob_long = float(ob['longitude'])
-				return (ob_lat, ob_long)
-			except:
-				raise Exception("Couldn't determine microgrid latitude and longitude.")
-	raise Exception("Couldn't determine microgrid latitude and longitude.")
+	# The final setbusxy for this bus is the one used on the map and
+	# checked by input validation. Earlier coordinates can be obsolete.
+	for ob in reversed(evil_glm.values()):
+		if ob.get('object') == 'bus' and ob['name'] == microgrid['gen_bus']:
+			if microgridup_validation._valid_coordinates(ob):
+				return float(ob['latitude']), float(ob['longitude'])
+			break
+	raise ValueError(f"Couldn't determine latitude and longitude for generation bus {microgrid['gen_bus']}.")
 
 
 def _hosting_baseline_warning(circuit):
@@ -257,9 +257,14 @@ def run_hosting_capacity():
 	with open('hosting_capacity/allInputData.json', 'w') as f:
 		json.dump(all_input_data, f, indent=4)
 	cwd = os.getcwd()
-	omf.models.__neoMetaModel__.runForeground(f'{os.getcwd()}/hosting_capacity')
-	# - IDK why running hostingCapacity.py changes working directories, but change it back
-	os.chdir(cwd)
+	try:
+		omf.models.__neoMetaModel__.runForeground(f'{cwd}/hosting_capacity')
+	finally:
+		# OpenDSS can change the process directory even on a failed solve.
+		os.chdir(cwd)
+	if not path.isfile('hosting_capacity/allOutputData.json'):
+		raise ValueError('Hosting capacity produced no results. Check the circuit and OpenDSS '
+			'convergence in hosting_capacity/stderr.txt.')
 	with open('hosting_capacity/allOutputData.json') as f:
 		data = json.load(f)
 	# - Organize graph data
@@ -390,7 +395,7 @@ def _dispatch_tree(filename):
 	load_power = {}
 	ratings = None
 	rows = dssConvert.dssToTree(filename)
-	disconnected, _, obsolete = microgridup_validation.storage_connections(rows)
+	disconnected, _, obsolete = microgridup_validation.der_connections(rows)
 	for index, row in enumerate(rows):
 		if index in obsolete:
 			continue
@@ -718,14 +723,21 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	try:
 		opendss.runDSS(dss_filename, strict=True)
 		kv_ln = dss.Bus.kVBase() if dss.Circuit.SetActiveBus(gen_bus) >= 0 else None
+		available = {str(n) for n, pu in zip(dss.Bus.Nodes(), dss.Bus.puVmagAngle()[::2])
+			if n in (1, 2, 3) and pu > 0} if kv_ln else set()
 		for name in mg_loads:
 			dss.Loads.Name(name)
 			if not dss.CktElement.Enabled():
 				continue
-			# A wye neutral is not an additional generation phase. Delta
-			# loads use all conductors, including both ends of a single phase.
-			count = dss.CktElement.NumConductors() if dss.Loads.IsDelta() else dss.CktElement.NumPhases()
-			load_phase_list.update(str(n) for n in dss.CktElement.NodeOrder()[:count] if n != 0)
+			# A single-phase load can have two live conductors even with
+			# the default wye setting. Do not drop its second phase or
+			# add a dedicated neutral (e.g. node 4) as a generator leg.
+			phases = dss.CktElement.NumPhases()
+			nodes = dss.CktElement.NodeOrder()
+			count = dss.CktElement.NumConductors() if dss.Loads.IsDelta() else phases
+			if phases == 1 and len(nodes) > 1 and nodes[1] in (1, 2, 3):
+				count = 2
+			load_phase_list.update(str(n) for n in nodes[:count] if n != 0)
 			gen_bus_kv_list.add(dss.Loads.kV())
 	finally:
 		try:
@@ -749,6 +761,14 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	# line-to-line kV for two or three phases, even with a wye connection.
 	if kv_ln is None or not np.isfinite(kv_ln) or kv_ln <= 0:
 		raise ValueError(f'No valid base voltage for microgrid {mg_name} at bus {gen_bus}. Check the circuit voltage bases.')
+	# A transformer or line can relabel a phase between the chosen bus
+	# and a downstream meter. An absent phase silently creates an isolated
+	# node in OpenDSS, which can converge with zero generator output.
+	if available and not load_phase_list.issubset(available):
+		microgridup._warn_user(f'Microgrid {mg_name} loads use phases {sorted(load_phase_list)}. '
+			f'Using energized phases {sorted(available)} at generation bus {gen_bus}. '
+			'Check the connection across lines and transformers.', logger)
+		load_phase_list = available
 	kv = kv_ln if len(load_phase_list) == 1 else kv_ln * np.sqrt(3)
 	return {'gen_bus': gen_bus, 'phases': sorted(load_phase_list), 'kv': kv}
 
@@ -817,7 +837,15 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 			if status and ob[status].strip("'\"").lower().startswith('f'):
 				ob[status] = 'exempt'
 			qmult = load_kvar_profile(ob, values)
-		elif kind == 'generator' and ob.get('model', '1') == '1':
+		elif kind == 'generator':
+			# A fixed generator runs at its peak every hour. Price and
+			# load-level triggers can also suppress the REopt dispatch.
+			# Override them only on units receiving a generated profile,
+			# after any abbreviated properties in the original definition.
+			for key, value in (('status', 'variable'), ('dispmode', 'default')):
+				ob.pop(key, None)
+				ob[key] = value
+		if kind == 'generator' and ob.get('model', '1') == '1':
 			# UseActual without Qmult would erase an explicit generator PF or
 			# kvar setting. Unlike loads, generators honor the last of the two.
 			field = next((key for key in reversed(ob) if key in ('pf', 'kvar')), None)
@@ -1243,6 +1271,26 @@ def _get_gen_ob_from_reopt(reopt_dirname, reopt_out=None):
 	return gen_sizes
 
 
+def _warn_voltage_excursions(samples, channels, low, high):
+	"""Summarize the post-design hourly run separately from the hosting snapshot."""
+	values = samples.filter(items=channels)
+	outside = ((values < low) | (values > high)).any(axis=1)
+	if not outside.any():
+		return
+	problems = samples.loc[outside]
+	details = []
+	for label, series, limit, direction in (('minimum', values.min(axis=1), low, -1),
+			('maximum', values.max(axis=1), high, 1)):
+		row = (direction * series).idxmax()
+		if direction * (series[row] - limit) > 0:
+			channel = (direction * values.loc[row]).idxmax()
+			name = samples.at[row, 'Name'].removeprefix('monload-')
+			details.append(f"{label} {series[row]:.4f} pu at {name} {channel}, hour {samples.at[row, 'hour']}")
+	microgridup._warn_user(
+		f"Grid-connected load voltage outside {low}–{high} pu in {problems.hour.nunique()} "
+		f"of {samples.hour.nunique()} simulated hours ({', '.join(details)}).", logging.getLogger(__name__))
+
+
 def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name, y_axis_name, ansi_bands=False):
 	''' Charting outputs.
 	y_list is a list of column headers from csvName including all possible phases
@@ -1254,6 +1302,7 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 	low, high = .95, 1.05
 	if ansi_bands:
 		y_list = [*y_list, 'V1-2(PU)', 'V1-3(PU)', 'V2-3(PU)']
+		_warn_voltage_excursions(gen_data, y_list, low, high)
 	capacitors = 'Type' in gen_data and gen_data['Type'].eq('Capacitor').any()
 	taps = 'Type' in gen_data and gen_data['Type'].eq('Transformer').any()
 	# Use the channels OpenDSS actually measured. The implicit circuit

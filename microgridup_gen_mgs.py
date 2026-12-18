@@ -118,10 +118,10 @@ def get_bus_nodes(G, omd):
 
 
 def _bare_nodes(omd):
-	"""A spur made up only of buses or regulator controls cannot be an island."""
-	nodes = {ob.get('name') for ob in omd.values() if ob.get('object') in ('bus', 'regcontrol')}
-	devices = {ob.get('name') for ob in omd.values() if ob.get('object') in ('load', 'generator', 'storage')}
-	return nodes - devices
+	"""A spur without a meter cannot be its own island, even if it has DER."""
+	nodes = {ob.get('name') for ob in omd.values()}
+	loads = {ob.get('name') for ob in omd.values() if ob.get('object') == 'load'}
+	return nodes - loads
 
 def only_child(G, mgs):
 	'''Repeatedly adds parents to mgs defaultdict if parents do not have other children. Helper to bottom up and critical load algorithms.'''
@@ -220,7 +220,13 @@ def nx_group_branch(G, i_branch=0, omd={}):
 	else:
 		first_branch = new_bbl[i_branch]
 	succs = list(G.successors(first_branch))
-	parts = [list(nx.algorithms.traversal.depth_first_search.dfs_tree(G, x).nodes()) for x in succs]
+	# Local meters and generators share the switch feeding this bus.
+	# Only the outgoing lines and transformers have separate boundaries.
+	devices = {ob.get('name') for ob in omd.values() if ob.get('parent') == first_branch}
+	parts = [list(nx.dfs_preorder_nodes(G, x)) for x in succs if x not in devices]
+	local = [x for x in succs if x in devices]
+	if local:
+		parts.append([first_branch, *local])
 	bare = _bare_nodes(omd)
 	return [part for part in parts if not bare.issuperset(part)]
 
@@ -592,7 +598,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 			for name in MG_GROUP:
 				# Find matching object in omd_list.
 				for ob in omd_list:
-					if ob.get('name') == name:
+					if ob.get('name') == name and ob.get('object') in ('load', 'generator', 'storage'):
 						# loads/generators/storage often have 'parent' or 'bus1'
 						parent = ob.get('parent') or ob.get('bus') or ob.get('bus1') or ob.get('parent_bus')
 						if parent:
