@@ -506,11 +506,17 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		if np.any(np.abs(reported - discharge + charging) > tol):
 			raise ValueError('Battery dispatch does not match the report.')
 		soc = series(battery, 'soc_series_fraction')
-		if np.any(soc > 1.001) or np.any(soc < float(inputs['batterySocMinFraction']) - 0.001):
+		attr = scenario['storage']['attr']['ElectricStorage']
+		# REopt divides stored kWh by the size rounded to .01 kWh, then
+		# rounds SOC to .001. Require one possible unrounded capacity that
+		# satisfies both SOC extremes and the requested capacity bounds.
+		least_kwh = max(kwh - .005, float(attr.get('min_kwh', 0)), (soc.max() - .0005) * kwh)
+		most_kwh = min(kwh + .005, float(attr.get('max_kwh', kwh + .005)))
+		reserve = float(inputs['batterySocMinFraction']) * least_kwh
+		if least_kwh > most_kwh + 1e-8 or reserve > (soc.min() + .0005) * kwh + 1e-8:
 			raise ValueError('Battery state of charge is outside the operating range.')
 		# Match REopt's hourly energy balance. The reported SOC at both
 		# endpoints is rounded to 0.001 of capacity.
-		attr = scenario['storage']['attr']['ElectricStorage']
 		initial = soc[-1] if attr.get('optimize_soc_init_fraction') else attr['soc_init_fraction']
 		change = ((charging - from_grid) * attr['charge_efficiency'] + from_grid * attr['grid_charge_efficiency']
 				  - discharge / attr['discharge_efficiency'])

@@ -31,6 +31,38 @@ class IncumbentBatteryTests(unittest.TestCase):
 	def test_usable_storage(self):
 		self.validate()
 
+	def test_soc_uses_rounded_energy_capacity(self):
+		# The solver fills 1.503 kWh, but returns 1.50 kWh and reports
+		# stored energy divided by that rounded size. 1.503 / 1.50 = 1.002.
+		self.outputs['capacityBattery1'] = self.storage['size_kwh'] = 1.5
+		self.grid['electric_to_storage_series_kw'][0] = self.outputs['powerGridToBattery1'][0] = .939
+		self.outputs['powerBatteryToLoad1'][1] = self.storage['storage_to_load_series_kw'][1] = 1.082
+		self.storage['soc_series_fraction'] = [1.002] + [.2] * 8759
+		self.critical[1] = 1.082
+		self.validate()
+		# No unrounded capacity consistent with the reported size could hold this.
+		self.storage['soc_series_fraction'][0] = 1.004
+		with self.assertRaisesRegex(ValueError, 'state of charge'):
+			self.validate()
+		# A hard limit of 1.50 kWh rules out 1.503 kWh as well.
+		self.storage['soc_series_fraction'][0] = 1.002
+		self.scenario['storage']['attr']['ElectricStorage']['max_kwh'] = 1.5
+		with self.assertRaisesRegex(ValueError, 'state of charge'):
+			self.validate()
+
+	def test_soc_at_the_reserve_when_capacity_rounds_up(self):
+		# True size .496 kWh, fully charged then drained to 20%.
+		self.outputs['capacityBattery1'] = self.storage['size_kwh'] = .5
+		self.grid['electric_to_storage_series_kw'][0] = self.outputs['powerGridToBattery1'][0] = .31
+		self.outputs['powerBatteryToLoad1'][1] = self.storage['storage_to_load_series_kw'][1] = .357
+		self.storage['soc_series_fraction'] = [.992] + [.198] * 8759
+		self.critical[1] = .357
+		self.validate()
+		# A peak requiring at least .5 kWh conflicts with that same reserve.
+		self.storage['soc_series_fraction'][0] = 1
+		with self.assertRaisesRegex(ValueError, 'state of charge'):
+			self.validate()
+
 	def test_inconsistent_energy_or_soc(self):
 		self.outputs['capacityBattery1'] = self.storage['size_kwh'] = 1
 		with self.assertRaisesRegex(ValueError, 'stored energy'):
