@@ -68,6 +68,15 @@ class LoadAccountingTests(unittest.TestCase):
 		Path('reopt_mg_b/resultsResilience.json').write_text('{"resilience_by_time_step":[1]}')
 		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
 
+	def test_survival_combines_hourly_exports_without_substituting_averages(self):
+		self.prepare(['mg_a', 'mg_b'])
+		Path('reopt_mg_a/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': [2, 20] * 4380}))
+		report = Path('reopt_mg_b/allOutputData.json')
+		report.write_text(json.dumps({'resilience1': [12, 4] * 4380, 'avgOutage1': 8}))
+		self.assertEqual(mgu._portfolio_survival(['mg_a', 'mg_b']), 3)
+		report.write_text(json.dumps({'avgOutage1': 8}))
+		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
+
 	def test_one_island_retains_its_npv(self):
 		summary = mgu.summary_stats(self.prepare(['mg_a']))
 		self.assertEqual(summary['Net Present Value ($)'], [42, 42])
@@ -86,6 +95,31 @@ class LoadAccountingTests(unittest.TestCase):
 			with self.assertRaises(StopIteration):
 				hosting.run_hosting_capacity()
 		self.assertEqual(json.loads(inputs.read_text())['modelBasedHCMaxTestKw'], 33)
+
+	def test_hosting_chart_uses_only_enabled_generator_ratings_after_edits(self):
+		Path('loads.csv').write_text('clinic\n' + '50\n' * 24)
+		Path('circuit.dss').write_text(
+			'new load.clinic bus1=mg kw=50\n'
+			'new generator.solar_a_existing bus1=mg kw=50\n'
+			'edit generator.solar_a_existing kw=20\n'
+			'new generator.solar_b_existing bus1=mg kw=10 enabled=no\n'
+			'new generator.fossil_c_existing bus1=spare kw=60\n'
+			'disable generator.fossil_c_existing\n')
+		folder = Path('hosting_capacity')
+		folder.mkdir()
+		(folder / 'default.omd').touch()
+		(folder / 'allInputData.json').write_text('{"feederName1":"default"}')
+		rows = [dict(bus=bus, max_kw=80, thermally_limited=False, voltage_limited=False)
+			for bus in ('mg', 'spare')]
+		(folder / 'allOutputData.json').write_text(json.dumps({'modelBasedHCResults': rows}))
+		with patch.object(hosting.omf.models.hostingCapacity, 'new'), \
+				patch.object(hosting.dssConvert, 'dssToOmd'), \
+				patch.object(hosting.omf.models.__neoMetaModel__, 'runForeground'), \
+				patch.object(hosting.go.Figure, 'write_html', autospec=True) as write:
+			hosting.run_hosting_capacity()
+		chart = write.call_args.args[0]
+		self.assertEqual(list(chart.data[0].y), [50, 0])
+		self.assertEqual(list(chart.data[1].y), [20, 0])
 
 	def test_diagnostic_includes_first_hour(self):
 		self.prepare(['mg_a'])

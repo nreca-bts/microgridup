@@ -1,5 +1,7 @@
+import csv, io
 import os, json, datetime, traceback, re, sys, logging, shutil, copy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
 import pandas as pd
 import numpy as np
@@ -25,7 +27,8 @@ PROJ_DIR = f'{MGU_DIR}/data/projects'
 
 def main(data, invalidate_cache=True, open_results=False):
 	'''
-	Generate a full microgrid plan from the given inputs
+	Generate a full microgrid plan from the given inputs. Relative input files
+	in the caller's directory take precedence over files in a saved project.
 
 	:param data: a dictionary that is essentially a copy of the POST-ed user-submitted data for running a model (i.e. request.form)
 	:type data: dict
@@ -83,7 +86,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		'REOPT_INPUTS': data['REOPT_INPUTS'],
 		'MICROGRIDS': data['MICROGRIDS'],
 		'FAULTED_LINES': data['FAULTED_LINES'],
-		'OUTAGE_CSV': None if data['OUTAGE_CSV'] is None else f'{absolute_model_directory}/outages.csv',
+		'OUTAGE_CSV': f'{absolute_model_directory}/outages.csv' if data['OUTAGE_CSV'] else None,
 		'CRITICAL_LOADS': data['CRITICAL_LOADS'],
 		'CREATION_DATE': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
 		'DESCRIPTION': data['DESCRIPTION'],
@@ -101,17 +104,27 @@ def main(data, invalidate_cache=True, open_results=False):
 	# Create initial files.
 	if not os.path.isdir(absolute_model_directory):
 		os.mkdir(absolute_model_directory)
+	# Other requests can read this file while a run starts. Publish a
+	# complete replacement on the same filesystem before changing directory.
+	with TemporaryDirectory(dir=absolute_model_directory) as staging:
+		saved = Path(staging, 'allInputData.json')
+		with saved.open('w') as inputs_file:
+			json.dump(inputs, inputs_file, indent=4)
+		saved.replace(Path(absolute_model_directory, saved.name))
+	# Resolve caller files before entering the project. A same-named file from
+	# an earlier run must not replace a new upload. Keep project-relative
+	# reuse for old clients without a corresponding file in the caller's folder.
+	data = data.copy()
+	for key in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+		if data[key] and os.path.isfile(data[key]):
+			data[key] = os.path.abspath(data[key])
+	immutable_data = get_immutable_dict(data)
 	# HACK: work in directory because we're very picky about the current dir.
 	curr_dir = os.getcwd()
 	if curr_dir != absolute_model_directory:
 		os.chdir(absolute_model_directory)
 	if os.path.exists("user_warnings.txt"):
 		os.remove("user_warnings.txt")
-	# - Dump the inputs for future reference. MappingProxyObjects can't be seralized, so use the original mutable data
-	with open('allInputData.json', 'w') as inputs_file:
-		json.dump(inputs, inputs_file, indent=4)
-	# - Now that the data object has been set up, we shouldn't need to change it anymore, so create an immutable copy to pass around
-	immutable_data = get_immutable_dict(data)
 	# Setup logging.
 	log_file = f'{absolute_model_directory}/logs.log'
 	if os.path.exists(log_file):
@@ -140,22 +153,10 @@ def main(data, invalidate_cache=True, open_results=False):
 		# - Go through the REOPT results and iteratively add each microgrid's new generation to the original circuit until all of the new generation
 		#   has been added
 		mg_names_sorted = sorted(immutable_data['MICROGRIDS'].keys())
-		for i in range(0, len(mg_names_sorted)):
-			# - Initially, dss_filename is the circuit file that was uploaded by the user to uploads/ or created via the GUI circuit creator. The model
-			#   directory gets a copy of this file and names the copy "circuit.dss". The first run of microgridup_hosting_cap.run() uses circuit.dss
-			#   with microgrid mg0 to create circuit_plus_mg0.dss. The next run of microgridup_hosting_cap.run() uses circuit_plus_mg0.dss with
-			#   microgrid mg1 to create circuit_plus_mg1.dss, etc. Eventually, a final circuit_plus_mgAll.dss is created and that is the final
-			#   circuit file we run control simulations on
-			mg_name = mg_names_sorted[i]
-			if i == 0:
-				input_dss_filename = 'circuit.dss'
-			else:
-				input_dss_filename = f'circuit_plus_{mg_names_sorted[i-1]}.dss'
-			if i == len(mg_names_sorted) - 1:
-				output_dss_filename = 'circuit_plus_mgAll.dss'
-			else:
-				output_dss_filename = f'circuit_plus_{mg_name}.dss'
+		input_dss_filename = 'circuit.dss'
+		for mg_name, output_dss_filename in _island_circuits(mg_names_sorted):
 			microgridup_hosting_cap.run(immutable_data, mg_name, input_dss_filename, output_dss_filename, logger)
+			input_dss_filename = output_dss_filename
 		# Make OMD of fully detailed system.
 		dssConvert.dssToOmd('circuit_plus_mgAll.dss', 'circuit.dss.omd', RADIUS=0.0002)
 		# Draw the circuit oneline.
@@ -180,6 +181,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		outage_length = int(allInputData['outageDuration'])
 		# - Perform a control sim on circuit_plug_mgAll.dss. An empty list of outage locations means that the user chose "None (no outage simulation)",
 		#   so the sim is skipped and the Control tab says so
+		control_completed = False
 		if len(immutable_data['FAULTED_LINES']) == 0:
 			skipped_message = 'The control simulation was skipped because no outage location was chosen.'
 			print(skipped_message)
@@ -189,6 +191,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		else:
 			try:
 				microgridup_control.play(immutable_data, outage_start, outage_length, logger)
+				control_completed = True
 			except ValueError as e:
 				error_message = str(e)
 				print(error_message)
@@ -217,36 +220,25 @@ def main(data, invalidate_cache=True, open_results=False):
 			central_available=central_available,
 			economic_available=economic_available,
 			comparison=_central_comparison(mg_names_sorted) if central_available else None,
+			economic=_economic_comparison() if economic_available else None,
 			add_cost_rows = add_cost_rows,
 			warnings = warnings,
 			now=current_time,
 			inputs=inputs) #TODO: we will generate a frozen view of the input screen instead of just dumping inputs here.
 		with open('overview.html', 'w') as overfile:
 			overfile.write(over)
-		# Write view_inputs iframe
-		with open(f'allInputData.json') as f:
-			in_data = json.load(f)
-		with open(f'{MGU_DIR}/templates/template_new.html') as f:
-			view_inputs_template = j2.Template(f.read())
-		# - Encode the circuit model properly
-		if 'jsCircuitModel' in in_data:
-			jsCircuitModel = []
-			for s in json.loads(in_data['jsCircuitModel']):
-				jsCircuitModel.append(json.loads(s))
-			in_data['jsCircuitModel'] = jsCircuitModel
-		view_inputs_html = view_inputs_template.render(in_data=in_data, iframe_mode=True)
 		with open('view_inputs.html', 'w') as f:
-			f.write(view_inputs_html)
+			f.write(_render_input_report(inputs, Path(absolute_model_directory)))
 		# Write full output
 		with open(f'{MGU_DIR}/templates/template_output.html') as file:
 			template = j2.Template(file.read())
 		out = template.render(
-			raw_files = _walkTree('.'),
+			raw_files = _report_files(immutable_data, names_and_folders, control_completed),
 			model_name =  data['MODEL_DIR'],
 			mg_names_and_reopt_folders = names_and_folders,
 			central_available=central_available,
 			economic_available=economic_available,
-			resilience_show = (data['OUTAGE_CSV'] is not None),
+			resilience_show = bool(immutable_data['OUTAGE_CSV']),
 			timeseries_gen_csv_plot_html_show = os.path.isfile('timeseries_gen.csv.plot.html'),
 			timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
 		with open('output_final.html','w') as outFile:
@@ -259,8 +251,39 @@ def main(data, invalidate_cache=True, open_results=False):
 		Path(absolute_model_directory, '0crashed.txt').touch()
 		check_each_mg_for_reopt_error(immutable_data['MICROGRIDS'], logger)
 	finally:
+		_close_project_log()
 		os.chdir(curr_dir)
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
+
+
+def _form_inputs(in_data, project_dir):
+	'''Decode the wizard and supply form defaults without changing stored inputs.'''
+	in_data = copy.deepcopy(dict(in_data))
+	if 'jsCircuitModel' in in_data:
+		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
+		# Older wizards saved only the placed buses. Use their first coordinate
+		# as an explicitly approximate site instead of moving edits to Illinois.
+		circuit = project_dir / 'circuit.dss'
+		if 'WIZARD_LOCATION' not in in_data and circuit.is_file():
+			for ob in dssConvert.dssToTree(str(circuit)):
+				if ob.get('!CMD') == 'setbusxy' and 'y' in ob and 'x' in ob:
+					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
+					in_data['estimated_wizard_location'] = True
+					break
+	reopt = in_data.setdefault('REOPT_INPUTS', {})
+	reopt.setdefault('batterySocMinFraction', 0.2)
+	# Both rate editors take JSON text even for a project created in Python.
+	reopt['urdbResponse'] = microgridup_validation._custom_rate_text(reopt)
+	for island in in_data.get('MICROGRIDS', {}).values():
+		overrides = island.get('parameter_overrides', {}).get('reopt_inputs', {})
+		if 'urdbResponse' in overrides:
+			overrides['urdbResponse'] = microgridup_validation._custom_rate_text(overrides)
+	return in_data
+
+
+def _render_input_report(inputs, project_dir):
+	template = j2.Template(Path(f'{MGU_DIR}/templates/template_new.html').read_text())
+	return template.render(in_data=_form_inputs(inputs, project_dir), iframe_mode=True)
 
 
 def _comparison_folders(data, logger, invalidate_cache):
@@ -300,31 +323,80 @@ def _warn_user(warning, logger):
 		myfile.write(f'{warning}\n')
 
 
+def _close_project_log():
+	root = logging.getLogger()
+	for handler in root.handlers.copy():
+		if handler.name == 'microgridup-project':
+			root.removeHandler(handler)
+			handler.close()
+
+
 def setup_logging(log_file, mg_name=None):
+	# A worker can inherit the parent handler or handle multiple islands.
+	# Child loggers propagate to the root, so install one project file there.
+	_close_project_log()
 	logger = logging.getLogger(f'reopt_{mg_name}') if mg_name else logging.getLogger()
 	logger.setLevel(logging.WARNING)
-	formatter = logging.Formatter('%(asctime)s %(processName)-10s %(name)s %(message)s')
 	file_handler = logging.FileHandler(log_file)
-	file_handler.setFormatter(formatter)
-	logger.addHandler(file_handler)
+	file_handler.name = 'microgridup-project'
+	file_handler.setLevel(logging.WARNING)
+	file_handler.setFormatter(logging.Formatter('%(asctime)s %(processName)-10s %(name)s %(message)s'))
+	logging.getLogger().addHandler(file_handler)
 	return logger
 
 
-def _walkTree(dirName):
-	listOfFiles = []
-	for (dirpath, _, filenames) in os.walk(dirName):
-		listOfFiles += [os.path.join(dirpath, file) for file in filenames]
-	return listOfFiles
+def _island_circuits(names):
+	"""Reserve the final circuit filename even if a real island is called mgAll."""
+	used = {name.lower() for name in names}
+	for i, name in enumerate(names):
+		tag = name
+		if i == len(names) - 1:
+			tag = 'mgAll'
+		elif name.lower() == 'mgall':
+			tag = name + '_island'
+			while tag.lower() in used:
+				tag += '_'
+			used.add(tag.lower())
+		yield name, f'circuit_plus_{tag}.dss'
+
+
+def _report_files(data, folders, control_completed):
+	"""List this run's artifacts without deleting results from previous designs."""
+	islands = sorted(data['MICROGRIDS'])
+	circuits = {circuit for _, circuit in _island_circuits(islands)}
+	current = circuits | {f'ultimate_rep_{circuit}.csv' for circuit in circuits}
+	current.update(f'mg_add_cost_{name}.csv' for name in islands)
+	if control_completed:
+		current.update(f'{name}_gen_load_storage.plot.html' for name in islands)
+	excluded = {'0running.txt', 'output_final.html', 'production_factor_series.sha256'}
+	if not data['OUTAGE_CSV']:
+		excluded.update(('outages.csv', 'output_resilience.html'))
+	if not data['ADDITIONAL_LOADSHAPE_CSV']:
+		excluded.add('additional_loadshape.csv')
+	if not control_completed:
+		excluded.add('circuit_control.dss')
+	files = []
+	for directory, subdirs, filenames in os.walk('.'):
+		if directory == '.':
+			# A skipped or failed comparison may still have an old results folder.
+			subdirs[:] = [d for d in subdirs if not d.startswith('reopt_') or d in folders.values()]
+			for name in filenames:
+				if name in excluded or (not control_completed and name.startswith('timezcontrol_')):
+					continue
+				if name.startswith(('circuit_plus_', 'ultimate_rep_circuit_plus_', 'mg_add_cost_')) or name.endswith('_gen_load_storage.plot.html'):
+					if name not in current:
+						continue
+				files.append(name)
+		else:
+			files.extend(str(Path(directory, name)) for name in filenames)
+	return sorted(files)
 
 
 def _project_summary(names):
 	"""Read just this run's reports, keeping DSS IDs and island names as text."""
 	reports, upgrades = [], []
-	for i, name in enumerate(names):
-		# The final DSS file uses mgAll even for a single island. An ID such
-		# as 001 or null must still refer to reopt_001 or reopt_null.
-		tag = name if i < len(names) - 1 else 'mgAll'
-		reports.append(pd.read_csv(f'ultimate_rep_circuit_plus_{tag}.dss.csv',
+	for name, circuit in _island_circuits(names):
+		reports.append(pd.read_csv(f'ultimate_rep_{circuit}.csv',
 			converters={'Microgrid Name': str, 'Generation Bus': str}))
 		costs = pd.read_csv(f'mg_add_cost_{name}.csv', converters={'Microgrid': str, 'Location': str})
 		upgrades.extend(costs.values.tolist())
@@ -338,7 +410,7 @@ def _annual_results(name):
 		return {}, None
 	with path.open() as file:
 		result = json.load(file)
-	return result.get('Site', {}), result.get('ElectricLoad', {}).get('annual_electric_load_with_thermal_conversions_kwh')
+	return result.get('Site') or {}, result.get('ElectricLoad', {}).get('annual_electric_load_with_thermal_conversions_kwh')
 
 
 def _portfolio_emissions(names, emissions, reductions, sites=None):
@@ -346,17 +418,21 @@ def _portfolio_emissions(names, emissions, reductions, sites=None):
 	if sites is None:
 		sites = [_annual_results(name)[0] for name in names]
 	total = baseline = 0
+	known_baseline = True
 	for site, tons, reduction in zip(sites, emissions, reductions):
 		actual = site.get('annual_emissions_tonnes_CO2', tons)
+		if pd.isna(actual):
+			return None, None
+		total += actual
 		bau = site.get('annual_emissions_tonnes_CO2_bau')
-		if bau is None:
+		if pd.isna(bau):
 			# Older saved runs may have only the rounded overview fields.
 			if pd.isna(reduction) or reduction == 100:
-				return round(sum(emissions)), None
-			bau = tons / (1 - reduction / 100)
-		total += actual
+				known_baseline = False
+				continue
+			bau = actual / (1 - reduction / 100)
 		baseline += bau
-	return round(total), round(100 * (1 - total / baseline)) if baseline else None
+	return round(total), round(100 * (1 - total / baseline)) if known_baseline and baseline else None
 
 
 def _portfolio_survival(names):
@@ -364,14 +440,19 @@ def _portfolio_survival(names):
 	profiles = []
 	for name in names:
 		try:
-			results = json.loads(Path(f'reopt_{name}', 'resultsResilience.json').read_text())
-			values = np.asarray(results['resilience_by_time_step'], dtype=float)
-		except (OSError, ValueError, TypeError, KeyError):
+			values = microgridup_resilience.hourly_survival(Path(f'reopt_{name}'))
+		except (OSError, ValueError, TypeError, OverflowError):
 			return None
-		if values.shape != (8760,) or not np.isfinite(values).all() or (values < 0).any():
+		if values is None:
 			return None
 		profiles.append(values)
 	return round(float(np.min(profiles, axis=0).mean()))
+
+
+def _report_power(value):
+	"""Preserve fractional kW and kWh through REopt's four-place PV precision."""
+	value = round(float(value), 4)
+	return int(value) if value.is_integer() else value
 
 
 def summary_stats(reps):
@@ -385,37 +466,39 @@ def summary_stats(reps):
 		if profile == 'loadShape':
 			normal_kwh = [p.sum() for p in profiles]
 		series = sum(profiles)
-		reps[f'Minimum 1 hr {label} (kW)'].append(round(series.min()))
-		reps[f'Average 1 hr {label} (kW)'].append(round(series.mean()))
-		reps[f'Average Daytime 1 hr {label} (kW)'].append(round(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
-		reps[f'Maximum 1 hr {label} (kW)'].append(round(series.max()))
-	names.append('Summary')
+		reps[f'Minimum 1 hr {label} (kW)'].append(_report_power(series.min()))
+		reps[f'Average 1 hr {label} (kW)'].append(_report_power(series.mean()))
+		reps[f'Average Daytime 1 hr {label} (kW)'].append(_report_power(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
+		reps[f'Maximum 1 hr {label} (kW)'].append(_report_power(series.max()))
+	names.append('Portfolio Summary' if 'Summary' in names else 'Summary')
 	reps['Generation Bus'].append('None')
-	reps['Existing Fossil Generation (kW)'].append(round(sum(reps['Existing Fossil Generation (kW)'])))
-	reps['New Fossil Generation (kW)'].append(round(sum(reps['New Fossil Generation (kW)'])))
-	# reps['Diesel Fuel Used During Outage (gal)'].append(round(sum(reps['Diesel Fuel Used During Outage (gal)'])))
-	reps['Existing Solar (kW)'].append(round(sum(reps['Existing Solar (kW)'])))
-	reps['New Solar (kW)'].append(round(sum(reps['New Solar (kW)'])))
-	reps['Existing Battery Power (kW)'].append(round(sum(reps['Existing Battery Power (kW)'])))
-	reps['Existing Battery Energy Storage (kWh)'].append(round(sum(reps['Existing Battery Energy Storage (kWh)'])))
-	reps['New Battery Power (kW)'].append(round(sum(reps['New Battery Power (kW)'])))
-	reps['New Battery Energy Storage (kWh)'].append(round(sum(reps['New Battery Energy Storage (kWh)'])))
-	reps['Existing Wind (kW)'].append(round(sum(reps['Existing Wind (kW)'])))
-	reps['New Wind (kW)'].append(round(sum(reps['New Wind (kW)'])))
-	reps['Total Generation on Microgrid (kW)'].append(round(sum(reps['Total Generation on Microgrid (kW)'])))
+	for key in ('Existing Fossil Generation (kW)', 'New Fossil Generation (kW)',
+			'Existing Solar (kW)', 'New Solar (kW)', 'Existing Battery Power (kW)',
+			'Existing Battery Energy Storage (kWh)', 'New Battery Power (kW)',
+			'New Battery Energy Storage (kWh)', 'Existing Wind (kW)', 'New Wind (kW)',
+			'Total Generation on Microgrid (kW)'):
+		reps[key].append(_report_power(sum(reps[key])))
 	# Use the same energy denominator as REopt, including load shedding
 	# during the outage. For older runs, use each unrounded normal profile.
 	sites, annual_kwh = zip(*(_annual_results(name) for name in names[:-1]))
 	weights = [normal if kwh is None else kwh for kwh, normal in zip(annual_kwh, normal_kwh)]
 	renewables = reps['Renewable Generation (% of Annual kWh)']
-	shares = [100 * site.get('onsite_and_grid_renewable_energy_fraction_of_total_load', value / 100)
-		for site, value in zip(sites, renewables)]
-	renewables.append(round(np.average(shares, weights=weights)) if sum(weights) else None)
+	renewables[:] = [value if pd.notna(value) else None for value in renewables]
+	shares = []
+	for site, value in zip(sites, renewables):
+		fraction = site.get('onsite_and_grid_renewable_energy_fraction_of_total_load')
+		shares.append(100 * fraction if pd.notna(fraction) else value)
+	weighted = [(share, kwh) for share, kwh in zip(shares, weights) if kwh]
+	if weighted and all(pd.notna(share) for share, _ in weighted):
+		renewables.append(round(sum(share * kwh for share, kwh in weighted) / sum(weights)))
+	else:
+		renewables.append(None)
 	emissions = reps['Emissions (Yr 1 Tons CO2)']
 	reductions = reps['Emissions Reduction (Yr 1 % CO2)']
 	total_emissions, reduction = _portfolio_emissions(names[:-1], emissions, reductions, sites)
 	reductions[:] = [value if pd.notna(value) else None for value in reductions]
 	reductions.append(reduction)
+	emissions[:] = [value if pd.notna(value) else None for value in emissions]
 	emissions.append(total_emissions)
 	# A sum of separate demand-charge savings is not a simulation of one shared meter.
 	npvs = reps['Net Present Value ($)']
@@ -429,12 +512,21 @@ def summary_stats(reps):
 	return reps
 
 
-def _get_mg_upgrade_cost(mg_name):
+def _upgrade_costs(mg_name):
+	"""Keep design and controls separate from switches, meters and relays."""
+	items = dict.fromkeys(('Microgrid Design', 'Microgrid Controls', 'Distribution Upgrades', 'Other project costs'), 0.0)
 	try:
-		mg_add_cost_df = pd.read_csv(f'mg_add_cost_{mg_name}.csv')
-		return _to_float(mg_add_cost_df['Cost Estimate ($)'].sum(), 0.0)
+		rows = pd.read_csv(f'mg_add_cost_{mg_name}.csv')
+		costs = rows['Cost Estimate ($)']
 	except (FileNotFoundError, KeyError, pd.errors.EmptyDataError):
-		return 0.0
+		return items
+	if 'Recommended Upgrade' not in rows:
+		items['Other project costs'] = costs.sum()
+		return items
+	for label in ('Microgrid Design', 'Microgrid Controls'):
+		items[label] = costs[rows['Recommended Upgrade'] == label].sum()
+	items['Distribution Upgrades'] = costs.sum() - sum(items.values())
+	return items
 
 
 def _capital_breakdown(mg_name, reported_capital):
@@ -458,7 +550,7 @@ def _capital_breakdown(mg_name, reported_capital):
 		'Battery Power': new_kw * rate('batteryPowerCost'),
 		'Battery Energy': new_kwh * rate('batteryCapacityCost'),
 		'Genset': sizes['fossil_size_new'] * rate('dieselGenCost'),
-		'Distribution Upgrades': _get_mg_upgrade_cost(mg_name),
+		**_upgrade_costs(mg_name),
 	}
 	# REopt can include fixed costs such as storage installation. Unit
 	# rates also cannot exactly recover the model's unrounded quantities.
@@ -466,23 +558,68 @@ def _capital_breakdown(mg_name, reported_capital):
 	return items
 
 
+def _equipment_estimate(name):
+	"""Use the same credits for reused assets as the detailed REopt report."""
+	folder = f'reopt_{name}'
+	with open(f'{folder}/allOutputData.json') as file:
+		output = json.load(file)
+	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
+	return microgridup_hosting_cap._generation_financials(folder, output, sizes), output.get('analysisYears1')
+
+
 def _central_comparison(names):
 	"""Compare capital on the same basis. There is no switching design for mgCentral."""
-	def estimate(name):
-		folder = f'reopt_{name}'
-		with open(f'{folder}/allOutputData.json') as file:
-			output = json.load(file)
-		sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
-		return microgridup_hosting_cap._generation_financials(folder, output, sizes)
-
-	central = estimate('mgCentral')
-	islands = [estimate(name) for name in names]
+	central, _ = _equipment_estimate('mgCentral')
+	islands = [_equipment_estimate(name)[0] for name in names]
 	return [(metric, None if metric == 'Net Present Value ($)' else round(sum(item[metric] for item in islands)),
 		round(value)) for metric, value in central.items()]
 
 
+def _economic_comparison():
+	"""Separate the full site's first-year bill savings from its equipment NPV."""
+	with open('reopt_mgEconomic/results.json') as file:
+		results = json.load(file)
+	tariff, financial = results['ElectricTariff'], results['Financial']
+	equipment, years = _equipment_estimate('mgEconomic')
+
+	def amount(source, key):
+		value = source.get(key)
+		return value if type(value) in (int, float) and np.isfinite(value) else None
+
+	def difference(before, after):
+		return before - after if before is not None and after is not None else None
+
+	# REopt reports exports as positive credits outside each gross electric
+	# bill. Its total operating cost already nets these credits against costs.
+	def bill(suffix):
+		return difference(amount(tariff, 'year_one_bill_before_tax' + suffix),
+			amount(tariff, 'year_one_export_benefit_before_tax' + suffix))
+
+	def row(label, before, after):
+		return label, before, after, difference(before, after)
+
+	# Older REopt results report generator fuel only. Compare it on the
+	# same basis on both sides and leave the reported operating totals intact.
+	fuel = 'year_one_fuel_cost_before_tax'
+	fuel_label, fuel_source = 'Fuel', financial
+	if fuel not in financial and fuel + '_bau' not in financial and isinstance(results.get('Generator'), dict):
+		fuel_label, fuel_source = 'Generator fuel', results['Generator']
+	rows = [row('Electric bill after export credits', bill('_bau'), bill(''))]
+	for label, source, key in [(fuel_label, fuel_source, fuel),
+			('Operations and maintenance', financial, 'year_one_om_costs_before_tax'),
+			('Total operating cost', financial, 'year_one_total_operating_cost_before_tax')]:
+		rows.append(row(label, amount(source, key + '_bau'), amount(source, key)))
+	return {
+		'rows': rows, 'years': years, 'timed_out': results['status'] == 'timed-out',
+		'capital': equipment['CapEx ($)'], 'net_capital': equipment['CapEx after Tax Incentives ($)'],
+		'npv': equipment['Net Present Value ($)'],
+	}
+
+
 def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
-	mg_names = [name for name in stats.get('Microgrid Name', []) if name != 'Summary']
+	# summary_stats appends exactly one aggregate. The name 'Summary' can
+	# belong to a real island, and dropping it shifts the other capital costs.
+	mg_names = stats.get('Microgrid Name', [])[:-1]
 	if not mg_names:
 		return ''
 	cost_series = {}
@@ -491,7 +628,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 			cost_series.setdefault(label, []).append(cost)
 	if not any(sum(values) > 0 for values in cost_series.values()):
 		return ''
-	labels = mg_names + ['Portfolio Total']
+	labels = mg_names + ['Portfolio Total (all islands)' if 'Portfolio Total' in mg_names else 'Portfolio Total']
 	cost_breakdown_fig = go.Figure()
 	for series_name, values in cost_series.items():
 		totalled_values = values + [sum(values)]
@@ -507,7 +644,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		legend=legend_spec,
 		barmode='stack',
 		yaxis={'tickprefix': "$"},
-		xaxis={},
+		xaxis={'type': 'category'},
 		font=dict(
 			family="sans-serif",
 			color="black"
@@ -551,6 +688,7 @@ def summary_charts(stats):
 		]
 	)
 	gen_load_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Microgrid Load and Generation',
 		legend = legend_spec,
 		yaxis = {'ticksuffix': " kW"},
@@ -603,6 +741,7 @@ def summary_charts(stats):
 		]
 	)
 	gen_mix_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Microgrid Generation Mix, Existing and New',
 		legend = legend_spec,
 		yaxis = {'ticksuffix': " kW/kWh"},
@@ -637,6 +776,7 @@ def summary_charts(stats):
 		]
 	)
 	money_summary_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Financial Summary',
 		legend = legend_spec,
 		yaxis = {'tickprefix': "$"},
@@ -665,33 +805,35 @@ def colorby_mgs(omd_path, mg_group_dictionary, critical_loads):
 			}
 		}
 	}
-	output_csv = 'bus,mg_color,crit_color\n'
+	output_csv = io.StringIO()
+	writer = csv.writer(output_csv, lineterminator='\n')
+	writer.writerow(['bus', 'mg_color', 'crit_color'])
 	all_mg_elements = microgridup_control.get_all_mg_elements(None, mg_group_dictionary, omdPath=omd_path)
 	all_colorable_elements = get_all_colorable_elements(None, omd_path)
+	critical = {name.casefold() for name in critical_loads}
 	seen = set()
 	for mg_key in mg_group_dictionary:
 		all_items = list(all_mg_elements[mg_key])
 		for item in all_items:
-			critical_binary = 1 if item in critical_loads else 0
-			output_csv += item + ',' + str(mg_key) + ',' + str(critical_binary) + '\n'
-			seen.add(item)
-	# Color all circuit elements that aren't in an mg/critical as 0.
+			critical_binary = 1 if item.casefold() in critical else 0
+			writer.writerow([item, mg_key, critical_binary])
+			seen.add(item.lower())
+	# Reserve a distinct color for unassigned elements even for an island named 0.
+	outside = 'Outside microgrids' if '0' in mg_group_dictionary else '0'
 	for item in all_colorable_elements:
-		name = item.get('bus') if item['!CMD'] == 'setbusxy' else item.get('object').split('.')[1]
-		if name not in seen:
-			output_csv += name + ',' + str(0) + ',' + str(0) + '\n'
-	attachments_keys['coloringFiles']['microgridColoring.csv']['csv'] = output_csv
+		name = item.get('bus') if item['!CMD'] == 'setbusxy' else item.get('object').partition('.')[2]
+		if name.lower() not in seen:
+			writer.writerow([name, outside, 0])
+			seen.add(name.lower())
+	attachments_keys['coloringFiles']['microgridColoring.csv']['csv'] = output_csv.getvalue()
 	return attachments_keys
 
 
 def get_all_colorable_elements(dss_path, omd_path=None):
-	if not dss_path:
-		tree = dssConvert.omdToTree(omd_path)
-		colorable_elements = [x for x in tree if x['!CMD'] in ('new','edit','setbusxy') and 'loadshape' not in x.get('object','') and 'line' not in x.get('object','')]
-	else:
-		tree = dssConvert.dssToTree(dss_path)
-	colorable_elements = [x for x in tree if x['!CMD'] in ('new','edit','setbusxy') and 'loadshape' not in x.get('object','') and 'line' not in x.get('object','')]
-	return colorable_elements
+	tree = dssConvert.dssToTree(dss_path) if dss_path else dssConvert.omdToTree(omd_path)
+	# Exclude line and loadshape classes, not meters such as load.pipeline.
+	return [ob for ob in tree if ob['!CMD'] in ('new', 'edit', 'setbusxy')
+		and not ob.get('object', '').startswith(('line', 'loadshape.'))]
 
 
 def _to_float(value, default=0.0):
@@ -722,24 +864,22 @@ def _get_outage_feasibility_diagnostics(reopt_folder, kwh_per_gallon=13.105):
 		all_input = json.load(f)
 	outage_start_hour = int(_to_float(all_input.get('outage_start_hour', 0), 0))
 	outage_duration = int(_to_float(all_input.get('outageDuration', 0), 0))
-	if outage_start_hour == 0 or outage_duration <= 0:
+	if outage_start_hour < 1 or outage_duration <= 0:
 		return None
-	critical_load_series = pd.read_csv(critical_shape_path, header=None)[0]
+	critical_load_series = pd.read_csv(critical_shape_path, header=None, dtype=float, skip_blank_lines=False)[0]
 	outage_critical_load = critical_load_series.iloc[outage_start_hour - 1:outage_start_hour - 1 + outage_duration]
-	if outage_critical_load.empty:
+	if len(outage_critical_load) != outage_duration or not np.isfinite(outage_critical_load).all():
 		return None
 	outage_peak_kw = float(outage_critical_load.max())
 	outage_energy_kwh = float(outage_critical_load.sum())
 	diesel_max_kw = _to_float(all_input.get('dieselMax', 0.0), 0.0)
 	gen_existing_kw = _to_float(all_input.get('genExisting', 0.0), 0.0)
 	battery_power_max_kw = _to_float(all_input.get('batteryPowerMax', 0.0), 0.0)
-	battery_power_existing_kw = _to_float(all_input.get('batteryKwExisting', 0.0), 0.0)
-	battery_capacity_max_kwh = _to_float(all_input.get('batteryCapacityMax', 0.0), 0.0)
-	battery_capacity_existing_kwh = _to_float(all_input.get('batteryKwhExisting', 0.0), 0.0)
+	battery_energy_cap_kwh = _to_float(all_input.get('batteryCapacityMax', 0.0), 0.0)
 	fuel_available_gal = _to_float(all_input.get('fuelAvailable', 0.0), 0.0)
 	diesel_only_runs_during_outage = _to_bool(all_input.get('dieselOnlyRunsDuringOutage', False))
-	firm_power_cap_kw = diesel_max_kw + gen_existing_kw + battery_power_max_kw + battery_power_existing_kw
-	battery_energy_cap_kwh = battery_capacity_max_kwh + battery_capacity_existing_kwh
+	# REopt uses total battery ratings and incremental generator ratings.
+	firm_power_cap_kw = diesel_max_kw + gen_existing_kw + battery_power_max_kw
 	remaining_energy_after_battery_kwh = max(0.0, outage_energy_kwh - battery_energy_cap_kwh)
 	required_fuel_gal = 0.0 if kwh_per_gallon <= 0 else (remaining_energy_after_battery_kwh / kwh_per_gallon)
 	power_bound_violated = outage_peak_kw > firm_power_cap_kw
@@ -762,25 +902,41 @@ def check_each_mg_for_reopt_error(MICROGRIDS, logger):
 	for mg in MICROGRIDS:
 		path = f'reopt_{mg}/results.json'
 		if os.path.isfile(path):
-			with open(path) as file:
-				results = json.load(file)
-			messages = results.get('Messages', {})
-			error_message_list = messages.get('errors', [])
-			warning_message_list = messages.get('warnings', [])
-			status = results.get('status')
-			if status and status != 'optimal':
+			try:
+				with open(path) as file:
+					results = json.load(file)
+				messages = results.get('Messages', {})
+				error_message_list = messages.get('errors', [])
+				warning_message_list = messages.get('warnings', [])
+				status = results.get('status')
+			except (OSError, ValueError, AttributeError):
+				logger.warning(f'Could not read REopt results in {path}.')
+				continue
+			# This runs on any project failure, including after other islands succeeded.
+			# A time limit alone says nothing about feasibility. _check_solution
+			# separately validates each incumbent before it can be used.
+			if status in ('optimal', 'timed-out') and not (error_message_list or warning_message_list):
+				continue
+			if status == 'error' and isinstance(error_message_list, list):
+				error_message_list = [microgridup_design._reopt_baseline_error(f'reopt_{mg}', error) or error
+					for error in error_message_list]
+			if status and status not in ('optimal', 'timed-out'):
 				logger.warning(f'REopt status in folder reopt_{mg}: {status}')
 				print(f'REopt status in folder reopt_{mg}: {status}')
-				diagnostics = _get_outage_feasibility_diagnostics(f'reopt_{mg}')
+				try:
+					diagnostics = _get_outage_feasibility_diagnostics(f'reopt_{mg}')
+				except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+					# An interrupted run can leave incomplete input files as well.
+					diagnostics = None
 				if diagnostics and (diagnostics['power_bound_violated'] or diagnostics['fuel_bound_violated']):
 					diagnostic_lines = [
-						f'Likely outage feasibility issue in reopt_{mg}: critical outage load exceeds configured generation and/or fuel bounds.'
+						f'Outage estimates for reopt_{mg} exclude solar and wind production. These estimates alone cannot establish infeasibility.'
 					]
 					if diagnostics['power_bound_violated']:
 						diagnostic_lines.append(
 							'Power bound exceeded: outage peak critical load '
 							f'({diagnostics["outage_peak_kw"]:.2f} kW) > firm dispatchable cap '
-							f'({diagnostics["firm_power_cap_kw"]:.2f} kW, calculated as dieselMax + genExisting + batteryPowerMax + batteryKwExisting).'
+							f'({diagnostics["firm_power_cap_kw"]:.2f} kW, calculated as dieselMax + genExisting + batteryPowerMax).'
 						)
 					if diagnostics['fuel_bound_violated']:
 						diagnostic_lines.append(
@@ -792,9 +948,6 @@ def check_each_mg_for_reopt_error(MICROGRIDS, logger):
 							f'(assumed {diagnostics["kwh_per_gallon_assumed"]:.1f} kWh/gal) while fuelAvailable is '
 							f'{diagnostics["fuel_available_gal"]:.2f} gal.'
 						)
-					diagnostic_lines.append(
-						f'Action: increase dieselMax/fuelAvailable, reduce outageDuration, reduce critical load, or enable more battery/wind/solar for reopt_{mg}.'
-					)
 					diagnostic_msg = ' '.join(diagnostic_lines)
 					print(diagnostic_msg)
 					logger.warning(diagnostic_msg)

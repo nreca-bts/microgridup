@@ -2,6 +2,7 @@ import os, json, shutil, statistics, logging
 import requests
 from contextlib import contextmanager
 import tempfile
+from hashlib import sha256
 from types import MappingProxyType
 from pathlib import Path
 import jinja2 as j2
@@ -11,6 +12,7 @@ import pandas as pd
 import microgridup
 import microgridup_hosting_cap
 import microgridup_validation
+import microgridup_resilience
 from omf.models import microgridDesign, __neoMetaModel__
 import omf.solvers.reopt_jl as reopt_jl
 import concurrent.futures
@@ -37,23 +39,39 @@ def _wind_toolkit_covers(lat, lon):
 		return False
 
 
-def _fetch_pirate_wind_10m(lat, lon, year=2012):
-	'''Fetch 8760 hourly wind resource data from PirateWeather for a full
-	calendar year, using a thread pool to issue all 365 daily requests in
-	parallel (much faster than the sequential pullPirateWeather helper).
+_WIND_FIELDS = ('speed', 'direction', 'temp_c', 'pressure_mb')
+_WIND_INPUTS = ('windMetersPerSec', 'windDirectionDegrees', 'windTemperatureCelsius', 'windPressureAtmospheres')
 
-	Returns a dict with keys: speed (m/s at 10m), direction (degrees),
-	temp_c (Celsius), pressure_mb (millibars).
 
-	Results are cached in microgridup's data directory keyed by lat/lon/year so
-	subsequent runs for the same location are instant.'''
+def _valid_wind_series(data, fields, hours):
+	"""Check all four series before giving the resource to REopt or reusing a cache."""
+	try:
+		values = np.asarray([data[name] for name in fields])
+		return (values.shape == (4, hours) and values.dtype.kind in 'iuf' and np.isfinite(values).all()
+			and (values[0] >= 0).all() and (values[1] >= 0).all() and (values[1] <= 360).all()
+			and (values[3] > 0).all())
+	except (KeyError, ValueError, TypeError):
+		return False
+
+
+def _fetch_pirate_wind_10m(lat, lon, year=2012, load_year=None):
+	"""Align 10 m observations from the historical weather year to REopt's load calendar."""
+	# REopt.jl uses 2012 as the Wind Toolkit reference year. Its load calendar
+	# covers the first 365 days, including Feb 29 instead of Dec 31 in leap years.
 	from pandas import date_range as _date_range
+	calendar = _date_range(f'{int(load_year or year)}-01-01', periods=365)
+	dates = [day.replace(year=int(year)) for day in calendar]
 	cache_path = Path(microgridup.PROJ_DIR).parent / 'pirate_wind_cache'
 	cache_path.mkdir(parents=True, exist_ok=True)
-	cache_file = cache_path / f'{lat:.4f}_{lon:.4f}_{year}.json'
+	calendar_type = 'leap' if calendar[0].is_leap_year else 'common'
+	cache_file = cache_path / f'{lat:.4f}_{lon:.4f}_{year}_{calendar_type}_v2.json'
 	if cache_file.exists():
-		with open(cache_file) as f:
-			cached = json.load(f)
+		try:
+			cached = json.loads(cache_file.read_text())
+		except (OSError, ValueError):
+			cached = None
+		if not _valid_wind_series(cached, _WIND_FIELDS, 8760):
+			cached = None
 		if isinstance(cached, dict) and 'speed' in cached:
 			return cached
 		cache_file.unlink()  # old list-only format, re-fetch with all fields
@@ -64,22 +82,47 @@ def _fetch_pirate_wind_10m(lat, lon, year=2012):
 		f'{t.isoformat()}?exclude=daily&units=si'
 		for t in _date_range(f'{year}-01-01', f'{year}-12-31')
 	]
-	def _fetch_day(url):
+	def _fetch_day(day):
 		try:
-			r = requests.get(url, timeout=60)
+			r = requests.get(urls[day.dayofyear - 1], timeout=60)
 			r.raise_for_status()
-			hourly = r.json()['hourly']['data']
-			return {
-				'speed': [float(h.get('windSpeed') or 0.0) for h in hourly],
-				'direction': [float(h.get('windBearing') or 180.0) for h in hourly],
-				'temp_c': [float(h['temperature']) if h.get('temperature') is not None else 15.0 for h in hourly],
-				'pressure_mb': [float(h.get('pressure') or 1013.25) for h in hourly],
+			payload = r.json()
+			hourly = payload['hourly']['data']
+			if len(hourly) != 24:
+				raise ValueError('Expected one day of weather.')
+			if any('time' in h for h in hourly):
+				seconds = [float(h['time']) for h in hourly]
+				if not np.all(np.diff(seconds) == 3600):
+					raise ValueError('Nonconsecutive weather hours.')
+				if payload.get('timezone'):
+					start = pd.Timestamp(seconds[0], unit='s', tz='UTC').tz_convert(payload['timezone'])
+					if start.tz_localize(None) != day:
+						raise ValueError('Unexpected weather date.')
+			# Preserve the existing per-hour defaults for missing auxiliary
+			# observations. A north bearing of zero degrees is valid.
+			defaults = {'windBearing': 180., 'temperature': 15., 'pressure': 1013.25}
+			missing = False
+			for h in hourly:
+				for field, default in defaults.items():
+					if h.get(field) is None:
+						h[field] = default
+						missing = True
+			values = {
+				'_partial': missing,
+				'speed': [float(h['windSpeed']) for h in hourly],
+				'direction': [float(h['windBearing']) for h in hourly],
+				'temp_c': [float(h['temperature']) for h in hourly],
+				'pressure_mb': [float(h['pressure']) for h in hourly],
 				'_ok': True,
 			}
+			if not _valid_wind_series(values, _WIND_FIELDS, 24):
+				raise ValueError('Invalid hourly weather.')
+			return values
 		except Exception:
+			# Keep each missing day in its original slot. Never shift later observations.
 			return {'speed': [0.0]*24, 'direction': [180.0]*24, 'temp_c': [15.0]*24, 'pressure_mb': [1013.25]*24, '_ok': False}
 	with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-		days = list(pool.map(_fetch_day, urls))
+		days = list(pool.map(_fetch_day, dates))
 	failed = sum(1 for day in days if not day['_ok'])
 	if failed == len(days):
 		raise RuntimeError('All PirateWeather requests failed — no wind data retrieved.')
@@ -88,12 +131,17 @@ def _fetch_pirate_wind_10m(lat, lon, year=2012):
 			f'Too many PirateWeather requests failed ({failed}/{len(days)} days). '
 			'Check network connectivity and retry.'
 		)
-	result = {k: [v for day in days for v in day[k]] for k in ('speed', 'direction', 'temp_c', 'pressure_mb')}
-	# Trim to 8760 hours (non-leap year length expected by REopt)
-	for k in result:
-		result[k] = result[k][:8760]
-	with open(cache_file, 'w') as f:
-		json.dump(result, f)
+	result = {k: [v for day in days for v in day[k]] for k in _WIND_FIELDS}
+	partial = sum(1 for day in days if day.get('_partial'))
+	if failed or partial:
+		result['_failed_days'] = failed
+		result['_partial_days'] = partial
+	else:
+		# Concurrent island solves may share a weather cache. Publish only a complete file.
+		with tempfile.TemporaryDirectory(dir=cache_path) as staging:
+			tmp = Path(staging, 'wind.json')
+			tmp.write_text(json.dumps(result))
+			tmp.replace(cache_file)
 	return result
 
 
@@ -120,13 +168,22 @@ def _maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger):
 		'Fetching wind speed fallback from PirateWeather.'
 	)
 	try:
-		wind_data = _fetch_pirate_wind_10m(lat, lon)
+		wind_data = _fetch_pirate_wind_10m(lat, lon, load_year=allInputData.get('year', 2017))
 	except Exception as e:
 		logger.warning(
 			f'PirateWeather wind fetch failed: {e}. '
 			'Proceeding without wind speed data — REopt will attempt Wind Toolkit and may fail.'
 		)
 		return
+	failed = wind_data.get('_failed_days', 0)
+	if failed:
+		microgridup._warn_user(f'Wind data missing or invalid on {failed} days in {reopt_dirname}. '
+			'Using zero wind on those days. The next run will retry the weather request.', logger)
+	partial = wind_data.get('_partial_days', 0)
+	if partial:
+		microgridup._warn_user(f'Using defaults for missing bearing, temperature or pressure on {partial} days '
+			f'in {reopt_dirname}. The next run will retry the weather request.', logger)
+	allInputData['windFallbackCalendarVersion'] = 0 if failed or partial else 2
 	shear_factor = (80 / 10) ** (1 / 7)
 	allInputData['windMetersPerSec'] = [round(v * shear_factor, 4) for v in wind_data['speed']]
 	allInputData['windDirectionDegrees'] = [round(v, 2) for v in wind_data['direction']]
@@ -272,9 +329,21 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	if any(name.lower() == 'mgcentral' for name in microgrids):
 		microgridup._warn_user('Skipping the central comparison because an island already uses the name mgCentral.', logger)
 		return False
-	first_name = next(iter(microgrids))
-	common_inputs = _get_mg_specific_reopt_inputs(data, first_name)
-	if any(_get_mg_specific_reopt_inputs(data, name) != common_inputs for name in microgrids):
+
+	def settings(name):
+		# Compare the tariff OMF actually sends. A custom rate replaces
+		# both blended rates, but not the export price.
+		inputs = _get_mg_specific_reopt_inputs(data, name)
+		rate = microgridup_validation._custom_rate_text(inputs)
+		inputs['urdbResponse'] = json.loads(rate) if rate.strip() else None
+		if inputs['urdbResponse'] is not None:
+			inputs.pop('energyCost', None)
+			inputs.pop('demandCost', None)
+		inputs.setdefault('batterySocMinFraction', .2)
+		return inputs
+
+	common_inputs = settings(next(iter(microgrids)))
+	if any(settings(name) != common_inputs for name in microgrids):
 		microgridup._warn_user('Skipping the central comparison because the islands have different REopt settings. A single pooled design cannot apply all the overrides.', logger)
 		return False
 	central = _pooled_microgrid(microgrids)
@@ -399,8 +468,17 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 		if not report.is_file() or not report.stat().st_size:
 			return False
 		cached = json.loads((folder / 'allInputData.json').read_text())
+		# Fallback arrays are injected after preparing the normal inputs. Old
+		# results may have a shifted calendar or include zero-filled failed days.
+		if 'windFallbackCalendarVersion' in cached or any(cached.get(k) and k not in inputs for k in _WIND_INPUTS):
+			if cached.get('windFallbackCalendarVersion') != 2 or not _valid_wind_series(cached, _WIND_INPUTS, 8760):
+				return False
+		# A removed custom rate restores the blended tariff. Legacy callers
+		# omit this key entirely, so comparing only supplied keys misses it.
+		if cached.get('urdbResponse', '') != inputs.get('urdbResponse', ''):
+			return False
 		# OMF stamps these fields during creation and execution.
-		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime')):
+		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime', 'urdbResponse')):
 			return False
 		for key in ('loadShape', 'criticalLoadShape'):
 			if (folder / (key + '.csv')).read_text() != inputs[key]:
@@ -411,7 +489,7 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 	return True
 
 
-def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
+def _validate_dispatch(inputs, results, outputs, scenario, load, critical, *, solver_model=None):
 	"""Verify fresh or cached results against the requested load and operating limits."""
 	# REopt rounds equipment ratings to hundredths of a kW and dispatch to
 	# thousandths. This tolerance covers the accumulated rounding at each bus.
@@ -429,6 +507,27 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			raise ValueError(f'Invalid REopt {key}.')
 		return value
 
+	def check_channel(key, flow, charging=False):
+		# OMF copies individual series directly. Matching net power alone
+		# can hide imports during an outage or a spurious battery cycle.
+		if key in outputs:
+			if not np.array_equal(series(outputs, key), flow):
+				raise ValueError(f'{key} dispatch does not match the report.')
+		elif charging and np.any(flow):
+			raise ValueError(f'Missing {key} in the dispatch report.')
+
+	def check_annual(device, key, flows, report_key=None):
+		if key not in device and report_key not in outputs:
+			return
+		energy = rating(device, key)
+		# Each hourly component rounds to .001 kW. REopt rounds annual
+		# production to whole kWh and annual purchases to .01 kWh.
+		margin = sum(flow.size for flow in flows) * .0005 + (.5 if report_key else .005) + tol
+		if abs(energy - sum(flow.sum() for flow in flows)) > margin:
+			raise ValueError(f'REopt {key} differs from annual dispatch.')
+		if report_key and not np.isclose(energy, float(outputs[report_key]), rtol=0, atol=tol):
+			raise ValueError(f'{report_key} differs from REopt annual generation.')
+
 	start = int(inputs['outage_start_hour']) - 1
 	duration = int(inputs['outageDuration'])
 	window = slice(start, start + duration) if duration else slice(0, 0)
@@ -438,8 +537,16 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 	served = series(grid, 'electric_to_load_series_kw')
 	from_grid = series(grid, 'electric_to_storage_series_kw')
 	charging = from_grid.copy()
-	if np.any(served[window] + charging[window] > 0.001):
+	imports = served + charging
+	exports = np.zeros(8760)
+	solver_model = solver_model or {}
+	export_bins = solver_model.get('export_bins_by_tech', {})
+	no_turndown = solver_model.get('techs', {}).get('no_turndown', ())
+	if np.any(imports[window] > 0.001):
 		raise ValueError('Grid imports during the specified outage.')
+	check_channel('powerGridToLoad1', served)
+	check_channel('powerGridToBattery1', from_grid, charging=True)
+	check_annual(grid, 'annual_energy_supplied_kwh', (served, from_grid))
 	for source, label in (('PV', 'PV'), ('Wind', 'Wind'), ('Generator', 'Diesel')):
 		unit = results.get(source)
 		power = rating(unit, 'size_kw') if unit else 0
@@ -452,13 +559,19 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		to_grid = series(unit, 'electric_to_grid_series_kw')
 		if np.any(to_grid[window] > 0.001):
 			raise ValueError(f'{source} exports power during the specified outage.')
+		if source in export_bins and not export_bins[source] and np.any(to_grid > tol):
+			raise ValueError(f'{source} exports power without an available export path.')
+		exports += to_grid
+		for sink, flow in (('Load', to_load), ('Battery', to_storage), ('Grid', to_grid)):
+			check_channel(f'power{label}To{sink}1', flow, charging=sink == 'Battery')
 		# OpenDSS reads OMF's report, which includes curtailed generation.
-		if power:
+		if power or f'power{label}1' in outputs:
 			reported = series(outputs, f'power{label}1')
 			if source != 'Generator':
 				reported -= series(outputs, f'power{label}Curtailed1')
 			if np.any(np.abs(reported - to_load - to_storage - to_grid) > tol):
 				raise ValueError(f'{source} output does not match the dispatch report.')
+		flows = (to_load, to_storage, to_grid)
 		if source == 'Generator':
 			generation = to_load + to_storage + to_grid
 			connected = generation.copy()
@@ -472,9 +585,11 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 				raise ValueError('Generator fuel use exceeds the available fuel.')
 			if not np.isclose(fuel, float(outputs['fuelUsedDiesel1']), rtol=0, atol=tol):
 				raise ValueError('Generator fuel use does not match the report.')
+			gen = scenario['generator']
+			if not gen.get('sells_energy_back_to_grid', True) and np.any(to_grid > tol):
+				raise ValueError('Generator exports power with grid sales disabled.')
 			# With equal half- and full-load efficiencies the REopt fuel curve
 			# has no intercept. Each AC flow rounds to .001 kW and fuel to .01 gal.
-			gen = scenario['generator']
 			if gen['electric_efficiency_full_load'] == gen['electric_efficiency_half_load']:
 				kwh_per_gallon = gen['electric_efficiency_full_load'] * gen['fuel_higher_heating_value_kwh_per_gal']
 				minimum = sum(np.maximum(flow - .0005, 0).sum() for flow in (to_load, to_storage, to_grid))
@@ -483,11 +598,34 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 				if not minimum - margin <= fuel * kwh_per_gallon <= maximum + margin:
 					raise ValueError('Generator fuel use is inconsistent with its hourly dispatch.')
 		else:
+			# Both PV and wind use OMF's solar export and curtailment controls.
+			curtailment = series(unit, 'electric_curtailed_series_kw') if 'electric_curtailed_series_kw' in unit else np.zeros(8760)
+			check_channel(f'power{label}Curtailed1', curtailment)
+			if not inputs.get('solarCanExport', True) and np.any(to_grid > tol):
+				raise ValueError(f'{source} exports power with exports disabled.')
+			if not inputs.get('solarCanCurtail', True) and np.any(curtailment > tol):
+				raise ValueError(f'{source} curtails power with curtailment disabled.')
+			flows += (curtailment,)
 			power *= series(unit, 'production_factor_series')
-		if np.any(to_load + to_storage + to_grid > power + tol):
+		if np.any(sum(flows) > power + tol):
 			raise ValueError(f'{source} output exceeds available power.')
+		if source in ('PV', 'Wind'):
+			# REopt reports the rounded sum of hourly exports to the nearest kWh.
+			if ('annual_energy_exported_kwh' in unit and
+					abs(rating(unit, 'annual_energy_exported_kwh') - to_grid.sum()) > .5 + tol):
+				raise ValueError(f'{source} annual exports differ from hourly grid sales.')
+			# For non-turndown resources every kW must be delivered or explicitly curtailed.
+			# REopt reports levelized hourly PV production and first-year hourly wind.
+			if source in no_turndown:
+				factor = solver_model['levelization_factor'][source] if source == 'PV' else 1
+				if not np.allclose(sum(flows), power * factor, rtol=0, atol=tol):
+					raise ValueError(f'{source} production does not account for all available power.')
+		check_annual(unit, 'annual_energy_produced_kwh', flows, f'{label.lower()}AnnualEnergyProduced1')
 		served += to_load
 		charging += to_storage
+	if not scenario.get('electric_utility', {}).get('allow_simultaneous_export_import', True):
+		if np.any((imports > tol) & (exports > tol)):
+			raise ValueError('REopt disallows simultaneous imports and exports in this scenario.')
 	battery = results.get('ElectricStorage')
 	kw = rating(battery, 'size_kw') if battery else 0
 	kwh = rating(battery, 'size_kwh') if battery else 0
@@ -505,17 +643,40 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			reported -= microgridup_hosting_cap._dispatch_series(outputs, f'power{source}ToBattery1', optional=True)
 		if np.any(np.abs(reported - discharge + charging) > tol):
 			raise ValueError('Battery dispatch does not match the report.')
+		check_channel('powerBatteryToLoad1', discharge)
 		soc = series(battery, 'soc_series_fraction')
-		if np.any(soc > 1.001) or np.any(soc < float(inputs['batterySocMinFraction']) - 0.001):
+		check_channel('chargeLevelBattery1', soc)
+		attr = scenario['storage']['attr']['ElectricStorage']
+		if not attr.get('can_grid_charge', True) and np.any(from_grid > tol):
+			raise ValueError('Battery draws from the grid with grid charging disabled.')
+		# REopt divides stored kWh by the size rounded to .01 kWh, then
+		# rounds SOC to .001. Require one possible unrounded capacity that
+		# satisfies both SOC extremes and the requested capacity bounds.
+		least_kwh = max(kwh - .005, float(attr.get('min_kwh', 0)), (soc.max() - .0005) * kwh)
+		most_kwh = min(kwh + .005, float(attr.get('max_kwh', kwh + .005)))
+		reserve = float(inputs['batterySocMinFraction']) * least_kwh
+		if least_kwh > most_kwh + 1e-8 or reserve > (soc.min() + .0005) * kwh + 1e-8:
 			raise ValueError('Battery state of charge is outside the operating range.')
 		# Match REopt's hourly energy balance. The reported SOC at both
 		# endpoints is rounded to 0.001 of capacity.
-		attr = scenario['storage']['attr']['ElectricStorage']
 		initial = soc[-1] if attr.get('optimize_soc_init_fraction') else attr['soc_init_fraction']
 		change = ((charging - from_grid) * attr['charge_efficiency'] + from_grid * attr['grid_charge_efficiency']
 				  - discharge / attr['discharge_efficiency'])
 		if not np.allclose(np.diff(soc, prepend=initial) * kwh, change, rtol=0, atol=kwh * .001 + tol):
 			raise ValueError('Battery dispatch does not match its stored energy.')
+		# A pair of rounded SOC readings can conceal a small energy change,
+		# but each reading must also be consistent with the entire preceding
+		# dispatch. Carry the range of possible stored kWh forward so repeated
+		# steps cannot spend the same rounding allowance over and over.
+		if attr.get('optimize_soc_init_fraction'):
+			low, high = (initial - .0005) * kwh, (initial + .0005) * kwh
+		else:
+			low, high = initial * least_kwh, initial * most_kwh
+		for hour, (delta, level) in enumerate(zip(change, soc), 1):
+			low = max(low + delta - tol, (level - .0005) * kwh, reserve)
+			high = min(high + delta + tol, (level + .0005) * kwh, most_kwh)
+			if low > high + 1e-8:
+				raise ValueError(f'Battery dispatch conflicts with stored energy at hour {hour}.')
 		served += discharge
 	if np.any(np.abs(served - target) > tol):
 		raise ValueError('Hourly dispatch does not meet the requested load.')
@@ -538,6 +699,28 @@ def _validate_sizes(inputs, results):
 	check('Wind', 'wind', maximum_offset=float(inputs['windExisting']))
 	check('ElectricStorage', 'batteryPower')
 	check('ElectricStorage', 'batteryCapacity', 'size_kwh')
+
+
+def _validate_report_inputs(inputs, outputs):
+	"""OMF passes existing assets and unit costs through to the feeder and cost reports."""
+	existing = {'sizePVExisting1': 'solarExisting', 'sizeDieselExisting1': 'genExisting',
+		'windExisting1': 'windExisting', 'batteryKwExisting1': 'batteryKwExisting',
+		'batteryKwhExisting1': 'batteryKwhExisting'}
+	prices = ('analysisYears', 'solarCost', 'dieselGenCost', 'windCost', 'batteryPowerCost', 'batteryCapacityCost')
+	# Feeder construction does arithmetic on the JSON values directly.
+	sizes = ('sizePV1', 'sizeDiesel1', 'sizeWind1', 'powerBattery1', 'capacityBattery1')
+	for key in (*sizes, *existing, *(setting + '1' for setting in prices)):
+		if key in outputs and not microgridup_validation._is_number(outputs[key]):
+			raise ValueError(f'Invalid numeric field in the dispatch report: {key}.')
+	for key, setting in existing.items():
+		# A missing field means zero in _get_gen_ob_from_reopt. Even with
+		# correct total kW that can cause us to buy existing equipment twice.
+		if outputs.get(key, 0) != float(inputs.get(setting, 0)):
+			raise ValueError(f'{key} differs from the existing equipment.')
+	for setting in prices:
+		key = setting + '1'
+		if key in outputs and outputs[key] != float(inputs[setting]):
+			raise ValueError(f'{key} differs from the requested {setting}.')
 
 
 def _validate_financials(results, outputs):
@@ -566,6 +749,104 @@ def _validate_financials(results, outputs):
 		raise ValueError('Net present value differs from the change in lifecycle cost.')
 
 
+def _validate_solver_prices(folder, inputs, scenario):
+	"""Check the prices sent to REopt even when its results and the OMF report agree."""
+	# The raw OMF request preserves the custom tariff and pre-curve PV price.
+	# Older saved runs may have only the serialized Julia inputs.
+	rate = microgridup_validation._custom_rate_text(inputs)
+	custom = json.loads(rate) if rate.strip() else None
+	path = folder / 'Scenario_test_POST.json'
+	if path.is_file():
+		request = json.loads(path.read_text())
+		expected = {'wholesale_rate': float(inputs['wholesaleCost'])}
+		if custom is not None:
+			expected['urdb_response'] = custom
+		elif inputs.get('urdbLabelSwitch'):
+			expected['urdb_label'] = str(inputs['urdbLabel'])
+		else:
+			expected.update(blended_annual_energy_rate=float(inputs['energyCost']),
+				blended_annual_demand_rate=float(inputs['demandCost']))
+		if request['ElectricTariff'] != expected:
+			raise ValueError('Submitted electricity tariff differs from the requested rates.')
+		if 'PV' in request and request['PV']['installed_cost_per_kw'] != float(inputs['solarCost']):
+			raise ValueError('Submitted PV price differs from the requested solarCost.')
+
+	# A flat rate must still be flat in the model. Custom rate schedules
+	# replace both blended rates. REopt represents wholesale sales as credits.
+	tariff = scenario.get('electric_tariff', {})
+	def check_rate(rates, key, setting, count, sign=1):
+		if key in rates:
+			series = np.asarray(rates[key])
+			if series.size != count or not np.all(series == sign * float(inputs[setting])):
+				raise ValueError(f'REopt tariff differs from the requested {setting}.')
+
+	if custom is None and not inputs.get('urdbLabelSwitch'):
+		check_rate(tariff, 'energy_rates', 'energyCost', 8760)
+		check_rate(tariff, 'monthly_demand_rates', 'demandCost', 12)
+	check_rate(tariff.get('export_rates', {}), 'WHL', 'wholesaleCost', 8760, sign=-1)
+
+
+def _validate_solver_inputs(model, inputs, results, start, duration):
+	"""Check the actual REopt time index, equipment controls and resource profiles."""
+	if model.get('hours_per_time_step', 1) != 1 or ('time_steps' in model and model['time_steps'] != list(range(1, 8761))):
+		raise ValueError('REopt did not use the requested hourly calendar.')
+	if 'time_steps_without_grid' in model and model['time_steps_without_grid'] != list(range(start, start + duration)):
+		raise ValueError('REopt outage time steps differ from the requested window.')
+	if 'time_steps_with_grid' in model:
+		connected = [hour for hour in range(1, 8761) if not start <= hour < start + duration]
+		if model['time_steps_with_grid'] != connected:
+			raise ValueError('REopt grid-connected hours conflict with the requested outage.')
+	# A feasible size can fall within both the old and new parameter bounds.
+	# Compare the controls actually sent to REopt as well as the selected size.
+	def check_settings(label, settings, mapping):
+		for key, setting in mapping.items():
+			if key in settings and float(settings[key]) != float(inputs[setting]):
+				raise ValueError(f'{label} {key} differs from the requested {setting}.')
+
+	scenario = model['s']
+	check_settings('Financial', scenario.get('financial', {}), {
+		'analysis_years': 'analysisYears', 'offtaker_discount_rate_fraction': 'discountRate',
+		'om_cost_escalation_rate_fraction': 'omCostEscalator'})
+	renewable = {'can_curtail': 'solarCanCurtail', 'can_net_meter': 'solarCanExport',
+		'can_wholesale': 'solarCanExport', 'can_export_beyond_nem_limit': 'solarCanExport'}
+	if scenario.get('pvs'):
+		# OMF supplies a single array of pooled PV, with limits on additions.
+		pv = scenario['pvs'][0]
+		if not isinstance(pv.get('installed_cost_per_kw'), list):
+			check_settings('PV', pv, {'installed_cost_per_kw': 'solarCost'})
+		check_settings('PV', pv, {
+			**renewable, 'min_kw': 'solarMin', 'max_kw': 'solarMax', 'existing_kw': 'solarExisting',
+			'federal_itc_fraction': 'solarItcPercent', 'macrs_option_years': 'solarMacrsOptionYears'})
+	wind = scenario.get('wind', {})
+	check_settings('Wind', wind, {**renewable, 'min_kw': 'windMin',
+		'installed_cost_per_kw': 'windCost', 'federal_itc_fraction': 'windItcPercent',
+		'macrs_option_years': 'windMacrsOptionYears'})
+	if 'max_kw' in wind and float(wind['max_kw']) != float(inputs['windMax']) + float(inputs['windExisting']):
+		raise ValueError('Wind max_kw differs from the total of windMax and windExisting.')
+	check_settings('Generator', scenario.get('generator', {}), {
+		'min_kw': 'dieselMin', 'max_kw': 'dieselMax', 'existing_kw': 'genExisting',
+		'fuel_avail_gal': 'fuelAvailable', 'min_turn_down_fraction': 'minGenLoading',
+		'installed_cost_per_kw': 'dieselGenCost', 'fuel_cost_per_gallon': 'dieselFuelCostGal',
+		'om_cost_per_kw': 'dieselOMCostKw', 'om_cost_per_kwh': 'dieselOMCostKwh',
+		'macrs_option_years': 'dieselMacrsOptionYears', 'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
+	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
+	check_settings('Battery', storage, {
+		'min_kw': 'batteryPowerMin', 'max_kw': 'batteryPowerMax', 'min_kwh': 'batteryCapacityMin',
+		'max_kwh': 'batteryCapacityMax', 'soc_min_fraction': 'batterySocMinFraction',
+		'installed_cost_per_kw': 'batteryPowerCost', 'installed_cost_per_kwh': 'batteryCapacityCost',
+		'replace_cost_per_kw': 'batteryPowerCostReplace', 'replace_cost_per_kwh': 'batteryCapacityCostReplace',
+		'inverter_replacement_year': 'batteryPowerReplaceYear', 'battery_replacement_year': 'batteryCapacityReplaceYear',
+		'total_itc_fraction': 'batteryItcPercent', 'macrs_option_years': 'batteryMacrsOptionYears'})
+	# REopt serializes the production factors in techs.all order, one row per hour.
+	if 'production_factor' in model:
+		techs = model['techs']['all']
+		factors = np.asarray(model['production_factor'], dtype=float)
+		for source in ('PV', 'Wind'):
+			if source in results and (source not in techs or factors.shape != (8760, len(techs)) or
+					not np.array_equal(factors[:, techs.index(source)], results[source]['production_factor_series'])):
+				raise ValueError(f'{source} production factor differs from the solver inputs.')
+
+
 def _check_solution(folder, inputs):
 	"""Validate the same result files for fresh solves and cache hits."""
 	results = json.loads((folder / 'results.json').read_text())
@@ -573,28 +854,73 @@ def _check_solution(folder, inputs):
 	status = results['status']
 	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
 		raise ValueError(f'No consistent solution (REopt status {status}).')
+	_validate_report_inputs(inputs, outputs)
 	_validate_financials(results, outputs)
 	# An interrupted rerun can leave old result files alongside new inputs.
-	load = np.fromstring(inputs['loadShape'], sep='\n')
-	critical = np.fromstring(inputs['criticalLoadShape'], sep='\n')
-	for expected, series in ((load, results['ElectricLoad']['load_series_kw']),
-							(critical, results['ElectricLoad']['critical_load_series_kw']),
-							(load, outputs['load1'])):
+	# Parse every row. np.fromstring silently stops at the first invalid token.
+	try:
+		load = np.asarray(inputs['loadShape'].splitlines(), dtype=float)
+		critical = np.asarray(inputs['criticalLoadShape'].splitlines(), dtype=float)
+	except ValueError:
+		raise ValueError('Invalid numeric row in the requested load profile.') from None
+	model = json.loads((folder / 'REoptInputs.json').read_text())
+	scenario = model['s']
+	_validate_solver_prices(folder, inputs, scenario)
+	demand = results['ElectricLoad']
+	profiles = [(load, demand['load_series_kw']), (critical, demand['critical_load_series_kw']), (load, outputs['load1'])]
+	if 'electric_load' in scenario:
+		solver_load = scenario['electric_load']
+		if 'year' in solver_load and float(solver_load['year']) != float(inputs['year']):
+			raise ValueError('REopt load year differs from the requested year.')
+		profiles.extend([(load, solver_load['loads_kw']), (critical, solver_load['critical_loads_kw'])])
+	for expected, series in profiles:
 		actual = np.asarray(series, dtype=float)
 		if expected.shape != (8760,) or actual.shape != expected.shape or not np.isfinite(actual).all() or not np.allclose(expected, actual, rtol=1e-9, atol=1e-8):
 			raise ValueError('REopt load profile differs from the requested profile.')
-	scenario = json.loads((folder / 'REoptInputs.json').read_text())['s']
+	if 'annual_calculated_kwh' in demand and not np.isclose(float(demand['annual_calculated_kwh']), load.sum(), rtol=0, atol=.01):
+		raise ValueError('REopt annual energy differs from the requested load.')
 	grid = scenario['electric_utility']
 	start = int(inputs['outage_start_hour'])
 	duration = int(inputs['outageDuration'])
 	end = start + duration - 1 if duration else 0
-	if not ((start == end == duration == 0) or 1 <= start <= end <= 8760):
+	if (start != float(inputs['outage_start_hour']) or duration != float(inputs['outageDuration'])
+			or not ((start == end == duration == 0) or 1 <= start <= end <= 8760)):
 		raise ValueError('Invalid requested outage window.')
 	if (grid['outage_start_time_step'], grid['outage_end_time_step']) != (start, end):
 		raise ValueError('REopt outage differs from the requested window.')
 	_validate_sizes(inputs, results)
-	_validate_dispatch(inputs, results, outputs, scenario, load, critical)
+	_validate_solver_inputs(model, inputs, results, start, duration)
+	_validate_dispatch(inputs, results, outputs, scenario, load, critical, solver_model=model)
+	microgridup_resilience.hourly_survival(folder, outputs)
 	return status
+
+
+def _reopt_baseline_error(folder, errors):
+	"""Explain known REopt errors without inferring feasibility from a failed pair of solves."""
+	# REopt.jl includes the full critical load series in this BoundsError.
+	message = str(errors)
+	if 'BoundsError(' in message and ':8761,' in message and 'bau_inputs.jl' in message:
+		return ('REopt attempted to read hour 8761 while preparing the existing-system baseline. '
+			'The proposed design could not be assessed.')
+	if 'REopt scenarios solved either with errors or non-optimal solutions.' not in message:
+		return None
+
+	# REopt.jl reports a single error if either solve fails. In 0.59.2 it can
+	# require unserved load in the baseline for one hour too many.
+	detail = ('REopt returned no usable comparison of the existing-system baseline and proposed design. '
+		'The solver did not identify which case failed.')
+	try:
+		scenario = json.loads((Path(folder) / 'REoptInputs.json').read_text())['s']
+		grid = scenario['electric_utility']
+		start, end = grid['outage_start_time_step'], grid['outage_end_time_step']
+		if 1 <= start == end <= 8760:
+			detail += ' For a one-hour outage, REopt can require the baseline to serve loads beyond existing capacity.'
+		elif 1 <= start < end <= 8760 and (scenario['generator']['existing_kw'] > 0 or
+				any(pv['existing_kw'] > 0 for pv in scenario['pvs'])):
+			detail += ' If existing equipment can serve only part of the outage, check for an extra hour of required service in the baseline.'
+	except (OSError, ValueError, TypeError, KeyError):
+		pass  # Keep the original error when the scenario is missing or incomplete.
+	return detail
 
 
 def _raise_for_failed_reopt_run(reopt_dirname):
@@ -614,14 +940,17 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
 			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
-	# - REopt reports status "error" when it didn't find a solution. omf then fails reading the missing results, so stderr.txt doesn't help
+	# OMF can fail reading missing outputs after REopt has written a more specific error.
 	try:
 		with open(f'{reopt_dirname}/results.json') as f:
-			status = json.load(f).get('status')
+			results = json.load(f)
+			status = results.get('status')
 	except (OSError, ValueError, AttributeError):
 		status = None
 	if status == 'error':
-		raise ReoptRunError(f'REopt didn\'t find a solution ({reopt_dirname}/results.json has status "error"). Most likely no design meets the inputs, or the solver ran out of time (Maximum REopt Run-time).')
+		messages = results.get('Messages')
+		detail = _reopt_baseline_error(reopt_dirname, messages.get('errors')) if isinstance(messages, dict) else None
+		raise ReoptRunError(f'REopt failed ({reopt_dirname}/results.json). ' + (detail or 'Check the solver messages for details.'))
 	try:
 		with open(f'{reopt_dirname}/stderr.txt') as f:
 			lines = f.read().rstrip().splitlines()
@@ -663,10 +992,10 @@ def _set_allinputdata_load_shape_parameters(data, mg_name, reopt_dirname, logger
 	assert isinstance(reopt_dirname, str)
 	assert isinstance(logger, logging.Logger)
 	load_df = pd.read_csv('loads.csv')
-	# OpenDSS names are case insensitive. Selecting by meter also excludes any time index.
-	load_df.columns = load_df.columns.str.lower()
-	assigned = list(dict.fromkeys(name.lower() for name in data['MICROGRIDS'][mg_name]['loads']))
-	critical = {name.lower() for name in data['CRITICAL_LOADS']}
+	# Use the same meter aliases as validation and load shedding, including non-ASCII names.
+	load_df.columns = load_df.columns.str.casefold()
+	assigned = list(dict.fromkeys(name.casefold() for name in data['MICROGRIDS'][mg_name]['loads']))
+	critical = {name.casefold() for name in data['CRITICAL_LOADS']}
 	column_selection = [name for name in assigned if name in critical]
 	load_shape_series = load_df[assigned].sum(axis=1).clip(lower=0)
 	load_shape_series.to_csv(reopt_dirname + '/loadShape.csv', header=False, index=False)
@@ -733,8 +1062,8 @@ def _set_allinputdata_user_parameters(reopt_dirname, mg_specific_reopt_inputs, l
 	assert isinstance(lon, float)
 	with open(reopt_dirname + '/allInputData.json') as f:
 		allInputData = json.load(f)
-	for k, v in mg_specific_reopt_inputs.items():
-		allInputData[k] = v
+	allInputData.update(mg_specific_reopt_inputs)
+	allInputData['urdbResponse'] = microgridup_validation._custom_rate_text(mg_specific_reopt_inputs)
 	allInputData['latitude'] = lat
 	allInputData['longitude'] = lon
 	with open(reopt_dirname + '/allInputData.json', 'w') as f:
@@ -898,7 +1227,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 		all_input_data = json.load(f)
 	with open(f'{reopt_dirname}/results.json') as f:
 		results = json.load(f)
-	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round()
+	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round(4)
 	generation_fig = go.Figure(data=[
 		go.Bar(name='Existing equipment', x=df.columns.to_series(), y=df.loc['Existing']),
 		go.Bar(name='New equipment', x=df.columns.to_series(), y=df.loc['New']),
@@ -997,7 +1326,8 @@ def _get_mg_specific_reopt_inputs(data, mg_name):
 	mg_specific_parameters = dict(data['REOPT_INPUTS'])
 	mg = data['MICROGRIDS'][mg_name]
 	for k, v in mg['parameter_overrides']['reopt_inputs'].items():
-		if k not in mg_specific_parameters:
+		# These optional settings have defaults even on older projects.
+		if k not in mg_specific_parameters and k not in ('urdbResponse', 'batterySocMinFraction'):
 			raise KeyError(f'The parameter "{k}" could not be overriden on a per-microgrid basis because it does not exist as a default parameter.')
 		mg_specific_parameters[k] = v
 	return mg_specific_parameters
@@ -1020,17 +1350,18 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 	assert isinstance(data, MappingProxyType)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
-	if not Path('production_factor_series.csv').exists() or invalidate_cache:
-		shutil.rmtree('reopt_loadshapes', ignore_errors=True)
-		microgridDesign.new('reopt_loadshapes')
+	# Use private scratch space. 'loadshapes' is also a valid island name.
+	with tempfile.TemporaryDirectory(dir='.') as staging:
+		folder = str(Path(staging, 'profiles'))
+		microgridDesign.new(folder)
 		# - The load shape for production_factor_series.csv needs to be the same as for the microgrid(s) in order to use the same wind turbine size
 		#   class. This is tricky because technically different microgrids could have sufficiently different load shapes such that one microgrid could
 		#   use a smaller size class and another microgrid would use a larger size class, so which size class should production_factor_series.csv use?
 		#   For now, we just use whatever size class mg0 uses and assume all microgrids have similar load profiles (and thus, similar size classes)
 		#   - We could make use of multiprocessing if we had to for 4 simultaneous REopt runs
 		first_mg_name = list(data['MICROGRIDS'].keys())[0]
-		_set_allinputdata_load_shape_parameters(data, first_mg_name, 'reopt_loadshapes', logger)
-		with open('reopt_loadshapes/allInputData.json') as f:
+		_set_allinputdata_load_shape_parameters(data, first_mg_name, folder, logger)
+		with open(Path(folder, 'allInputData.json')) as f:
 			allInputData = json.load(f)
 		settings = _get_mg_specific_reopt_inputs(data, first_mg_name)
 		allInputData['maxRuntimeSeconds'] = settings['maxRuntimeSeconds']
@@ -1053,12 +1384,31 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		allInputData['dieselMax'] = 0
 		allInputData['batteryPowerMax'] = 0
 		allInputData['batteryCapacityMax'] = 0
-		with open('reopt_loadshapes/allInputData.json', 'w') as f:
+		# Reuse only a complete pair of profiles for the same requested
+		# location, calendar and effective load (which sets the turbine class).
+		profile_csv = Path('production_factor_series.csv')
+		stamp = profile_csv.with_suffix('.sha256')
+		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime')}
+		key = sha256(json.dumps(request, sort_keys=True).encode())
+
+		def fingerprint():
+			digest = key.copy()
+			digest.update(profile_csv.read_bytes())
+			return digest.hexdigest()
+
+		if not invalidate_cache and profile_csv.is_file() and stamp.is_file() and stamp.read_bytes() == fingerprint().encode():
+			return
+		stamp.unlink(missing_ok=True)
+		with open(Path(folder, 'allInputData.json'), 'w') as f:
 			json.dump(allInputData, f, indent=4)
-		_maybe_inject_wind_speed_fallback('reopt_loadshapes', lat, lon, logger)
-		__neoMetaModel__.runForeground('reopt_loadshapes')
+		_maybe_inject_wind_speed_fallback(folder, lat, lon, logger)
+		# The weather fallback can fill missing days with defaults. Such
+		# profiles still have 8760 values but must be retried next time.
+		weather_inputs = json.loads(Path(folder, 'allInputData.json').read_text())
+		complete = weather_inputs.get('windFallbackCalendarVersion') != 0
+		__neoMetaModel__.runForeground(folder)
 		try:
-			results = json.loads(Path('reopt_loadshapes/results.json').read_text())
+			results = json.loads(Path(folder, 'results.json').read_text())
 		except (OSError, ValueError) as exc:
 			logger.warning('Could not read REopt resource profiles: %s', exc)
 			results = {}
@@ -1075,9 +1425,13 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 					f'REopt did not provide a valid {technology} production profile. '
 					f'OpenDSS will use zero output for existing {technology} units that need a reference profile.', logger)
 				profile = np.zeros(8760)
+				complete = False
 			profiles[f'{technology.lower()}_production_factor_series'] = profile
-		pd.DataFrame(profiles).to_csv('production_factor_series.csv', index=False)
-		shutil.rmtree('reopt_loadshapes')
+		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
+		# Retry incomplete results on the next run. A zero-filled fallback
+		# must never silently replace missing renewable production for good.
+		if complete:
+			stamp.write_text(fingerprint())
 
 
 def apply_load_growth(immutable_data, logger):
@@ -1092,7 +1446,7 @@ def apply_load_growth(immutable_data, logger):
 		logger.info(f'Applied {percent}% growth to meter "{meter}".')
 	if immutable_data.get('ADDITIONAL_LOADSHAPE_CSV'):
 		meter = immutable_data['ADDITIONAL_LOADSHAPE_METER']
-		profile = pd.read_csv('additional_loadshape.csv', header=None)
+		profile = microgridup_validation.read_load_csv('additional_loadshape.csv', header=None)
 		if profile.shape != (len(load_df), 1):
 			raise ValueError('The additional load shape must have one value for each hour in loads.csv.')
 		load_df[meter] += profile.iloc[:, 0]

@@ -424,6 +424,10 @@
                 const checkStatusUrl = `/check_status/${model_name}`;
                 try {
                     const response = await fetch(checkStatusUrl);
+                    if (response.status === 404) {
+                        statusElement.textContent = "Project no longer available";
+                        continue;
+                    }
                     const responseJson = await response.json();
                     if (!response.ok) {
                         throw new Error(responseJson.message);
@@ -432,6 +436,8 @@
                         statusElement.textContent = "Status: Finished";
                     } else if (responseJson.status === 'crashed') {
                         statusElement.textContent = "Status: Crashed";
+                    } else if (responseJson.status === 'incomplete') {
+                        statusElement.textContent = "Status: Incomplete";
                     } else {
                         statusElement.textContent = "Status: In Progress";
                     }

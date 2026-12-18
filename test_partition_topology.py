@@ -1,12 +1,14 @@
 """Keep user-assigned islands aligned with feeder topology and per-island inputs."""
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import networkx as nx
 from omf.solvers.opendss import dssConvert, get_obj_by_name
 
 import microgridup_gen_mgs as partition
+import microgridup_validation as validation
 from microgridup_gui import _get_microgrids
 
 
@@ -109,3 +111,218 @@ class TransformerSwitchTests(unittest.TestCase):
 		self.assertEqual(partition.get_edge_name('bus1', 'meter', devices), 'correct')
 		with self.assertRaises(partition.SwitchNotFoundError):
 			partition.get_edge_name('bus', 'meter', devices)
+
+
+class AutomaticBoundaryTests(unittest.TestCase):
+	def test_long_radial_feeder_and_a_cycle_near_its_end(self):
+		graph = nx.path_graph(2400, create_using=nx.DiGraph)
+		self.assertEqual(partition.topological_sort(graph), list(range(2400)))
+		graph.add_edge(2399, 2397)
+		with self.assertRaisesRegex(partition.CycleDetectedError, '2397, 2398, 2399'):
+			partition.topological_sort(graph)
+
+	def test_mackelroy_with_every_meter_critical_keeps_the_same_boundaries(self):
+		path = str(FIXTURES / 'mackelroy.dss')
+		critical = [row['object'].split('.', 1)[1] for row in dssConvert.dssToTree(path)
+			if row.get('!CMD') == 'new' and row.get('object', '').startswith('load.')]
+		groups = _get_microgrids(critical, 'criticalLoads', 3, path, '{}')
+		self.assertEqual({mg['switch'] for mg in groups.values()}, {'t_2002', 'cb_1', 'l_2002_2003'})
+		self.assertCountEqual([name for mg in groups.values() for name in mg['loads']], critical)
+
+	def test_critical_meters_on_one_bus_cannot_be_separate_islands(self):
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		omd = dssConvert.dssToOmd(path, '', write_out=False)
+		same_bus = ['634a_data_center', '634b_radar', '634c_atc_tower']
+		for other in ([], ['611_runway']):
+			with self.subTest(other=other):
+				critical = same_bus + other
+				groups = _get_microgrids(critical, 'criticalLoads', len(critical), path, '{}')
+				validation.raise_for_invalid_microgrids(groups, omd)
+				self.assertEqual(len(groups), 1 + len(other))
+				island = next(mg for mg in groups.values() if mg['gen_bus'] == '634')
+				self.assertEqual(island['switch'], 'xfm1')
+				self.assertCountEqual(island['loads'], same_bus)
+				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
+				self.assertTrue(validation.get_microgrid_count_warnings(groups, 'criticalLoads', len(critical)))
+
+	def test_load_and_bus_names_are_distinct_even_on_different_feeders(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'overlap.dss')
+			for left, right in (('east', 'west'), ('west', 'east')):
+				path.write_text(f'''clear
+new circuit.example bus1=src basekv=12.47
+new line.trunk bus1=src bus2=main
+new line.a bus1=main bus2=east
+new line.b bus1=main bus2=west
+new load.{left} bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.{right} bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=src x=-71 y=42
+setbusxy bus=main x=-71.001 y=42.001
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+''')
+				for method in ('bottomUp', 'criticalLoads', 'loadGrouping'):
+					with self.subTest(method=method, left=left):
+						params = {'pairings': {'mg0': [left], 'mg1': [right]}} if method == 'loadGrouping' else {}
+						groups = _get_microgrids([left, right], method, 2, str(path), json.dumps(params))
+						self.assertCountEqual([(mg['switch'], mg['gen_bus'], mg['loads']) for mg in groups.values()],
+							[('a', 'east', [left]), ('b', 'west', [right])])
+
+	def test_critical_method_recognizes_case_variants_of_dss_names(self):
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		loads = ['634a_data_center', '611_runway']
+		groups = _get_microgrids([name.upper() for name in loads], 'criticalLoads', 2, path, '{}')
+		self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], loads)
+
+	def test_non_electrical_nodes_do_not_reorder_island_ids_between_preview_and_run(self):
+		# The preview drops unconnected non-electrical objects. Submitting
+		# the same feeder still has to assign the same overrides by mg id.
+		graph = nx.DiGraph([(9, 3), (9, 4), (3, 2), (4, 1)])
+		def critical_groups():
+			return partition.form_mg_groups(graph, [2, 1], 'criticalLoads', {'num_mgs': 2})
+		preview = critical_groups()
+		self.assertEqual(preview, [[3, 2], [4, 1]])
+		graph.add_nodes_from(range(10, 23))
+		self.assertEqual(critical_groups(), preview)
+
+	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
+		path = str(FIXTURES / 'wizard_base_3mg.dss')
+		tree = dssConvert.dssToTree(path)
+		critical = [row['object'].split('.', 1)[1] for row in tree
+			if row.get('!CMD') == 'new' and row.get('object', '').startswith('load.')]
+		feeders = {row['object'].split('.', 1)[1] for row in tree
+			if row.get('object', '').startswith('line.') and row['bus1'].split('.')[0] == 'sub_bus'}
+		self.assertGreater(len(feeders), 1)
+		for method in ('bottomUp', 'criticalLoads'):
+			with self.subTest(method=method):
+				groups = _get_microgrids(critical, method, 1, path, '{}', is_wizard_circuit=True)
+				self.assertEqual({mg['switch'] for mg in groups.values()}, feeders)
+				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
+
+	def test_bare_spur_cannot_create_an_empty_island_or_hide_a_valid_trunk(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'spare.dss')
+			path.write_text("""clear
+new circuit.example bus1=src basekv=12.47
+new line.trunk bus1=src bus2=main
+new line.a bus1=main bus2=east
+new line.b bus1=main bus2=west
+new line.c bus1=main bus2=spare
+new load.school bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.clinic bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=src x=-71 y=42
+setbusxy bus=main x=-71.001 y=42.001
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+setbusxy bus=spare x=-71.004 y=42.004
+""")
+			for count, expected in [(1, {'trunk'}), (2, {'a', 'b'})]:
+				with self.subTest(count=count):
+					groups = _get_microgrids(['clinic', 'school'], 'bottomUp', count, str(path), '{}')
+					self.assertEqual({mg['switch'] for mg in groups.values()}, expected)
+					self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], ['clinic', 'school'])
+
+	def test_line_names_do_not_hide_buses_or_create_islands_on_unused_spurs(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'same-names.dss')
+			path.write_text('''clear
+new circuit.example bus1=source basekv=12.47
+new line.east bus1=source bus2=east
+new line.west bus1=source bus2=west
+new line.spare bus1=source bus2=spare
+new line.stub bus1=spare bus2=stub
+new load.school bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.clinic bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=source x=-71 y=42
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+setbusxy bus=spare x=-71.004 y=42.004
+setbusxy bus=stub x=-71.005 y=42.005
+''')
+			for method in ('branch', 'bottomUp'):
+				with self.subTest(method=method):
+					groups = _get_microgrids(['clinic', 'school'], method, 2, str(path), '{}')
+					self.assertCountEqual([(mg['switch'], mg['gen_bus'], mg['loads']) for mg in groups.values()],
+						[('east', 'east', ['school']), ('west', 'west', ['clinic'])])
+
+
+class InactiveBranchTests(unittest.TestCase):
+	def test_partition_and_outage_suggestions_use_the_energized_feeder(self):
+		from microgridup_validation import get_suggested_outage_locations
+
+		source = FIXTURES / 'wizard_base_3mg.dss'
+		# A disabled parallel line precedes reg0. The open cross-tie to reg1
+		# would give reg0_end a second parent if counted as a closed branch.
+		spares = ('new line.spare bus1=sub_bus bus2=reg0_end enabled=no\n'
+			'new line.tie bus1=reg1_end bus2=reg0_end\nopen line.tie 1\n')
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'ties.dss'
+			text = source.read_text()
+			start = text.index('new object=line.reg0 ')
+			path.write_text(text[:start] + spares + text[start:])
+			critical = ['634a_data_center']
+			params = json.dumps({'pairings': {'mg0': critical}, 'gen_obs_existing': {'mg0': ''}})
+			for method in ('manual', 'loadGrouping'):
+				with self.subTest(method=method):
+					mg = _get_microgrids(critical, method, 1, str(path), params)['mg0']
+					self.assertEqual(mg['switch'], 'reg0')
+			self.assertEqual(get_suggested_outage_locations(str(path)), get_suggested_outage_locations(str(source)))
+
+	def test_controller_does_not_assign_meters_across_an_open_tie(self):
+		from microgridup_control import get_all_mg_elements
+
+		source = FIXTURES / 'wizard_base_3mg.dss'
+		tie = '\nnew line.tie bus1=reg1_end bus2=reg0_end\nopen line.tie 1\n'
+		hospital = {'switch': 'reg1', 'gen_bus': 'reg1_end', 'loads': ['675a_hospital']}
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'tie.dss'
+			path.write_text(source.read_text() + tie)
+			elements = get_all_mg_elements(str(path), {'hospital': hospital})['hospital']
+			self.assertIn('675a_hospital', elements)
+			self.assertNotIn('634a_data_center', elements)
+
+
+class ControllerIslandTests(unittest.TestCase):
+	def test_nested_switches_keep_map_and_monitor_owners_separate(self):
+		from microgridup_control import get_all_mg_elements, precompute_mg_element_mapping
+
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		mgs = {
+			'east': {'switch': '671692', 'gen_bus': '675', 'loads': ['675a_hospital']},
+			'west': {'switch': '650632', 'gen_bus': '634', 'loads': ['634a_data_center']},
+		}
+		elements = get_all_mg_elements(path, mgs)
+		self.assertTrue({'675', '675a_hospital', 'cap1', 'solar_675_existing'} <= elements['east'])
+		self.assertTrue({'634', '634a_data_center', 'xfm1', 'battery_634_existing'} <= elements['west'])
+		self.assertEqual(elements['west'] & elements['east'], set())
+		self.assertEqual(precompute_mg_element_mapping(path, mgs, None)['675a_hospital'], 'east')
+
+	def test_reversed_switch_keeps_the_same_island(self):
+		from microgridup_control import get_all_mg_elements
+
+		source = FIXTURES / 'lehigh_base_phased.dss'
+		mgs = {'west': {'switch': '632633', 'gen_bus': '634', 'loads': ['634a_data_center']}}
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'reversed.dss'
+			path.write_text(source.read_text().replace('bus1=632.1 bus2=633.1', 'bus1=633.1 bus2=632.1'))
+			expected = get_all_mg_elements(str(source), mgs)
+			self.assertEqual(get_all_mg_elements(str(path), mgs), expected)
+
+	def test_switch_lookup_does_not_match_a_prefix_or_empty_name(self):
+		from microgridup_control import get_first_nodes_of_mgs
+
+		tree = [{'object': 'line.reg10', 'bus2': 'other.1'},
+			{'object': 'transformer.reg1', 'buses': '[source.1,clinic.1]'}]
+		mgs = {'medical': {'switch': ['reg1', '']}, 'manual': {'switch': '', 'gen_bus': 'backup'}}
+		self.assertEqual(get_first_nodes_of_mgs(tree, mgs), {'medical': 'clinic', 'manual': 'backup'})
+
+	def test_missing_bus_falls_back_to_immutable_manual_assignments(self):
+		from microgridup_control import get_all_mg_elements
+
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		mgs = {'west': {'switch': 'missing', 'gen_bus': 'backup', 'loads': ('clinic',),
+			'gen_obs_existing': ('battery',)}}
+		self.assertEqual(get_all_mg_elements(path, mgs)['west'], {'backup', 'clinic', 'battery'})

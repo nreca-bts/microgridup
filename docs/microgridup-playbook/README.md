@@ -722,8 +722,9 @@ starts with that file, applies global and meter-specific growth, then adds
 the optional profile to its selected meter. The adjusted `loads.csv` feeds
 the simulations. In Edit, clear the reuse checkbox to remove a saved
 additional profile or upload a replacement. Older projects with only
-adjusted readings open with growth reset to zero. Upload original readings
-to change the growth assumption on those projects.
+adjusted readings open with growth reset to zero and profile reuse off.
+To change those adjustments, upload the original readings. Select reuse
+to add the saved profile to those readings.
 
 ### Overview
 
@@ -774,25 +775,30 @@ support.
 
 ### Interconnection
 
-The Interconnection tab displays quasi-static load-flow simulation
-results for the project under normal (no fault) operations along with a
-hosting capacity analysis for each microgrid. The Interconnection tab
-includes graphics depicting:
+The Interconnection tab shows hourly power flow with the proposed
+microgrids during normal operation. The charts include the following
+measurements where available.
 
-- Generator Output—maximum kW of new uncontrolled generation (i.e.,
-  renewables) that can be interconnected.
+- Generator Output shows generator kW by phase.
 
-- Load Voltage—maximum voltage of critical loads.
+- Load Voltage shows voltage by load and phase, with reference lines
+  at 0.95 and 1.05 per unit.
 
-- Voltage Source Output—confirmation that the timeseries voltages under
-  normal operating conditions are within the ANSI band.
+- Voltage Source Output shows real power in kW by source and phase.
 
-- Tap Position—tap setting on voltage regulators on the circuit. This
-  can be used to verify new generation does not lead to excessive tap
-  changer operation.
+- Tap Position shows regulator settings over time.
 
-- Traditional Hosting Capacity By Bus—total kW capable of
-  interconnection at each bus on the circuit.
+Traditional Hosting Capacity By Bus tests additional generation at one
+load bus at a time on a snapshot of the original circuit. Do not sum
+the bars. Each limit shows the highest passing kW found in that search.
+The color identifies the constraint at the next failing trial or marks
+the test ceiling if no violation was found.
+
+Check the warnings above the table. An existing overload or voltage
+above 1.05 per unit anywhere on the circuit can produce a zero result
+at several buses. The table also flags voltages below 0.95 per unit
+for review. Low voltage alone does not stop the hosting search.
+If a bus could not be solved, its capacity is unknown.
 
 <img src="./media/image13.png"/>
 <caption><p>Figure 3. Screenshot of sample graph from Interconnection tab</p></caption>

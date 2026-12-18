@@ -1,4 +1,4 @@
-import csv, json, math
+import csv, json, math, shlex
 from pathlib import Path
 from types import MappingProxyType
 import networkx as nx
@@ -369,7 +369,18 @@ def raise_for_invalid_switches(MICROGRIDS, omd):
 	'''
 	G, edges_by_name = _circuit_graph(omd)
 	substations = _substation_buses(omd, G)
-	problems = [_switch_problem(mg_name, mg, G, edges_by_name, substations) for mg_name, mg in MICROGRIDS.items()]
+	# The controller receives a bare name and cannot disambiguate a line
+	# and transformer sharing it, even if one branch is normally open.
+	from collections import Counter
+	branches = Counter(ob.get('name') for ob in omd.values() if 'from' in ob and 'to' in ob)
+	problems = []
+	for mg_name, mg in MICROGRIDS.items():
+		switch = _microgrid_switch(mg)
+		if branches[switch] > 1:
+			problems.append(f'Microgrid "{mg_name}": multiple branches share the switch name "{switch}". '
+				'Give the switch a unique name in the circuit.')
+		else:
+			problems.append(_switch_problem(mg_name, mg, G, edges_by_name, substations))
 	_raise_problems('The microgrids can\'t be run as defined:', [problem for problem in problems if problem])
 
 
@@ -520,6 +531,272 @@ def _microgrids_by_load(MICROGRIDS):
 	return microgrids_by_load
 
 
+def _dss_position(value):
+	"""OpenDSS treats quoted and zero-padded terminal and conductor numbers as integers."""
+	return str(value).strip("'\"").lstrip('0') or '0'
+
+
+def _phase_poles(ob, linecodes, previous):
+	"""A later LineCode overrides Phases, including on Lehigh's line 632633."""
+	poles = previous or {'1', '2', '3'}
+	for key, value in ob.items():
+		if key in ('phases', 'linecode'):
+			phases = _dss_position(value) if key == 'phases' else linecodes.get(str(value).strip("'\""))
+			poles = set('1234'[:int(phases)]) if phases in ('1', '2', '3', '4') else {'0'}
+		elif key in ('geometry', 'spacing'):
+			poles = {'0'}  # Unknown conductor count. Require a whole-terminal open.
+	return poles
+
+
+def _winding_fields(number):
+	"""OMD stores the primary in from, then the remaining windings in to, to2, ..."""
+	if number == 1:
+		return 'from', '!FROCODE'
+	end = 'to' if number == 2 else f'to{number - 1}'
+	return end, f'!{end.upper()}CODE'
+
+
+def _transformer_connections(device, edit, selected):
+	"""Apply individual and array winding edits with the same active winding as OpenDSS."""
+	target = edit['!TARGET']
+	count = int(device.get('windings', 2))
+	winding = selected.get(target, count)
+	updates = {}
+	for prop, value in edit.items():
+		if prop == 'wdg':
+			winding = int(value)
+		elif prop == 'bus':
+			updates[winding] = value
+		elif prop in ('buses', 'conns', 'kvs', 'kvas', 'taps', '%rs'):
+			# A winding array leaves the last winding selected for later Bus edits.
+			winding = count
+			if prop == 'buses':
+				buses = shlex.shlex(value.strip('[]() '), posix=True)
+				buses.whitespace += ','
+				buses.whitespace_split = True
+				buses.commenters = ''
+				updates.update(enumerate(buses, 1))
+	selected[target] = winding
+	for number, connection in updates.items():
+		end, code = _winding_fields(number)
+		bus, dot, nodes = connection.partition('.')
+		device = {**device, end: bus, code: dot + nodes}
+	return device
+
+
+def _effective_connections(omd):
+	"""Apply terminal and winding edits in source order without mutating the authored circuit."""
+	result = dict(omd)
+	devices = {}
+	selected = {}
+	for row, ob in omd.items():
+		if ob.get('object') != '!CMD':
+			if 'parent' in ob or ('from' in ob and 'to' in ob):
+				devices[f"{ob.get('object')}.{ob.get('name')}"] = row
+		elif ob.get('name') == 'edit' and ob.get('!TARGET') in devices:
+			target = devices[ob['!TARGET']]
+			device = result[target]
+			if device.get('object') == 'transformer':
+				result[target] = _transformer_connections(device, ob, selected)
+				continue
+			for field, endpoint, code in (('bus1', 'from', '!FROCODE'), ('bus2', 'to', '!TOCODE'),
+					('bus1', 'parent', '!CONNCODE')):
+				if endpoint in device and ob.get(field):
+					bus, dot, nodes = ob[field].partition('.')
+					device = {**device, endpoint: bus, code: dot + nodes}
+					result[target] = device
+	return result
+
+
+def is_enabled_property(kind, key):
+	"""DSS prefix matching depends on the device's property order."""
+	if kind in ('load', 'generator'):
+		return bool(key) and 'enabled'.startswith(key)
+	if kind in ('line', 'transformer', 'storage'):
+		# E alone selects another property, such as EffCurve on storage.
+		return len(key) >= 2 and 'enabled'.startswith(key)
+	return key == 'enabled'
+
+
+def _switch_states(omd):
+	"""Return disconnected rows, first-terminal poles to restore and isolated windings.
+
+	OMF keeps edits and switching commands as separate rows in source order.
+	Track enabled state separately from terminal opens, so enabling a device
+	doesn't close it and closing one end doesn't reconnect an open opposite end.
+	"""
+	branches = {}
+	disabled = set()
+	phase_poles = {}
+	linecodes = {}
+	opened = {}
+	active_terminal = {}
+	for row, ob in omd.items():
+		if ob.get('object') == 'linecode':
+			linecodes[ob['name']] = _dss_position(ob.get('nphases', 3))
+			continue
+		if ob.get('name') == 'edit' and ob.get('!TARGET', '').startswith('linecode.') and 'nphases' in ob:
+			linecodes[ob['!TARGET'].partition('.')[2]] = _dss_position(ob['nphases'])
+			continue
+		if ('from' in ob and 'to' in ob) or ob.get('object') == 'load':
+			branches[f"{ob.get('object')}.{ob.get('name')}"] = row
+			cmd = 'new'
+		elif ob.get('object') == '!CMD' and ob.get('!TARGET') in branches:
+			row = branches[ob['!TARGET']]
+			cmd = ob['name']
+		else:
+			continue
+		branch = omd[row]
+		if cmd in ('new', 'edit'):
+			if branch.get('object') in ('line', 'transformer', 'load'):
+				poles = _phase_poles(ob, linecodes, phase_poles.get(row))
+				if poles != phase_poles.get(row):
+					phase_poles[row] = poles
+					opened.pop((row, '1'), None)
+					opened.pop((row, '2'), None)
+			enabled = next((k for k in reversed(ob) if is_enabled_property(branch.get('object'), k)), None)
+			if enabled:
+				# DSS interprets only Y(es) and T(rue) as true, even for enabled=1.
+				cmd = 'enable' if str(ob[enabled]).strip("'\"").lower().startswith(('y', 't')) else 'disable'
+		if cmd == 'disable':
+			disabled.add(row)
+		elif cmd == 'enable':
+			disabled.discard(row)
+		elif cmd in ('open', 'close'):
+			# OpenDSS consumes terminal and conductor positionally, even with labels.
+			args = [_dss_position(v) for k, v in ob.items() if k not in ('object', 'name', '!TARGET')]
+			# An omitted terminal reuses this branch's most recently selected one.
+			term = args[0] if args else active_terminal.get(row, '1')
+			active_terminal[row] = term
+			cond = args[1] if len(args) > 1 else '0'
+			if term not in ('1', '2') and not (term.isdigit() and f'to{int(term) - 1}' in branch):
+				continue
+			open_poles = opened.setdefault((row, term), set())
+			# Conductor numbers are positions, independent of bus node labels.
+			poles = phase_poles.get(row, {'0'})
+			if cmd == 'open':
+				open_poles.update(poles if cond == '0' else {cond})
+			elif cond == '0' or '0' in poles:
+				open_poles.clear()
+			else:
+				open_poles.discard(cond)
+	restore = {}
+	isolated = {}
+	for (row, term), open_poles in opened.items():
+		poles = phase_poles.get(row, {'0'})
+		branch = omd[row]
+		closed = poles - open_poles
+		if term == '1' and closed != poles and closed:
+			restore[f"{branch['object']}.{branch['name']}"] = sorted(closed)
+		# Each conductor on a line must be closed at both ends. Transformer
+		# windings need not have the same phase mapping, so check each alone.
+		if branch.get('object') == 'line':
+			closed -= opened.get((row, '2' if term == '1' else '1'), set())
+		if not closed:
+			if 'to2' in branch:
+				isolated.setdefault(row, set()).add(int(term))
+			else:
+				disabled.add(row)
+	return disabled, restore, isolated
+
+
+def storage_connections(rows):
+	"""Track storage switches in file order before dispatch collapses the EDIT rows.
+
+	Return unavailable names, partly open names and obsolete switch rows.
+	Include the return conductor when checking for a path through the unit.
+	"""
+	histories = {}
+	for index, row in enumerate(rows):
+		target = row.get('object', '')
+		if target.startswith('storage.battery_'):
+			histories.setdefault(target.partition('.')[2], []).append(index)
+	offline, partial, obsolete = set(), set(), set()
+	for name, commands in histories.items():
+		if not any(rows[i]['!CMD'] == 'open' for i in commands):
+			continue
+		phases, delta, enabled = 3, False, True
+		conductors = 4
+		opened, switches = set(), []
+		for index in commands:
+			row = rows[index]
+			cmd = row['!CMD']
+			if cmd in ('enable', 'disable'):
+				enabled = cmd == 'enable'
+			elif cmd in ('new', 'edit'):
+				for key, value in row.items():
+					if is_enabled_property('storage', key):
+						enabled = str(value).strip("'\"").lower().startswith(('y', 't'))
+					elif key and 'phases'.startswith(key):
+						phases = int(_dss_position(value))
+					elif key and 'conn'.startswith(key):
+						delta = str(value).strip("'\"").lower().startswith(('d', 'll'))
+					else:
+						continue
+					# OpenDSS rebuilds the terminal when the conductor count
+					# changes, including an intermediate change in one EDIT.
+					count = phases if delta and phases == 3 else phases + 1
+					if conductors != count:
+						conductors = count
+						# Replaying an old OPEN can leave a reconnected
+						# unit at full kW despite the new FOLLOW schedule.
+						obsolete.update(switches)
+						switches.clear()
+						opened.clear()
+			elif cmd in ('open', 'close'):
+				args = [_dss_position(v) for k, v in row.items() if k not in ('!CMD', 'object')]
+				if args and args[0] != '1':
+					continue
+				pole = int(args[1]) if len(args) > 1 else 0
+				poles = set(range(1, phases + 1)) if pole == 0 else {pole}
+				if cmd == 'open':
+					opened.update(poles)
+				else:
+					opened.difference_update(poles)
+				switches.append(index)
+		if not enabled or not opened:
+			continue
+		# A partial CLOSE can restore DSS injection even when individual
+		# poles still read open. Warn and keep the exact switching sequence.
+		if conductors - len(opened) < 2 and rows[switches[-1]]['!CMD'] == 'open':
+			offline.add(name)
+		else:
+			partial.add(name)
+	return offline, partial, obsolete
+
+
+def connected_omd(omd):
+	"""Exclude disabled and fully open branches and loads from the static feeder topology."""
+	omd = _effective_connections(omd)
+	disabled, _, isolated = _switch_states(omd)
+	rewired = set()
+	for row, terminals in isolated.items():
+		# A tertiary stays connected to the primary when the secondary
+		# opens. Likewise, opening the primary still couples the other coils.
+		branch = dict(omd[row])
+		active = []
+		number = 1
+		while _winding_fields(number)[0] in branch:
+			end, code = _winding_fields(number)
+			winding = (branch.pop(end), branch.pop(code, ''))
+			if number not in terminals:
+				active.append(winding)
+			number += 1
+		if len(active) < 2:
+			disabled.add(row)
+			continue
+		for number, winding in enumerate(active, 1):
+			end, code = _winding_fields(number)
+			branch[end], branch[code] = winding
+		if 1 in terminals:
+			branch['!PRIMARY_OPEN'] = True
+		omd[row] = branch
+		rewired.add(f"{branch['object']}.{branch['name']}")
+	# Do not replay commands referring to the original winding numbers
+	# if this static graph is passed through validation again.
+	return {row: ob for row, ob in omd.items() if row not in disabled and ob.get('!TARGET') not in rewired}
+
+
 def _circuit_graph(omd):
 	'''
 	Keep each parallel branch as a separate edge. Only buses use bare names.
@@ -532,11 +809,22 @@ def _circuit_graph(omd):
 	'''
 	G = nx.MultiDiGraph()
 	edges_by_name = {}
-	for ob in omd.values():
+	for ob in connected_omd(omd).values():
+		# Keep the physical source even when every outgoing line is open.
+		# A downstream graph root is not a substitute for that source.
+		if ob.get('object') == 'circuit' or (ob.get('object') == 'vsource' and ob.get('parent')):
+			G.add_node(str(ob.get('parent') or 'sourcebus').split('.')[0])
 		if 'from' in ob and 'to' in ob:
 			edge = (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
 			G.add_edge(*edge, key=ob.get('name'))
-			edges_by_name.setdefault(ob.get('name'), edge)
+			if not ob.get('!PRIMARY_OPEN'):
+				edges_by_name.setdefault(ob.get('name'), edge)
+			# Controller actions open terminal 1. The other windings remain
+			# connected, so their links must survive removal of the primary.
+			i = 2
+			while f'to{i}' in ob:
+				G.add_edge(edge[1], str(ob[f'to{i}']).split('.')[0], key=(ob['name'], i))
+				i += 1
 		if 'name' in ob and 'parent' in ob and ob.get('object') in ('load', 'generator', 'storage'):
 			G.add_edge(str(ob['parent']).split('.')[0], (ob['object'], ob['name']))
 	return G, edges_by_name
@@ -544,8 +832,8 @@ def _circuit_graph(omd):
 
 def _substation_buses(omd, G):
 	'''
-	The substation is the bus of the circuit's source. A second source further down the feeder (e.g. behind a normally open tie switch, which the
-	graph shows as closed) has an edge coming in and is skipped. Without a source bus, use the roots of the graph
+	The substation is the bus of the circuit's source. Ignore secondary sources with incoming branches.
+	Without a source bus, use the roots of the graph.
 
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
@@ -555,14 +843,19 @@ def _substation_buses(omd, G):
 	:rtype: set
 	'''
 	substations = set()
+	main = None
 	for ob in omd.values():
-		if ob.get('object') not in ('circuit', 'vsource') or not ob.get('parent'):
-			continue
-		bus = str(ob['parent']).split('.')[0]
-		# The main source remains the substation even if the first feeder
-		# element is written with its terminals reversed.
-		if bus in G and (ob['object'] == 'circuit' or ob.get('name') == 'source' or G.in_degree(bus) == 0):
-			substations.add(bus)
+		if ob.get('object') == 'circuit':
+			main = str(ob.get('parent') or 'sourcebus').split('.')[0]
+		elif ob.get('object') == 'vsource' and ob.get('parent'):
+			bus = str(ob['parent']).split('.')[0]
+			# Edit Vsource.Source moves the circuit's implicit source.
+			if ob.get('name') == 'source':
+				main = bus
+			elif bus in G and G.in_degree(bus) == 0:
+				substations.add(bus)
+	if main in G:
+		substations.add(main)
 	if not substations:
 		substations = {n for n in G.nodes() if G.in_degree(n) == 0 and G.out_degree(n) > 0}
 	return substations
@@ -585,9 +878,15 @@ def _switch_problem(mg_name, mg, G, edges_by_name, substations):
 	'''
 	switch = _microgrid_switch(mg)
 	if switch not in edges_by_name:
-		return f'Microgrid "{mg_name}": the switch "{switch}" is not a line or transformer in the circuit.'
+		return f'Microgrid "{mg_name}": the switch "{switch}" is not a closed, enabled line or transformer in the circuit.'
 	# - Open only this microgrid's switch and see which of its loads can still reach a substation
 	opened = G.to_undirected()
+	# An unrelated switch must not get credit for a meter already cut off by an open branch.
+	before = set().union(*(nx.node_connected_component(opened, s) for s in substations))
+	offline = {load for load in mg.get('loads', []) if ('load', load) not in before}
+	if offline:
+		return (f'Microgrid "{mg_name}": {_name_list(offline)} must be connected to a substation before opening '
+			f'switch "{switch}". Check for missing loads, disabled equipment or open terminals.')
 	opened.remove_edge(*edges_by_name[switch], key=switch)
 	connected = set()
 	for substation in substations:
@@ -637,8 +936,8 @@ def _outage_islands(MICROGRIDS, G, edges_by_name):
 
 def raise_for_invalid_outage_locations(faulted_lines, omd):
 	'''
-	Raise a ValueError if an outage location isn't a line in the circuit. The control simulation opens each outage location with
-	"open object=line.<name>", and OpenDSS stops the whole simulation script at a name that isn't a line
+	Require enabled lines that conduct before the outage. The controller closes
+	each faulted line at restoration, which would energize a normally open tie.
 
 	:param faulted_lines: the names in the user's Outage Location(s) input
 	:type faulted_lines: list or tuple
@@ -647,24 +946,21 @@ def raise_for_invalid_outage_locations(faulted_lines, omd):
 	:rtype: None
 	'''
 	not_lines = _outage_locations_that_are_not_lines(faulted_lines, omd)
-	if len(not_lines) == 1:
-		raise ValueError(f'The Outage Location {_name_list(not_lines)} isn\'t a line in the circuit. Enter the names of lines where a typical outage '
-			'would take place, separated by commas.')
 	if not_lines:
-		raise ValueError(f'The Outage Locations {_name_list(not_lines)} aren\'t lines in the circuit. Enter the names of lines where a typical outage '
-			'would take place, separated by commas.')
+		raise ValueError(f'Outage location(s) {_name_list(not_lines)} are missing, disabled or open. '
+			'Enter active line names separated by commas.')
 
 
 def faulted_lines_in_graph(path_to_dss, faulted_lines):
 	'''
-	Return whether every faulted line name is a line in the DSS file. OpenDSS names aren't case-sensitive, so neither is the match
+	Return whether every faulted line is active in the DSS file. OpenDSS names aren't case-sensitive, so neither is the match
 
 	:param path_to_dss: the path to circuit_plus_mgAll.dss, the circuit with all of the REopt-recommended generation objects added, in which the
 		control simulation opens the outage locations
 	:type path_to_dss: str
 	:param faulted_lines: the names of the lines that the control simulation opens to start the outage (the user's Outage Location input)
 	:type faulted_lines: tuple
-	:return: True if every name in faulted_lines is the name of a line in the circuit, else False
+	:return: True if every name in faulted_lines is the name of an active line in the circuit, else False
 	:rtype: bool
 	'''
 	assert isinstance(path_to_dss, str)
@@ -685,6 +981,7 @@ def get_suggested_outage_locations(path_to_dss):
 	:rtype: list
 	'''
 	omd = dssConvert.dssToOmd(path_to_dss, '', write_out=False)
+	omd = connected_omd(omd)
 	G = _circuit_graph(omd)[0]
 	# - Find the lines between each pair of buses, excluding transformers.
 	lines_by_bus_pair = {}
@@ -716,10 +1013,10 @@ def _outage_locations_that_are_not_lines(faulted_lines, omd):
 	:type faulted_lines: list or tuple
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
-	:return: the names that aren't lines in the circuit. OpenDSS names aren't case-sensitive, so neither is the match
+	:return: the names that aren't active lines in the circuit. OpenDSS names aren't case-sensitive, so neither is the match
 	:rtype: list
 	'''
-	line_names = {str(ob.get('name')).lower() for ob in omd.values() if ob.get('object') == 'line'}
+	line_names = {str(ob.get('name')).lower() for ob in connected_omd(omd).values() if ob.get('object') == 'line'}
 	return [name for name in faulted_lines if str(name).lower() not in line_names]
 
 ######################################################################################################
@@ -753,7 +1050,15 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
 	# read_meter_loads removes the optional leading index only for a complete
 	# 0- or 1-based sequence. A malformed one would otherwise add ~38 GWh.
 	assigned = {str(name).casefold() for mg in MICROGRIDS.values() for name in mg.get('loads', [])}
-	circuit = {str(name).casefold() for name in circuit_loads}
+	# DSS can keep two different loads that case-fold to the same meter
+	# name. One CSV column cannot supply both independently.
+	circuit_names = {}
+	for name in circuit_loads:
+		key = str(name).casefold()
+		previous = circuit_names.setdefault(key, str(name))
+		if previous.lower() != str(name).lower():
+			problems.append(f'The meter names "{previous}" and "{name}" are ambiguous. Use distinct names in the circuit and CSV.')
+	circuit = set(circuit_names)
 	meters = headings[-len(load_df.columns):]
 	if '' in meters:
 		problems.append('Every meter needs a heading. Only a valid leading hour index may have an empty heading.')
@@ -833,7 +1138,7 @@ def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_p
 	elif meter not in load_df.columns:
 		problems.append(f'Its meter "{meter}" isn\'t a column of the load CSV.')
 	try:
-		loadshape_df = pd.read_csv(loadshape_csv_path, header=None)
+		loadshape_df = read_load_csv(loadshape_csv_path, header=None)
 	except Exception as e:
 		problems.append(f'It can\'t be read as a CSV file ({e}).')
 	else:
@@ -867,10 +1172,20 @@ def read_project_loads():
 	return read_meter_loads('loads.csv')
 
 
+def read_load_csv(path, header='infer'):
+	"""Reject binary corruption before pandas truncates a field at a NUL byte."""
+	with open(path, 'rb') as stream:
+		for number, line in enumerate(stream, start=1):
+			if b'\x00' in line:
+				raise ValueError(f'Unexpected NUL byte on line {number}. Export the readings as a UTF-8 CSV.')
+		stream.seek(0)
+		return pd.read_csv(stream, header=header)
+
+
 def read_meter_loads(load_csv_path):
 	'''Return kW columns only. A leading hour index must match the entire sequence, not just its sum.'''
 	try:
-		load_df = pd.read_csv(load_csv_path)
+		load_df = read_load_csv(load_csv_path)
 	except Exception as e:
 		raise ValueError(f"The load CSV can't be read as a CSV file: {e}") from e
 	if not isinstance(load_df.index, pd.RangeIndex):
@@ -886,6 +1201,22 @@ def read_meter_loads(load_csv_path):
 # - The historical outages CSV, which the resilience step reads at the end of the run
 #####################################################################################
 
+def _outage_times(values):
+	"""Parse a historical column without substituting today's date for an event."""
+	clock = r'\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?\s*(?:am|pm)?\s*(?:[a-z]+|[+-]\d{2}(?::?\d{2})?)?'
+	unanchored = values.str.fullmatch(f'now|today|{clock}', case=False)
+	if unanchored.any():
+		raise ValueError(f'Include a calendar date on {_outage_line_list(values, unanchored)}')
+	try:
+		return pd.to_datetime(values)
+	except ValueError:
+		# Pandas can infer a single precision from the first row and reject
+		# a later ISO timestamp with seconds. Keep other date conventions strict.
+		if not values.str.fullmatch(r'\d{4}(?:-\d{1,2}-\d{1,2}|\d{4})(?:[Tt ].*)?').all():
+			raise
+		return pd.to_datetime(values, format='ISO8601')
+
+
 def raise_for_invalid_outages_csv(outages_csv_path):
 	'''
 	Raise a ValueError if the outages CSV would crash the resilience step or make its statistics meaningless: a date that pandas can't read or a
@@ -900,7 +1231,7 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 	times = {}
 	for column in ('Start', 'Finish'):
 		try:
-			times[column] = pd.to_datetime(outages[column])
+			times[column] = _outage_times(outages[column])
 		except (ValueError, TypeError) as e:
 			problems.append(f'The "{column}" column has a value that isn\'t a date and time ({e}).')
 			continue
@@ -924,11 +1255,26 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 	_raise_problems('The outages CSV can\'t be used:', problems)
 
 
-def _outage_aliases(omd, kinds):
-	"""Resolve bare and OpenDSS-qualified names, keeping literal circuit names first."""
-	names = {(ob['object'], str(ob['name']).strip().casefold()) for ob in omd.values() if ob.get('object') in kinds}
-	aliases = {f'{kind}.{name}': name for kind, name in names}
-	aliases.update({name: name for _, name in names})
+def _outage_branches(omd):
+	"""Keep each branch's class and endpoints, including any remaining transformer path."""
+	branches = _effective_connections(omd)
+	branches.update(connected_omd(omd))
+	return {(ob['object'], str(ob['name']).strip().casefold()): (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
+		for ob in branches.values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
+
+
+def _outage_load_aliases(omd):
+	"""Resolve bare and qualified load names, keeping literal circuit names first."""
+	names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
+	aliases = {f'load.{name}': name for name in names}
+	aliases.update({name: name for name in names})
+	return aliases
+
+
+def _outage_component_aliases(branches):
+	"""A line and transformer may have the same name on opposite sides of a switch."""
+	aliases = {f'{kind}.{name}': (kind, name) for kind, name in branches}
+	aliases.update({name: name for _, name in branches})
 	return aliases
 
 
@@ -962,12 +1308,12 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	outages = _read_outages_csv(outages_csv_path)
 	warnings = []
-	load_names = _outage_aliases(omd, ('load',))
+	load_names = _outage_load_aliases(omd)
 	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names, load_names).split()))
 	if duplicates.any():
 		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
 	for column in ('Start', 'Finish'):
-		outages[column] = pd.to_datetime(outages[column])
+		outages[column] = _outage_times(outages[column])
 	mismatched = _replay_minutes(outages) != outages['Duration_min']
 	if mismatched.any():
 		warnings.append(f'Outages CSV: "Duration_min" differs from "Start" to "Finish" by at least one second on '
@@ -979,41 +1325,63 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which aren\'t loads in the circuit, so the '
 			'resilience results count them as noncritical loads outside every microgrid. Meter names must match the circuit\'s load names and be '
 			'separated by spaces.')
-	component_names = _outage_aliases(omd, ('line', 'transformer'))
+	branches = _outage_branches(omd)
+	component_names = _outage_component_aliases(branches)
+	from collections import Counter
+	counts = Counter(name for _, name in branches)
+	ambiguous = {name for name in outages['ComponentAff'] if counts[name.casefold()] > 1}
+	if ambiguous:
+		warnings.append(f'Outages CSV: multiple branches share these names in "ComponentAff": {_name_list(ambiguous)}. '
+			'Specify the class, e.g. Line.001 or Transformer.001. A bare name is treated as internal if any match is internal.')
 	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
-		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t lines or transformers in the '
+		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t branches in the '
 			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for critical microgrid loads.')
 	return warnings
 
 
 def _read_outages_csv(outages_csv_path):
-	'''
-	:param outages_csv_path: the path to the outages CSV
-	:type outages_csv_path: str
-	:return: the outages
-	:rtype: DataFrame
-	:raises ValueError: if pandas can't read it, it lacks a column that microgridup_resilience.main() reads by name, or it has no outages
-	'''
-	required_columns = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+	"""Read required columns by name without silently changing meter IDs or event counts."""
+	required = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+	# Pandas renames duplicate headings and pads short rows. Inspect raw records
+	# so an omitted field cannot become an explicit outage with zero meters.
+	# Python 3.10's csv reader rejects NULs before returning a record.
+	# Inspect physical lines first so every runtime identifies the bad line.
+	def checked_lines(stream):
+		for number, line in enumerate(stream, start=1):
+			if '\x00' in line:
+				raise ValueError(f'The outages CSV has a null byte on line {number}.')
+			yield line
+
+	records = []
 	try:
-		# IDs are text, even in all-numeric columns. Preserve leading zeros and valid names such as "NA".
-		# Preserve compact dates like 20200101 as text. Pandas treats integers as nanoseconds since 1970.
-		outages = pd.read_csv(outages_csv_path, dtype={'Duration_min': str}, converters={
-			name: str.strip for name in ('ComponentAff', 'Meters Affected', 'Start', 'Finish')})
-	except Exception as e:
-		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}')
-	missing_columns = [column for column in required_columns if column not in outages.columns]
-	if missing_columns:
-		noun = 'column' if len(missing_columns) == 1 else 'columns'
-		raise ValueError(f'The outages CSV lacks the {noun} {_name_list(missing_columns)}. Its header must be: {",".join(required_columns)}')
-	if outages.empty:
+		with open(outages_csv_path, encoding='utf-8-sig', newline='') as stream:
+			reader = csv.reader(checked_lines(stream), strict=True)
+			rows = (row for row in reader if len(row) > 1 or (row and row[0].strip()))
+			header = [name.strip() for name in next(rows, [])]
+			missing = [name for name in required if name not in header]
+			if missing:
+				noun = 'column' if len(missing) == 1 else 'columns'
+				raise ValueError(f'The outages CSV lacks the {noun} {_name_list(missing)}. Its header must be: {",".join(required)}')
+			duplicates = [name for name in required if header.count(name) > 1]
+			if duplicates:
+				raise ValueError(f'The outages CSV has duplicate headings for {_name_list(duplicates)}.')
+			positions = [header.index(name) for name in required]
+			for row in rows:
+				if len(row) > len(header):
+					raise ValueError(f'The outages CSV has more fields than its header on line {reader.line_num}. Separate meter names with spaces.')
+				if len(row) <= max(positions):
+					absent = [name for name in required if name not in header[:len(row)]]
+					raise ValueError(f'The outages CSV is incomplete on line {reader.line_num}. Missing {_name_list(absent)}.')
+				# Keep numeric IDs, literal "NA" and compact dates as text.
+				records.append([row[i].strip() for i in positions])
+	except (OSError, csv.Error, UnicodeError) as e:
+		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}') from e
+	if not records:
 		raise ValueError('The outages CSV has a header but no outages.')
-	if not isinstance(outages.index, pd.RangeIndex):
-		# Otherwise pandas silently promotes the leading fields to an index and shifts the remaining columns.
-		raise ValueError('The outages CSV has more fields than its header. Separate meter names with spaces.')
+	outages = pd.DataFrame(records, columns=required)
 	outages['Duration_min'] = pd.to_numeric(outages['Duration_min'], errors='coerce')
-	return outages[required_columns]
+	return outages
 
 
 def _outage_line_list(outages, mask):
@@ -1076,6 +1444,11 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 	'''
 	problems = []
 	for label, inputs in _rate_inputs_by_run(REOPT_INPUTS, MICROGRIDS):
+		try:
+			if not math.isfinite(float(inputs.get('wholesaleCost', 0))):
+				raise ValueError
+		except (TypeError, ValueError, OverflowError):
+			problems.append(f'{label}: the Exported Power Cost ($/kWh) must be a finite number.')
 		rate_text = _custom_rate_text(inputs)
 		# - A custom rate replaces the energy and demand costs
 		if rate_text.strip() != '':
@@ -1087,8 +1460,10 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 		try:
 			energy_cost = float(inputs.get('energyCost'))
 			demand_cost = float(inputs.get('demandCost'))
-		except (TypeError, ValueError):
-			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) must be numbers.')
+			if not (math.isfinite(energy_cost) and math.isfinite(demand_cost)):
+				raise ValueError
+		except (TypeError, ValueError, OverflowError):
+			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) must be finite numbers.')
 			continue
 		if energy_cost == 0 and demand_cost == 0:
 			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) are both 0, so the bill without a microgrid is $0, and omf\'s '
@@ -1379,7 +1754,7 @@ def _rate_inputs_by_run(REOPT_INPUTS, MICROGRIDS):
 		each microgrid that overrides the rate
 	:rtype: list
 	'''
-	rate_keys = ('urdbResponse', 'energyCost', 'demandCost')
+	rate_keys = ('urdbResponse', 'energyCost', 'demandCost', 'wholesaleCost')
 	runs = [('The project\'s rate', dict(REOPT_INPUTS))]
 	for mg_name, mg in MICROGRIDS.items():
 		overrides = mg.get('parameter_overrides', {}).get('reopt_inputs', {})
@@ -1395,8 +1770,12 @@ def _custom_rate_text(inputs):
 	:return: the run's custom URDB rate as JSON text, or '' if it has none
 	:rtype: str
 	'''
-	rate_text = inputs.get('urdbResponse') or ''
-	return rate_text if isinstance(rate_text, str) else json.dumps(rate_text)
+	rate = inputs.get('urdbResponse')
+	if rate is None:
+		return ''
+	# Python callers may pass a parsed rate. After get_immutable_dict its
+	# nested tier objects are mapping proxies, not JSON-serializable dicts.
+	return rate if isinstance(rate, str) else json.dumps(rate, default=dict)
 
 
 #########################################################################################################################################################
@@ -1459,6 +1838,12 @@ def get_input_warnings(data):
 	'''
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	warnings = get_outside_load_warnings(data['MICROGRIDS'], omd) + get_no_critical_load_warnings(data['MICROGRIDS'], data['CRITICAL_LOADS'])
+	partial = set()
+	if any(ob.get('name') == 'open' and ob.get('!TARGET', '').startswith('storage.battery_') for ob in omd.values()):
+		_, partial, _ = storage_connections(dssConvert.dssToTree(data['BASE_DSS']))
+	if partial:
+		warnings.append(f'Storage terminals are partly open on {_name_list(partial)}. '
+			'REopt uses the full nameplate rating. Check the open phases before relying on this dispatch.')
 	if data['OUTAGE_CSV']:
 		warnings += get_outages_csv_warnings(data['OUTAGE_CSV'], omd)
 	return warnings + get_rate_warnings(data['REOPT_INPUTS'], data['MICROGRIDS'])

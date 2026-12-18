@@ -41,7 +41,10 @@ def write_solved_profiles(directory):
 		Generator=dict(size_kw=size, electric_to_load_series_kw=dispatch, electric_to_grid_series_kw=zeros,
 			electric_to_storage_series_kw=zeros, annual_fuel_consumption_gal=fuel))
 	outputs = dict(solverStatus1='optimal', totalCost1=42, load1=normal,
-		sizeDiesel1=size, powerDiesel1=dispatch, fuelUsedDiesel1=fuel)
+		sizeDiesel1=size, powerDiesel1=dispatch, fuelUsedDiesel1=fuel,
+		sizePVExisting1=inputs['solarExisting'], sizeDieselExisting1=inputs['genExisting'],
+		windExisting1=inputs['windExisting'], batteryKwExisting1=inputs.get('batteryKwExisting', 0),
+		batteryKwhExisting1=inputs.get('batteryKwhExisting', 0))
 	results['Financial'].update(lcc_bau=40, npv=-2, initial_capital_costs=11,
 		initial_capital_costs_after_incentives=9, year_one_om_costs_before_tax=1.2)
 	results['ElectricTariff'] = dict(lifecycle_demand_cost_after_tax_bau=10, lifecycle_demand_cost_after_tax=5,

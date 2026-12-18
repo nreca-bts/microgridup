@@ -26,22 +26,6 @@ class CycleDetectedError(Exception):
 class InsufficientBranchPointsError(Exception):
 	'''Used by nx_group_branch() and passed to GUI to be caught by custom Flask errorhandler.'''
 
-def detect_cycle_dfs(G, node, visited, stack, cycle_nodes):
-	'''Used by topological_sort function to identify cycles using dfs.'''
-	if node in stack: # Cycle detected.
-		cycle_start_index = stack.index(node)
-		cycle_nodes.extend(stack[cycle_start_index:])
-		return True
-	if node in visited:
-		return False # In the event that a node has multiple parents.
-	visited.add(node)
-	stack.append(node)
-	for child in G[node]:
-		if detect_cycle_dfs(G, child, visited, stack, cycle_nodes):
-			return True
-	stack.pop()
-	return False
-
 def topological_sort(G):
 	'''Standardizes topological sort across networkx versions.'''
 	in_degree = {node: 0 for node in G}
@@ -50,13 +34,6 @@ def topological_sort(G):
 			in_degree[child] += 1
 	queue = deque([node for node in in_degree if in_degree[node] == 0])
 	result = []
-	visited = set()
-	stack = []
-	cycle_nodes = []
-	for node in G:
-		if node not in visited:
-			if detect_cycle_dfs(G, node, visited, stack, cycle_nodes):
-				raise CycleDetectedError(f'Graph contains a cycle: {cycle_nodes}')
 	while queue:
 		node = queue.popleft()
 		result.append(node)
@@ -65,7 +42,10 @@ def topological_sort(G):
 			if in_degree[child] == 0:
 				queue.append(child)
 	if len(result) != len(G):
-		raise CycleDetectedError('Graph contains a cycle, but it could not be fully identified')
+		# Only trace a cycle if sorting actually found one. Both walks are
+		# iterative so even a long radial feeder fits on the Python stack.
+		cycle_nodes = [edge[0] for edge in nx.find_cycle(G)]
+		raise CycleDetectedError(f'Graph contains a cycle: {cycle_nodes}')
 	return result
 
 def remove_loops(G):
@@ -90,6 +70,37 @@ def remove_loops(G):
 			# G.remove_edge(parents[0],node)
 	return H
 
+def partition_omd(omd):
+	"""Separate buses from same-named devices for OMF's bare-name graph only."""
+	buses = {ob['name'] for ob in omd.values() if ob.get('object') == 'bus'}
+	devices = {ob['name'] for ob in omd.values()
+		if 'parent' in ob and ob.get('object') not in ('circuit', 'vsource') and 'name' in ob}
+	overlap = buses & devices
+	if not overlap:
+		return omd
+	# Keep device names unchanged for user pairings. Restore real bus names
+	# when inferring the generation bus, before electrical validation.
+	used = {ob.get('name') for ob in omd.values()}
+	aliases = {}
+	for name in sorted(overlap):
+		alias = '__bus_' + name
+		while alias in used:
+			alias = '_' + alias
+		used.add(alias)
+		aliases[name] = alias
+	result = {}
+	for key, ob in omd.items():
+		row = dict(ob)
+		if ob.get('object') == 'bus' and ob['name'] in aliases:
+			row['!BUS_NAME'] = ob['name']
+			row['name'] = aliases[ob['name']]
+		for field in ob:
+			if field in ('from', 'to', 'parent') or (field.startswith('to') and field[2:].isdigit()):
+				row[field] = aliases.get(ob[field], ob[field])
+		result[key] = row
+	return result
+
+
 def get_object_type_from_omd(node_name, omd):
 	'''Get object type from omd given name. Helper to branch and bottom up algorithms.'''
 	for key in omd:
@@ -100,9 +111,17 @@ def get_object_type_from_omd(node_name, omd):
 def get_bus_nodes(G, omd):
 	'''Get all bus nodes excluding the root node (precautionary, since root node tends to be a substation). Helper to branch and bottom up algorithms.'''
 	tree_root = list(topological_sort(G))[0]
-	subgraph = set(G.nodes()) - {tree_root}
-	bus_nodes = set(node for node in subgraph if get_object_type_from_omd(node, omd) == 'bus')
-	return bus_nodes
+	# DSS names are scoped by class. A line can have its receiving bus's
+	# name and can appear before that bus in the converted circuit.
+	buses = {ob.get('name') for ob in omd.values() if ob.get('object') == 'bus'}
+	return buses.intersection(G) - {tree_root}
+
+
+def _bare_nodes(omd):
+	"""A spur made up only of buses or regulator controls cannot be an island."""
+	nodes = {ob.get('name') for ob in omd.values() if ob.get('object') in ('bus', 'regcontrol')}
+	devices = {ob.get('name') for ob in omd.values() if ob.get('object') in ('load', 'generator', 'storage')}
+	return nodes - devices
 
 def only_child(G, mgs):
 	'''Repeatedly adds parents to mgs defaultdict if parents do not have other children. Helper to bottom up and critical load algorithms.'''
@@ -141,7 +160,7 @@ def loop_avoider(G, mgs):
 		mgs[parents[1]].extend([])
 		if isKey:
 			del mgs[node]
-		new_keys = [x for x in topological_sort(G) if x in list(mgs.keys())] 
+		new_keys = [x for x in topological_sort(G) if x in mgs]
 		for k in new_keys:
 			if k in lca_succs:
 				vals = mgs[k]
@@ -156,7 +175,7 @@ def loop_avoider(G, mgs):
 				del mgs[k]
 
 	# If a node has multiple parents, must find lowest common ancestor and make this node new key in mgs.
-	keys = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	keys = [x for x in topological_sort(G) if x in mgs]
 	for key in keys:
 		parents = list(G.predecessors(key))
 		if len(parents) > 1:
@@ -202,8 +221,8 @@ def nx_group_branch(G, i_branch=0, omd={}):
 		first_branch = new_bbl[i_branch]
 	succs = list(G.successors(first_branch))
 	parts = [list(nx.algorithms.traversal.depth_first_search.dfs_tree(G, x).nodes()) for x in succs]
-	parts_no_regcontrol_mgs = [part for part in parts if not (len(part) == 1 and get_object_type_from_omd(part[0], omd) == 'regcontrol')] # regcontrol objects should not be their own microgrids alone.
-	return parts_no_regcontrol_mgs
+	bare = _bare_nodes(omd)
+	return [part for part in parts if not bare.issuperset(part)]
 
 def branch_recursively(G, branch_points, tree_root, subgraph, grouped_nodes):
 	'''Helper to new_nx_group_branch().'''
@@ -240,7 +259,7 @@ def new_nx_group_branch(G, mg_quantity, omd={}):
 
 def relatable_siblings(G, mgs, bus_nodes):
 	'''Merges neighboring microgrids in mgs defaultdict if all children of a node are buses and keys in mgs defaultdict. Helper to bottom up algorithm.'''
-	items = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	items = [x for x in topological_sort(G) if x in mgs]
 	for key in items:
 		if key not in mgs:
 			continue
@@ -291,7 +310,9 @@ def nx_bottom_up_branch(G, num_mgs=3, large_or_small='large', omd={}, cannot_be_
 		mgs = loop_avoider(G, mgs)
 		mgs = relatable_siblings(G, mgs, bus_nodes)
 		mgs = only_child(G, mgs)
-		if len(mgs) < num_mgs:
+		# Combining sibling feeders through their source removes the
+		# last available switch. Keep the preceding partition instead.
+		if len(mgs) < num_mgs or any(G.in_degree(node) == 0 for node in mgs):
 			break
 		for key in sorted(mgs): 
 			parts[counter].append([key])
@@ -299,7 +320,14 @@ def nx_bottom_up_branch(G, num_mgs=3, large_or_small='large', omd={}, cannot_be_
 		counter += 1
 		if len(mgs) == num_mgs and large_or_small == 'small':
 			break
-	return parts[len(parts)-1]
+	# Bare line ends take part in merging but cannot be islands on
+	# their own. Count only populated groups against the requested minimum.
+	bare = _bare_nodes(omd)
+	for level in reversed(parts):
+		groups = [group for group in parts[level] if not bare.issuperset(group)]
+		if level == 0 or len(groups) >= num_mgs:
+			return groups
+	return []
 
 def merge_mgs(G, mgs):
 	'''
@@ -309,7 +337,7 @@ def merge_mgs(G, mgs):
 	Check to see if parent is parent of other most ancestral node in a microgrid. If so, annex parent and merge microgrids.
 	Check to see if parent has no successors in any other mg. If so, annex parent.
 	'''
-	items = [x for x in topological_sort(G) if x in list(mgs.keys())]
+	items = [x for x in topological_sort(G) if x in mgs]
 	for k in items:
 		if k not in mgs.keys():
 			continue
@@ -319,9 +347,6 @@ def merge_mgs(G, mgs):
 		parent = parent[0]
 		inValues = [key for key, value in mgs.items() if parent in value]
 		otherParent = [key for key, value in mgs.items() if list(G.predecessors(key)) == [parent] and key != k]
-		otherKeys = [key for key, value in mgs.items() if key in list(nx.nodes(nx.dfs_tree(G, parent))) and key != k]
-		otherValues = [key for key, value in mgs.items() if (set(value) & set(list(nx.nodes(nx.dfs_tree(G, parent))))) and key != k]
-		otherMgs = otherKeys + otherValues
 		if parent in mgs.keys() or inValues:
 			# If the parent is already in a microgrid, merge with existing microgrid.
 			if inValues: 
@@ -340,8 +365,13 @@ def merge_mgs(G, mgs):
 			mgs[parent].extend(mgs[otherParent[0]])
 			del mgs[k]
 			del mgs[otherParent[0]]
-		elif not otherMgs:
-			# Else if parent has no successors in any other microgrid, annex parent.
+		else:
+			# Annex only if no other group lies below this parent. Traverse
+			# the feeder once, rather than twice for every candidate group.
+			downstream = nx.descendants(G, parent)
+			if any(key != k and (key in downstream or not downstream.isdisjoint(nodes))
+					for key, nodes in mgs.items()):
+				continue
 			mgs[parent].append(k)
 			mgs[parent].extend(mgs[k])
 			del mgs[k]
@@ -350,7 +380,8 @@ def merge_mgs(G, mgs):
 def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large'):
 	'''Form all microgrid combinations prioritizing only critical loads and single points of connection.'''
 	# Find all critical loads. They get a microgrid each. Output.
-	critical_nodes = [[x] for x in G.nodes() if x in criticalLoads]
+	critical = {str(load).casefold() for load in criticalLoads}
+	critical_nodes = [[x] for x in G.nodes() if str(x).casefold() in critical]
 	try:
 		top_down = list(topological_sort(G))
 	except CycleDetectedError:
@@ -370,7 +401,9 @@ def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large')
 		mgs = loop_avoider(G, mgs)
 		mgs = merge_mgs(G, mgs)
 		mgs = only_child(G, mgs)
-		if len(mgs) < num_mgs:
+		# Combining sibling feeders through their source removes the
+		# last available switch. Keep the preceding partition instead.
+		if len(mgs) < num_mgs or any(G.in_degree(node) == 0 for node in mgs):
 			break
 		for key in mgs:
 			parts[counter].append([key])
@@ -378,7 +411,21 @@ def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large')
 		counter += 1
 		if len(mgs) == num_mgs and large_or_small == 'small':
 			break
-	return parts[len(parts)-1]
+	# If the requested count prevented the first merge, multiple critical
+	# meters at one bus can still be singleton groups. All use the same
+	# upstream switch. Keep only one island there and let the existing
+	# count warning report the shortfall.
+	groups = []
+	by_bus = {}
+	for group in parts[len(parts)-1]:
+		if len(group) == 1 and G.in_degree(group[0]) == 1 and G.out_degree(group[0]) == 0:
+			bus = next(G.predecessors(group[0]))
+			if bus in by_bus:
+				by_bus[bus].extend(group)
+				continue
+			by_bus[bus] = group
+		groups.append(group)
+	return groups
 
 def _ordered_pairings(pairings):
 	"""Groups are positional downstream. A gap would shift names, switches and overrides."""
@@ -428,8 +475,11 @@ def manual(pairings, gen_obs_existing):
 
 def get_all_trees(F):
 	'''A function to get all trees in a forest. Used when forming mg_groups.'''
-	list_of_trees = list(nx.weakly_connected_components(F))
-	return [F.subgraph(tree) for tree in list_of_trees]
+	# A small induced subgraph can iterate over the component set rather
+	# than the feeder's insertion order. Preserve that order for every
+	# connected feeder, even if only the preview removed isolated objects.
+	return [nx.subgraph_view(F, filter_node=nodes.__contains__) if len(nodes) > 1 else F.subgraph(nodes)
+		for nodes in nx.weakly_connected_components(F)]
 
 def form_mg_groups(G, CRITICAL_LOADS, algo, algo_params={}):
 	'''
@@ -474,9 +524,22 @@ def nx_out_edges(G, sub_nodes):
 	out_edges.sort()
 	return out_edges
 
+def _receiving_buses(ob):
+	"""All buses behind terminal 1, including additional transformer windings."""
+	if ob.get('!PRIMARY_OPEN'):
+		return []
+	if 'to' in ob:
+		buses = [ob['to']]
+		while f'to{len(buses) + 1}' in ob:
+			buses.append(ob[f'to{len(buses) + 1}'])
+		return buses
+	buses = _parse_bus_field(ob.get('bus2') or ob.get('buses') or ob.get('bus'))
+	return buses[1:] if len(buses) > 1 else buses
+
+
 def get_edge_name(fr, to, omd_list):
 	'''Get an edge name using (fr,to) in the omd_list. Helper to form_microgrids().'''
-	edges = [ob.get('name') for ob in omd_list if ob.get('from') == fr and ob.get('to') == to]
+	edges = [ob.get('name') for ob in omd_list if ob.get('from') == fr and to in _receiving_buses(ob)]
 	if len(edges) > 0:
 		return edges[0]
 	# When the group starts with a load or DER, the graph edge to the
@@ -485,9 +548,7 @@ def get_edge_name(fr, to, omd_list):
 		kind, _, name = ob.get('object', '').partition('.')
 		if kind not in ('line', 'transformer'):
 			continue
-		# OMD uses from/to. DSS uses bus2 or the second winding in buses.
-		buses = _parse_bus_field(ob.get('to') or ob.get('bus2') or ob.get('buses') or ob.get('bus'))
-		if buses and fr == (buses[1] if len(buses) > 1 else buses[0]):
+		if fr in _receiving_buses(ob):
 			return ob.get('name') or name
 	# If still not found, raise error.
 	raise SwitchNotFoundError(f'Selected partitioning method produced invalid results. No valid switch found between {fr} and {to}. Please change partitioning parameter(s).')
@@ -498,6 +559,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 	Optional parameters switch and gen_bus may be supplied when loadGrouping or manual partitioning is used.
 	'''
 	omd_list = list(omd.values())
+	bus_names = {ob['name']: ob['!BUS_NAME'] for ob in omd_list if '!BUS_NAME' in ob}
 	all_mgs = [
 		(M_ID, MG_GROUP, MG_GROUP[0], nx_out_edges(G, MG_GROUP))
 		for (M_ID, MG_GROUP) in enumerate([list(x) for x in MG_GROUPS])
@@ -543,6 +605,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 			else:
 				# Fallback to TREE_ROOT (sometimes problematic).
 				this_gen_bus = TREE_ROOT
+			this_gen_bus = bus_names.get(this_gen_bus, this_gen_bus)
 		# MICROGRIDS[f'mg{M_ID}'] = {
 		MICROGRIDS[mg_name] = {
 			'loads': [ob.get('name') for ob in omd_list if ob.get('name') in MG_GROUP and ob.get('object') == 'load'],

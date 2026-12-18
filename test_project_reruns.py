@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -44,6 +45,47 @@ class RerunTests(unittest.TestCase):
 		Path('allInputData.json').write_text(json.dumps(self.data))
 		Path('additional_loadshape.csv').write_text('5\n' * 8760)
 
+	def test_relative_uploads_override_stale_project_files_before_growth(self):
+		# Exercise real copying, validation and growth, stopping before hosting and REopt.
+		uploads = self.root / 'uploads'
+		os.chdir(uploads)
+		files = {
+			'circuit.dss': ('clear\nnew circuit.test basekv=12.47 bus1=src\nnew line.f bus1=src bus2=site\n'
+				'new load.school bus1=site kw=100 kv=12.47\nmakebuslist\nsetbusxy bus=src x=-71 y=42\n'
+				'setbusxy bus=site x=-71.01 y=42\nset voltagebases=[12.47]\ncalcvoltagebases\n'),
+			'loads.csv': 'school\n' + '100\n' * 8760,
+			'outages.csv': 'ComponentAff,Start,Finish,Duration_min,Meters Affected\nf,2024-01-01,2024-01-02,1440,school\n',
+			'additional_loadshape.csv': '5\n' * 8760
+		}
+		island = dict(gen_bus='site', loads=['school'], switch='f', gen_obs_existing=[], parameter_overrides={'reopt_inputs': {}})
+		data = dict(MODEL_DIR='load', BASE_DSS='circuit.dss', LOAD_CSV='loads.csv', OUTAGE_CSV='outages.csv',
+			ADDITIONAL_LOADSHAPE_CSV='additional_loadshape.csv', ADDITIONAL_LOADSHAPE_METER='school',
+			QSTS_STEPS=24, FAULTED_LINES=[], CRITICAL_LOADS=['school'], DESCRIPTION='', MICROGRIDS={'mg': island},
+			singlePhaseRelayCost=0, threePhaseRelayCost=0, REOPT_INPUTS={'energyCost': .12, 'demandCost': 0},
+			LOAD_GROWTH_PERCENT=10, LOAD_GROWTH_SPECIFIC={})
+		self.addCleanup(logging.getLogger().setLevel, logging.getLogger().level)
+		for mode in ('fresh', 'replacement', 'reuse'):
+			with self.subTest(mode=mode):
+				for name, content in files.items():
+					if mode == 'fresh':
+						Path(name).write_text(content)
+					elif mode == 'replacement':
+						(self.folder / name).write_text('stale')
+					else:
+						Path(name).unlink()
+				if mode == 'replacement':
+					Path('loads.csv').write_text('school\n' + '200\n' * 8760)
+				with patch.object(mgu.microgridup_hosting_cap, 'run_hosting_capacity', side_effect=SystemExit('validated')):
+					with self.assertRaisesRegex(SystemExit, 'validated'):
+						mgu.main(data)
+				self.assertEqual(Path.cwd(), uploads)
+				self.assertEqual(data['LOAD_CSV'], 'loads.csv')
+				for name in ('circuit.dss', 'outages.csv', 'additional_loadshape.csv'):
+					self.assertEqual((self.folder / name).read_text(), files[name])
+				expected = 100 if mode == 'fresh' else 200
+				self.assertEqual(pd.read_csv(self.folder / 'loads_original.csv').iloc[0, 0], expected)
+				self.assertAlmostEqual(pd.read_csv(self.folder / 'loads.csv').iloc[0, 0], expected * 1.1 + 5)
+
 	def test_upload_reuse_and_replacement(self):
 		source = self.root / 'upload.csv'
 		source.write_text('634a_data_center\n' + '100\n' * 8760)
@@ -67,6 +109,30 @@ class RerunTests(unittest.TestCase):
 		self.assertEqual(form['LOAD_GROWTH_PERCENT'], 0)
 		self.assertEqual(form['LOAD_GROWTH_SPECIFIC'], {})
 		self.assertEqual(json.loads(Path('allInputData.json').read_text())['LOAD_GROWTH_PERCENT'], 10)
+
+	def test_additional_profile_defaults_to_reuse_only_with_original_readings(self):
+		for original, growth in ((False, 0), (False, 10), (True, 0), (True, 10)):
+			with self.subTest(original=original, growth=growth):
+				Path('loads_original.csv').unlink(missing_ok=True)
+				source = self.folder / ('loads_original.csv' if original else 'loads.csv')
+				expected = 100 + growth + 5
+				source.write_text('634a_data_center\n' + f'{100 if original else expected}\n' * 8760)
+				self.data.update(LOAD_CSV=str(source), LOAD_GROWTH_PERCENT=growth)
+				Path('allInputData.json').write_text(json.dumps(self.data))
+				with patch.object(gui, 'render_template', wraps=gui.render_template) as render:
+					page = self.client.get('/edit/load').get_data(as_text=True)
+				form = render.call_args.kwargs['in_data']
+				checkbox = re.search(r'<input[^>]+name="ADDITIONAL_LOADSHAPE_NAME"[^>]*>', page)
+				self.assertIsNotNone(checkbox)
+				checked = 'checked' in checkbox.group()
+				post = {'ADDITIONAL_LOADSHAPE_NAME': 'additional_loadshape.csv'} if checked else {}
+				with gui.app.test_request_context('/run', method='POST', data=post):
+					profile = gui._additional_profile(str(self.folder), 'load', request)
+				mgu._prepare_load_files(str(source), str(self.folder), self.logger)
+				design.apply_load_growth(dict(form, ADDITIONAL_LOADSHAPE_CSV=profile), self.logger)
+				self.assertAlmostEqual(pd.read_csv('loads.csv').iloc[0, 0], expected)
+				self.assertEqual(checked, original)
+				self.assertEqual(json.loads(Path('allInputData.json').read_text()), self.data)
 
 	def test_optional_profile_reuse_clear_and_replace(self):
 		def profile(data):

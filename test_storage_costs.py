@@ -61,6 +61,39 @@ class StorageReportTest(unittest.TestCase):
 		self.assertEqual(row['CapEx after Tax Incentives ($)'], 4785216 - credit * 0.75)
 		self.assertEqual(row['Net Present Value ($)'], -203319 + credit * 0.75)
 
+	def test_missing_output_prices_preserve_fractional_reuse_credits(self):
+		# OMF copies these input prices into the output when it reports each technology.
+		(self.reopt / 'allInputData.json').write_text(json.dumps(dict(
+			batteryPowerCost='805.75', batteryCapacityCost='419.25', windCost='950.50',
+			batteryItcPercent='.25', windItcPercent='.3')))
+		output = dict(initial_capital_costs1=50000, initial_capital_costs_after_incentives1=40000)
+		battery = 12.75 * 805.75 + 31.25 * 419.25
+		wind = 4.25 * 950.50
+		gross, net = hosting._existing_generation_credits(str(self.reopt), output, 12.75, 31.25, 4.25)
+		self.assertAlmostEqual(gross, battery + wind)
+		self.assertAlmostEqual(net, battery * .75 + wind * .7)
+		# A reported zero is a price. Only missing fields use the input fallback.
+		output.update(batteryPowerCost1=0, windCost1=0, batteryItcFraction1=0)
+		gross, net = hosting._existing_generation_credits(str(self.reopt), output, 12.75, 31.25, 4.25)
+		self.assertAlmostEqual(gross, 31.25 * 419.25)
+		self.assertAlmostEqual(net, gross)
+
+	def test_missing_battery_prices_use_solver_tax_treatment_when_available(self):
+		(self.reopt / 'allInputData.json').write_text(json.dumps(dict(
+			batteryPowerCost=800, batteryCapacityCost=400, batteryItcPercent=.2)))
+		storage = dict(net_present_cost_per_kw=701, net_present_cost_per_kwh=321,
+			inverter_replacement_year=10, battery_replacement_year=10)
+		scenario = dict(financial=dict(analysis_years=10), storage={'attr': {'ElectricStorage': storage}})
+		(self.reopt / 'REoptInputs.json').write_text(json.dumps({'s': scenario}))
+		output = dict(initial_capital_costs1=50000, initial_capital_costs_after_incentives1=40000,
+			powerBattery1=10, capacityBattery1=30, batteryKwExisting1=20, batteryKwhExisting1=80, savings1=-18000)
+		sizes = hosting._get_gen_ob_from_reopt(str(self.reopt), output)
+		estimate = hosting._generation_financials(str(self.reopt), output, sizes)
+		net_credit = 10 * 701 + 30 * 321
+		self.assertEqual(estimate['CapEx ($)'], 50000 - 10 * 800 - 30 * 400)
+		self.assertEqual(estimate['CapEx after Tax Incentives ($)'], 40000 - net_credit)
+		self.assertEqual(estimate['Net Present Value ($)'], -18000 + net_credit)
+
 	def test_credit_excludes_replacements_and_fixed_costs(self):
 		# Inverter replacement is inside the horizon. Battery replacement is at the horizon.
 		scenario = {

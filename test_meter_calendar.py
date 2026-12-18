@@ -69,6 +69,41 @@ class MeterCalendarTests(unittest.TestCase):
 		loads.to_csv(self.csv, index=False)
 		validation.raise_for_invalid_run_inputs(data)
 
+	def test_critical_meter_uses_the_same_alias_for_validation_and_sizing(self):
+		islands = {'west': {'loads': ['straße', '004']}}
+		data = microgridup.get_immutable_dict({'MICROGRIDS': islands, 'CRITICAL_LOADS': ['STRASSE']})
+		validation.raise_for_unassigned_critical_loads(islands, data['CRITICAL_LOADS'])
+		Path('loads.csv').write_text('straße,004\n' + '20,1\n' * 8759 + '60,1\n')
+		validation.raise_for_invalid_loads_csv('loads.csv', islands)
+		Path('allInputData.json').write_text('{}')
+		design._set_allinputdata_load_shape_parameters(data, 'west', '.', logging.getLogger(__name__))
+		design._set_allinputdata_outage_parameters('.', 24)
+		np.testing.assert_array_equal(np.loadtxt('criticalLoadShape.csv'), [20] * 8759 + [60])
+		self.assertEqual(json.loads(Path('allInputData.json').read_text())['outage_start_hour'], 8737)
+
+	def test_meter_alias_preserves_feeder_and_report_demand(self):
+		islands = {'west': {'loads': ['µgrid', '004'], 'gen_obs_existing': []}}
+		data = microgridup.get_immutable_dict({'MICROGRIDS': islands, 'CRITICAL_LOADS': ['µgrid']})
+		# Micro sign and Greek small mu are different characters with the same case fold.
+		Path('loads.csv').write_text('ΜGRID,004\n' + '30,8\n' * 8760)
+		validation.raise_for_invalid_loads_csv('loads.csv', islands, ['µgrid', '004'])
+		log = logging.getLogger(__name__)
+		np.testing.assert_array_equal(hosting._get_microgrid_load_series(data, 'west', '.', log), [38] * 8760)
+		Path('allInputData.json').write_text('{}')
+		design._set_allinputdata_load_shape_parameters(data, 'west', '.', log)
+		np.testing.assert_array_equal(np.loadtxt('loadShape.csv'), [38] * 8760)
+		Path('base.dss').write_text('clear\nnew circuit.test bus1=mg basekv=4.16\n'
+			'new load.µgrid bus1=mg kv=4.16 kw=30 pf=1\nnew load.004 bus1=mg kv=4.16 kw=8 pf=1\n')
+		Path('production_factor_series.csv').write_text('pv_production_factor_series\n0\n')
+		hosting._make_full_dss(data['MICROGRIDS']['west'], [], 'base.dss', 'built.dss')
+		profiles = {ob['object']: ob for ob in hosting.dssConvert.dssToTree('built.dss') if 'mult' in ob}
+		np.testing.assert_array_equal(json.loads(profiles['loadshape.µgrid_shape']['mult']), [30] * 8760)
+
+	def test_two_distinct_dss_loads_cannot_reuse_the_same_meter_alias(self):
+		self.csv.write_text('STRASSE,004\n' + '30,8\n' * 8760)
+		with self.assertRaisesRegex(ValueError, 'ambiguous'):
+			validation.raise_for_invalid_loads_csv(self.csv, self.islands, ['straße', 'strasse', '004'])
+
 	def test_adjusted_demand_can_look_like_an_hour_index(self):
 		# Once growth has removed the index, even a perfect ramp is actual kW.
 		ramp = np.arange(8760)

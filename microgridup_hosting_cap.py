@@ -1,15 +1,22 @@
-import csv, json, os, datetime, logging
+import csv, json, os, datetime, logging, re
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+from html import escape
 from types import MappingProxyType
 from os import path
 import pandas as pd
 import numpy as np
 import plotly
 import plotly.graph_objects as go
+import opendssdirect as dss
 from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
 import omf.models
 import microgridup
-from microgridup_qsts import clear_optional_monitors, load_kvar_profile, normalize_monitors
+import microgridup_control
+from microgridup_qsts import (
+	apply_load_edit, clear_optional_monitors, device_phases, fixed_reactive_load, load_kvar_profile, monitor_convergence, normalize_monitors,
+)
 import microgridup_validation
 
 
@@ -45,20 +52,66 @@ def run(data, mg_name, input_dss_filename, output_dss_filename, logger):
 	_microgrid_report_csv(data, mg_name, f'ultimate_rep_{output_dss_filename}.csv', logger)
 
 
+def _profile_stem(name):
+	"""Keep generated yearly references a single DSS token even for quoted meter names."""
+	return re.sub(r'[\s,]', '_', name.lower())
+
+
+def _warn_storage_tracking(tree, logger):
+	"""Compare signed AC schedules to the power OpenDSS actually accepted."""
+	objects = {row.get('object'): row for row in tree if row.get('!CMD') == 'new'}
+	samples = None
+	for key, battery in objects.items():
+		if not key or not key.startswith('storage.battery_') or battery.get('dispmode') != 'follow':
+			continue
+		name = key.partition('.')[2]
+		shape = battery.get('yearly')
+		profile = objects.get(f'loadshape.{shape}', {})
+		# Restrict the check to MicrogridUP's hourly, per-unit FOLLOW profiles.
+		stem = _profile_stem(name)
+		if (not re.fullmatch(re.escape(stem) + r'(?:_dispatch_\d+)?_shape', shape or '')
+				or profile.get('useactual') != 'no'
+				or profile.get('interval') != '1' or battery.get('%idlingkw') != '0'
+				or 'kwrated' not in battery or battery.get('enabled') == 'no'):
+			continue
+		fractions = microgridup_control._parse_mult_field(tree, shape)
+		if fractions is None or len(fractions) != 8760:
+			continue
+		if samples is None:
+			samples = pd.read_csv('timeseries_gen.csv')
+		rows = samples[samples.Name == f'mongenerator-{key}']
+		if rows.empty:
+			rows = samples[samples.Name == f'mongenerator-{name}']
+		if rows.empty:
+			continue
+		hours = rows.hour.to_numpy(dtype=int)
+		request = fractions[(hours - 1) % len(fractions)] * float(battery['kwrated'])
+		# Monitors count power into the device as positive. FOLLOW does the reverse.
+		actual = -rows.filter(items=['P1(kW)', 'P2(kW)', 'P3(kW)']).sum(axis=1, min_count=1).to_numpy()
+		error = np.abs(actual - request)
+		missed = np.flatnonzero(error > .01)
+		if missed.size:
+			worst = missed[error[missed].argmax()]
+			microgridup._warn_user(
+				f'Grid-connected OpenDSS power for {name} differed from its schedule by over 0.01 kW '
+				f'in {missed.size} of {len(rows)} hours. Largest difference at hour {hours[worst]} '
+				f'was {error[worst]:.2f} kW (scheduled {request[worst]:.2f}, simulated {actual[worst]:.2f}, '
+				'positive for discharge).', logger)
+
+
 def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 	''' Generate full powerflow results on a given circuit. '''
 	CIRCUIT_FILE = 'circuit_plus_mgAll.dss'
 	print('QSTS with ', CIRCUIT_FILE, 'AND CWD IS ', os.getcwd())
 	logger.warning(f'QSTS with {CIRCUIT_FILE} AND CWD IS {os.getcwd()}')
 	clear_optional_monitors('timeseries')
-	opendss.newQstsPlot(CIRCUIT_FILE,
-		stepSizeInMinutes=60,
-		numberOfSteps=QSTS_STEPS,
-		keepAllFiles=False,
-		actions={},
-		filePrefix='timeseries')
-	normalize_monitors('timeseries', dssConvert.dssToTree(CIRCUIT_FILE))
+	with monitor_convergence(QSTS_STEPS, 'Grid-connected', logger) as actions:
+		opendss.newQstsPlot(CIRCUIT_FILE, stepSizeInMinutes=60, numberOfSteps=QSTS_STEPS,
+			keepAllFiles=False, actions=actions, filePrefix='timeseries')
+	tree = dssConvert.dssToTree(CIRCUIT_FILE)
+	normalize_monitors('timeseries', tree)
 	if os.path.exists(f'timeseries_gen.csv'):
+		_warn_storage_tracking(tree, logger)
 		_make_chart('timeseries_gen.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Generator Output", "Average hourly kW")
 	_make_chart('timeseries_load.csv', 'Name', 'hour', ['V1(PU)','V2(PU)','V3(PU)'], YEAR, QSTS_STEPS, "Load Voltage", "PU", ansi_bands = True)
 	_make_chart('timeseries_source.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Voltage Source Output", "Average hourly kW")
@@ -73,37 +126,31 @@ def get_microgrid_existing_generation_dict(microgrid, *, full_site=False):
 	each asset before counting it so a control command cannot hide its rating.
 	"""
 	assert isinstance(microgrid, MappingProxyType)
-	assets = {}
-	for row in dssConvert.dssToTree('circuit.dss'):
-		obj = row.get('object', '')
-		if not obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
-			continue
-		name = obj.partition('.')[2]
-		cmd = row['!CMD']
-		if cmd == 'new':
-			assets[name] = row.copy()
-		elif name in assets:
-			if cmd == 'edit':
-				assets[name].update(row)
-			elif cmd in ('enable', 'disable'):
-				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
+	_, assets = _dispatch_tree('circuit.dss')
+	def rating(value):
+		try:
+			return Decimal(str(value))
+		except InvalidOperation as exc:
+			raise ValueError(f'Invalid equipment rating: {value}') from exc
 
-	totals = dict(battery_kw_existing=0.0, battery_kwh_existing=0.0,
-		solar_kw_existing=0.0, wind_kw_existing=0.0, fossil_kw_existing=0.0)
+	# Sum the decimal nameplates before converting to solver floats.
+	# Even 10.1 + 10.2 < 20.3 in binary can trigger full battery replacement.
+	totals = dict.fromkeys(('battery_kw_existing', 'battery_kwh_existing',
+		'solar_kw_existing', 'wind_kw_existing', 'fossil_kw_existing'), Decimal(0))
 	names = assets if full_site else dict.fromkeys(name.lower() for name in microgrid['gen_obs_existing'])
 	for name in names:
 		if not name.startswith(('solar_', 'fossil_', 'wind_', 'battery_')):
 			continue
 		asset = assets[name]
-		if asset.get('enabled', 'yes') in ('no', 'false', 'n', 'f', '0'):
+		if asset.get('enabled') == 'no':
 			continue
 		kind = name.partition('_')[0]
 		if kind == 'battery':
-			totals['battery_kw_existing'] += float(asset['kwrated'])
-			totals['battery_kwh_existing'] += float(asset['kwhrated'])
+			totals['battery_kw_existing'] += rating(asset['kwrated'])
+			totals['battery_kwh_existing'] += rating(asset['kwhrated'])
 		else:
-			totals[f'{kind}_kw_existing'] += float(asset['kw'])
-	return totals
+			totals[f'{kind}_kw_existing'] += rating(asset['kw'])
+	return {key: float(value) for key, value in totals.items()}
 
 
 def get_microgrid_coordinates(microgrid):
@@ -129,6 +176,59 @@ def get_microgrid_coordinates(microgrid):
 			except:
 				raise Exception("Couldn't determine microgrid latitude and longitude.")
 	raise Exception("Couldn't determine microgrid latitude and longitude.")
+
+
+def _hosting_baseline_warning(circuit):
+	"""Check OMF's converted snapshot before any trial generator is added."""
+	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
+	try:
+		opendss.runDSS(circuit, strict=True)
+		# Match OMF's overload export and extra line check. Transformer
+		# terminals cannot be compared against a single winding's amp rating.
+		lines = opendss.line_loading_percent()
+		overloads = []
+		for element, normal, emergency in zip(dss.PDElements.AllNames(),
+				dss.PDElements.AllPctNorm(AllNodes=False), dss.PDElements.AllPctEmerg(AllNodes=False)):
+			kind, _, name = element.lower().partition('.')
+			if kind == 'line':
+				normal = lines[name]
+			else:
+				dss.PDElements.Name(element)
+				if dss.PDElements.IsShunt():
+					continue
+			if normal > 100:
+				overloads.append((normal, element, 'normal'))
+			elif emergency > 100:
+				overloads.append((emergency, element, 'emergency'))
+		voltages = [(pu, node) for phase in (1, 2, 3)
+			for node, pu in zip(dss.Circuit.AllNodeNamesByPhase(phase), dss.Circuit.AllNodeVmagPUByPhase(phase))
+			if pu != 0]
+	finally:
+		try:
+			dss.Basic.DataPath(data_path)
+		finally:
+			os.chdir(cwd)
+	if not voltages or not all(np.isfinite(pu) for pu, _ in voltages):
+		raise ValueError('OpenDSS did not return usable phase voltages.')
+	issues = []
+	if overloads:
+		percent, element, rating = max(overloads)
+		plural = 's' if len(overloads) > 1 else ''
+		issues.append(f'{len(overloads)} element{plural} above thermal ratings ({element} at {percent:.1f}% of its {rating} rating)')
+	high, high_node = max(voltages)
+	low, low_node = min(voltages)
+	if high > 1.05:
+		issues.append(f'maximum voltage {high:.3f} pu at {high_node}')
+	if low < 0.95:
+		issues.append(f'minimum voltage {low:.3f} pu at {low_node}')
+	if not issues:
+		return ''
+	message = 'Before adding generation, the hosting capacity snapshot already shows ' + ', '.join(issues) + '.'
+	if overloads or high > 1.05:
+		message += ' Existing overloads or high voltage can limit hosting capacity at other buses.'
+	if low < 0.95:
+		message += ' Check low voltage against the hourly load voltage plots.'
+	return message
 
 
 def run_hosting_capacity():
@@ -164,16 +264,30 @@ def run_hosting_capacity():
 		data = json.load(f)
 	# - Organize graph data
 	kw_capacity_per_bus = data['modelBasedHCResults']
-	tree = dssConvert.dssToTree('circuit.dss')
+	logger = logging.getLogger(__name__)
+	try:
+		baseline = _hosting_baseline_warning('hosting_capacity/circuit.dss')
+	except Exception:
+		# A failed diagnostic must not discard completed hosting trials.
+		logger.debug('Could not evaluate the hosting capacity snapshot', exc_info=True)
+		baseline = 'The hosting capacity snapshot could not be verified before adding generation.'
+	warnings = [baseline] if baseline else []
+	failed = data.get('modelBasedFailedBuses')
+	if failed:
+		warnings.append('Hosting capacity results are unavailable for ' + ', '.join(failed) + '.')
+	for warning in warnings:
+		microgridup._warn_user(warning, logger)
+	notes = ''.join(f'<p>{escape(warning)}</p>' for warning in warnings)
+	tree, _ = _dispatch_tree('circuit.dss')
 	kw_load_and_gen_per_bus = {}
 	for d in tree:
-		if d.get('object', '').startswith('load.'):
+		if d.get('object', '').startswith('load.') and d.get('!CMD') == 'new' and d.get('enabled') != 'no':
 			bus_name = d['bus1'].split('.')[0]
 			if kw_load_and_gen_per_bus.get(bus_name) is None:
 				kw_load_and_gen_per_bus[bus_name] = {'load': float(d['kw']), 'generation': 0}
 			else:
 				kw_load_and_gen_per_bus[bus_name]['load'] += float(d['kw'])
-		if d.get('object', '').startswith('generator'):
+		if d.get('object', '').startswith('generator.') and d.get('!CMD') == 'new' and d.get('enabled') != 'no':
 			bus_name = d['bus1'].split('.')[0]
 			if kw_load_and_gen_per_bus.get(bus_name) is None:
 				kw_load_and_gen_per_bus[bus_name] = {'generation': float(d['kw']), 'load': 0}
@@ -181,8 +295,8 @@ def run_hosting_capacity():
 				kw_load_and_gen_per_bus[bus_name]['generation'] += float(d['kw'])
 	# - Create graph
 	df = pd.DataFrame(kw_capacity_per_bus)
-	df['load_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus[row['bus']].get('load', 0), axis=1)
-	df['generation_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus[row['bus']].get('generation', 0), axis=1)
+	df['load_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus.get(row['bus'], {}).get('load', 0), axis=1)
+	df['generation_kw'] = df.apply(lambda row: kw_load_and_gen_per_bus.get(row['bus'], {}).get('generation', 0), axis=1)
 	non_violation_rows = df[(df['thermally_limited'] == False) & (df['voltage_limited'] == False)]
 	voltage_limited_rows = df[(df['thermally_limited'] == False) & (df['voltage_limited'] == True)]
 	thermally_limited_rows = df[(df['thermally_limited'] == True) & (df['voltage_limited'] == False)]
@@ -191,9 +305,9 @@ def run_hosting_capacity():
 		go.Bar(name='Bus Existing kW Load', x=df['bus'], y=df['load_kw'], marker_color='purple', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Load: %{y}'])),
 		go.Bar(name='Bus Existing kW Generation', x=df['bus'], y=df['generation_kw'], marker_color='blue', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Generation: %{y}'])),
 		go.Bar(name='No violation at tested limit (kW)', x=non_violation_rows['bus'], y=non_violation_rows['max_kw'], marker_color='green', hovertemplate='<br>'.join(['bus: %{x}', 'No violation through %{y} kW'])),
-		go.Bar(name='Bus Voltage Violation kW', x=voltage_limited_rows['bus'], y=voltage_limited_rows['max_kw'], marker_color='yellow', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Voltage Violation kW: %{y}'])),
-		go.Bar(name='Bus Thermal Violation kW', x=thermally_limited_rows['bus'], y=thermally_limited_rows['max_kw'], marker_color='orange', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Thermal Violation kW: %{y}'])),
-		go.Bar(name='Bus Voltage and Thermal Violation kW', x=duel_violation_rows['bus'], y=duel_violation_rows['max_kw'], marker_color='red', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Voltage and Thermal Violation kW: %{y}']))])
+		go.Bar(name='Voltage-limited capacity (kW)', x=voltage_limited_rows['bus'], y=voltage_limited_rows['max_kw'], marker_color='yellow', hovertemplate='bus: %{x}<br>Voltage-limited capacity: %{y} kW'),
+		go.Bar(name='Thermally limited capacity (kW)', x=thermally_limited_rows['bus'], y=thermally_limited_rows['max_kw'], marker_color='orange', hovertemplate='bus: %{x}<br>Thermally limited capacity: %{y} kW'),
+		go.Bar(name='Capacity limited by voltage and thermal ratings (kW)', x=duel_violation_rows['bus'], y=duel_violation_rows['max_kw'], marker_color='red', hovertemplate='bus: %{x}<br>Hosting capacity: %{y} kW')])
 	fig.update_layout(
 		title='Traditional Hosting Capacity By Bus',
 		font=dict(family="sans-serif",
@@ -209,6 +323,7 @@ def run_hosting_capacity():
                 '<link rel="stylesheet" href="/static/microgridup.css">'
             '</head>'
             '<body>'
+                f'{notes}'
                 '<div class="tableDiv">'
                 f'{df.to_html(index=False, border=0)}'
                 '</div>'
@@ -244,6 +359,210 @@ def _storage_multiplier(dispatch, rated_kw, mg_name, logger):
 	return np.clip(dispatch / rated_kw, -1, 1)
 
 
+def _rating_context():
+	"""Resolve numeric device settings without changing the active OpenDSS circuit."""
+	# Creating a context can itself reset the working directory.
+	cwd = os.getcwd()
+	try:
+		ratings = dss.NewContext()
+		ratings.Basic.AllowChangeDir(False)
+	finally:
+		os.chdir(cwd)
+	ratings.Text.Command('new circuit.ratings')
+	return ratings
+
+
+# OpenDSS accepts property prefixes. kWh itself is a separate property
+# from kWhDays, and the shorter kW must remain an explicit power rating.
+_LOAD_ALLOCATION_FIELDS = {
+	name[:length]
+	for name, shortest in (('xfkva', 'xf'), ('allocationfactor', 'a'), ('kwhdays', 'kwh'), ('cfactor', 'cf'))
+	for length in range(len(shortest), len(name) + 1)
+}
+_LOAD_POWER_FIELDS = {'kw', 'kva', 'kvar', 'pf'} | _LOAD_ALLOCATION_FIELDS
+
+
+def _dispatch_tree(filename):
+	"""Apply static device edits before building the feeder and its profiles."""
+	tree = []
+	assets = {}
+	loads = {}
+	load_power = {}
+	ratings = None
+	rows = dssConvert.dssToTree(filename)
+	disconnected, _, obsolete = microgridup_validation.storage_connections(rows)
+	for index, row in enumerate(rows):
+		if index in obsolete:
+			continue
+		obj = row.get('object', '')
+		cmd = row.get('!CMD', 'new')
+		kind = obj.partition('.')[0]
+		if kind in ('load', 'generator', 'storage') and cmd in ('new', 'edit'):
+			# Fold abbreviations before merging commands. Otherwise a stale
+			# en=no can override a later ENABLE or be missed on restoration.
+			row = {('enabled' if microgridup_validation.is_enabled_property(kind, key) else key): value
+				for key, value in row.items()}
+			if 'enabled' in row:
+				# DSS tests the first letter for Y or T. Even enabled=1 is off.
+				row['enabled'] = 'yes' if row['enabled'].strip("'\"").lower().startswith(('y', 't')) else 'no'
+		if kind == 'load' and cmd in ('new', 'edit'):
+			load_power.setdefault(obj, []).append({k: v for k, v in row.items() if k in _LOAD_POWER_FIELDS})
+		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
+		if early_kvar and cmd == 'new' and obj.startswith(('load.', 'generator.solar_', 'generator.wind_', 'generator.fossil_')):
+			# With kvar before kW, DSS uses the load's prior PF or the
+			# generator's prior kW. Resolve only these numeric fields in a
+			# private context so we need no hard-coded engine defaults.
+			if ratings is None:
+				ratings = _rating_context()
+			kind = obj.partition('.')[0]
+			power = ' '.join(f'{k}={float(v)}' for k, v in row.items() if k in ('kw', 'kvar', 'pf'))
+			ratings.Text.Command(f'new {kind}.unit{len(tree)} bus1=sourcebus {power}')
+			del row['kvar']
+			row['pf'] = str(ratings.Loads.PF() if kind == 'load' else ratings.Generators.PF())
+		if obj.startswith('load.'):
+			if cmd == 'new':
+				loads[obj] = row
+			elif obj in loads and cmd in ('enable', 'disable'):
+				loads[obj]['enabled'] = 'yes' if cmd == 'enable' else 'no'
+				continue
+			elif cmd == 'edit' and obj in loads:
+				load = loads[obj]
+				# In a load edit, setting kW after kvar reselects the prior
+				# power factor. Only a subsequent kvar selects the kW/kvar pair.
+				if early_kvar:
+					del row['kvar']
+				# Editing kW alone in DSS preserves the current power factor.
+				if 'kw' in row and 'kvar' not in row and 'kvar' in load:
+					if 'pf' in row:
+						del load['kvar']
+					elif float(load.get('kw', 0)):
+						load['kvar'] = str(float(load['kvar']) * float(row['kw']) / float(load['kw']))
+				apply_load_edit(load, row)
+				continue
+		if obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
+			name = obj.partition('.')[2]
+			if cmd == 'new':
+				assets[name] = row
+			elif name in assets and cmd == 'edit':
+				# DSS processes properties in order, e.g. PF after kvar.
+				asset = assets[name]
+				terminal = {'!CMD': 'edit', 'object': obj}
+				for key, value in row.items():
+					if key in ('!CMD', 'object'):
+						continue
+					# A change in terminal size can reset prior OPEN commands.
+					# Keep the electrical settings at the point DSS applied them.
+					if obj.startswith('storage.') and (key == 'kv' or 'phases'.startswith(key) or 'conn'.startswith(key)):
+						terminal[key] = value
+						continue
+					if (key == 'kw' and obj.startswith('generator.') and 'kvar' in asset
+							and float(asset.get('kw', 0))):
+						# A generator kW edit preserves the current power factor.
+						asset['kvar'] = str(float(asset['kvar']) * float(value) / float(asset['kw']))
+					else:
+						asset.pop(key, None)
+					asset[key] = value
+				if len(terminal) > 2:
+					tree.append(terminal)
+				continue
+			elif name in assets and cmd in ('enable', 'disable'):
+				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
+				continue
+		tree.append(row)
+	# UseActual meter profiles suppress the default reactive demand. Let
+	# DSS resolve its own power factor, allocation and energy-based ratings, including
+	# edits that depend on the previous command's effective kW and kvar.
+	for i, (obj, load) in enumerate(loads.items()):
+		implicit = 'pf' not in load and 'kvar' not in load
+		# A kW edit reselects the previous PF even through zero demand.
+		# A later PF can then override the original kvar, including its sign.
+		# Preserve command boundaries when resolving mixed or edited ratings.
+		power_rows = load_power[obj]
+		replay = ('kva' in load or not _LOAD_ALLOCATION_FIELDS.isdisjoint(load) or any(power_rows[1:])
+			or ('kvar' in load and ('kw' not in power_rows[0] or 'pf' in load)))
+		if 'kw' in load and not replay and not implicit:
+			continue
+		if 'like' in load:
+			continue
+		if ratings is None:
+			ratings = _rating_context()
+		if not replay:
+			ratings.Text.Command(f'new load.meter{i} bus1=sourcebus')
+			if 'kw' not in load:
+				load['kw'] = str(ratings.Loads.kW())
+			if implicit:
+				load['pf'] = str(ratings.Loads.PF())
+			continue
+		# Replay only numeric settings, never user-supplied DSS expressions.
+		quotes = "'\""
+		try:
+			settings = [' '.join(f'{k}={float(v.strip(quotes))}' for k, v in fields.items())
+				for fields in power_rows]
+		except ValueError:
+			continue
+		for j, power in enumerate(settings):
+			command = f'edit load.meter{i}' if j else f'new load.meter{i} bus1=sourcebus'
+			if power or not j:
+				ratings.Text.Command(f'{command} {power}')
+		if not np.isfinite([ratings.Loads.kW(), ratings.Loads.kvar()]).all():
+			raise ValueError(f'Invalid power factor or load rating for {obj}.')
+		for field in _LOAD_POWER_FIELDS:
+			load.pop(field, None)
+		load['kw'] = str(ratings.Loads.kW())
+		if ratings.Loads.kW() or ratings.Loads.kvar():
+			load['kvar'] = str(ratings.Loads.kvar())
+		else:
+			load['pf'] = str(ratings.Loads.PF())
+	for name, row in assets.items():
+		# OpenDSS interprets only values beginning with Y or T as true.
+		if name in disconnected or not str(row.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
+			row['enabled'] = 'no'
+	return tree, assets
+
+
+def _new_storage_settings(mg_name, kwh, grid_charging, local_charging, logger):
+	"""Initialize only the new bank using the AC-side REopt storage parameters."""
+	filename = f'reopt_{mg_name}/REoptInputs.json'
+	if not path.isfile(filename):
+		# Older projects may have only the OMF output. Keep legacy defaults.
+		microgridup._warn_user(
+			f'{mg_name} has no REoptInputs.json. OpenDSS starts new storage full with its default '
+			'reserve and 96% charge and discharge efficiency.', logger)
+		return {'kwhstored': str(kwh), '%effcharge': '96', '%effdischarge': '96'}
+	with open(filename) as file:
+		attr = json.load(file)['s']['storage']['attr']['ElectricStorage']
+	reserve = float(attr['soc_min_fraction'])
+	if attr.get('optimize_soc_init_fraction'):
+		# REopt makes optimized initial energy equal to the last hour's energy.
+		with open(f'reopt_{mg_name}/results.json') as file:
+			battery = json.load(file)['ElectricStorage']
+		initial = _dispatch_series(battery, 'soc_series_fraction')[-1]
+		# REopt reports kWh to .01 and SOC to .001. A full bank can round
+		# slightly above unity even after the solution passed validation.
+		if 1 < initial <= 1 + .0005 + .005 / battery['size_kwh']:
+			initial = 1
+	else:
+		initial = float(attr['soc_init_fraction'])
+	if not (0 <= initial <= 1 and 0 <= reserve <= 1):
+		raise ValueError(f'Invalid REopt storage state of charge or reserve for {mg_name}.')
+	charge = float(attr['charge_efficiency'])
+	grid_charge = float(attr['grid_charge_efficiency'])
+	discharge = float(attr['discharge_efficiency'])
+	if not all(0 < efficiency <= 1 for efficiency in (charge, grid_charge, discharge)):
+		raise ValueError(f'Invalid REopt storage efficiency for {mg_name}.')
+	if grid_charging and grid_charge != charge:
+		if local_charging:
+			microgridup._warn_user(
+				f'{mg_name} charges from both grid and local generation. OpenDSS uses one charging '
+				f'efficiency ({charge:.2%}) and cannot apply the separate grid efficiency ({grid_charge:.2%}).', logger)
+		else:
+			charge = grid_charge
+	return {
+		'kwhstored': str(kwh * initial), '%reserve': str(100 * reserve),
+		'%effcharge': str(100 * charge), '%effdischarge': str(100 * discharge),
+	}
+
+
 def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	"""Write generation.csv and return the new OpenDSS objects and retired battery names.
 
@@ -260,8 +579,9 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	sizes = _get_gen_ob_from_reopt(reopt_dirname, output)
 	microgrid = data['MICROGRIDS'][mg_name]
 	gen_bus = microgrid["gen_bus"]
-	existing = microgrid['gen_obs_existing']
-	tree = {ob.get('object'): ob for ob in dssConvert.dssToTree(dss_filename)}
+	_, assets = _dispatch_tree(dss_filename)
+	existing = [name.lower() for name in microgrid['gen_obs_existing']
+		if assets.get(name.lower(), {}).get('enabled') != 'no']
 	new_objects = []
 	shapes = {}
 	if any(sizes[key] > 0 for key in ('solar_size_new', 'fossil_size_new', 'wind_size_new', 'battery_pow_new', 'battery_cap_new')):
@@ -271,6 +591,17 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 			'phases': len(rating['phases']), 'kv': rating['kv'],
 		}
 
+	def new_device_name(kind):
+		# Uploaded units need not end in "_existing". A replacement must
+		# not share its generation.csv column with the device being retired.
+		base = f'{kind}_{gen_bus}'
+		name = base
+		suffix = 0
+		while name.lower() in assets:
+			suffix += 1
+			name = f'{base}_new_{suffix}'
+		return name
+
 	# Split each fuel's aggregate dispatch once, by installed nameplate kW.
 	# REopt may select less than the installed capacity (in particular, wind).
 	for kind, tech, properties in (
@@ -278,11 +609,11 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 		('fossil', 'Diesel', {'xdp': '0.27', 'xdpp': '0.2', 'h': '2'}),
 		('wind', 'Wind', {'pf': '1'}),
 	):
-		ratings = {name: float(tree[f'generator.{name}']['kw'])
+		ratings = {name: float(assets[name]['kw'])
 			for name in existing if name.startswith(kind + '_')}
 		added_kw = sizes[f'{kind}_size_new']
 		if added_kw > 0:
-			name = f'{kind}_{gen_bus}'
+			name = new_device_name(kind)
 			new_objects.append({'!CMD': 'new', 'object': f'generator.{name}', **connection, 'kw': str(added_kw), **properties})
 			ratings[name] = added_kw
 		if not ratings:
@@ -304,25 +635,36 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	energy_kwh = sizes['battery_cap_total']
 	new_kw, new_kwh, installed_kw, installed_kwh = _battery_installation(
 		power_kw, energy_kwh, sizes['battery_pow_existing'], sizes['battery_cap_existing'])
-	batteries = {name: float(tree[f'storage.{name}']['kwrated'])
+	batteries = {name: float(assets[name]['kwrated'])
 		for name in existing if name.startswith('battery_')}
 	dispatch = np.zeros(8760)
+	grid_charging = local_charging = False
 	if power_kw > 0:
-		dispatch = _dispatch_series(output, 'powerBatteryToLoad1')
-		for source in ('Grid', 'PV', 'Diesel', 'Wind'):
-			dispatch -= _dispatch_series(output, f'power{source}ToBattery1', optional=True)
+		discharge = _dispatch_series(output, 'powerBatteryToLoad1')
+		grid = _dispatch_series(output, 'powerGridToBattery1', optional=True)
+		local = sum(_dispatch_series(output, f'power{source}ToBattery1', optional=True)
+			for source in ('PV', 'Diesel', 'Wind'))
+		dispatch = discharge - grid - local
+		grid_charging, local_charging = grid.any(), local.any()
+		overlap = np.flatnonzero((discharge > 0) & (grid + local > 0))
+		if overlap.size:
+			microgridup._warn_user(
+				f'{mg_name} has simultaneous REopt battery charging and discharging in {overlap.size} '
+				f'hours, starting at hour {overlap[0] + 1}. OpenDSS follows net power only. Conversion '
+				'losses, stored energy and delivered power can differ from REopt.', logger)
 
 	replacement = sizes['battery_pow_new'] > 0
 	# A zero grid-connected schedule can mean standby service. Retire existing
 	# batteries only when the design replaces them or selects no storage.
 	retired_batteries = set(batteries) if replacement or (installed_kw == 0 and installed_kwh == 0) else set()
 	if new_kw > 0:
-		name = f'battery_{gen_bus}'
+		name = new_device_name('battery')
 		new_objects.append({
 			'!CMD': 'new', 'object': f'storage.{name}', **connection, 'kwrated': str(new_kw),
-			'dispmode': 'follow', 'kwhstored': str(new_kwh), 'kwhrated': str(new_kwh),
-			'%charge': '100', '%discharge': '100', '%effcharge': '96',
-			'%effdischarge': '96', '%idlingkw': '0',
+			# OpenDSS resets stored energy when setting the nameplate kWh.
+			'dispmode': 'follow', 'kwhrated': str(new_kwh),
+			**_new_storage_settings(mg_name, new_kwh, grid_charging, local_charging, logger),
+			'%charge': '100', '%discharge': '100', '%idlingkw': '0',
 		})
 		# A power upgrade retires the old units. An energy-only expansion
 		# shares the schedule in proportion to the two fleets' rated kWh.
@@ -365,28 +707,31 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 	assert isinstance(mg_name, str)
 	assert isinstance(dss_filename, str)
 	assert isinstance(logger, logging.Logger)
-	tree = dssConvert.dssToTree(dss_filename)
 	microgrid = data['MICROGRIDS'][mg_name]
 	mg_loads = microgrid['loads']
-	load_phase_list = []
-	gen_bus_kv_list = []
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-	for load_name in mg_loads:
-		ob = tree[load_map[f'load.{load_name}']]
-		# print("mg_phase_and_kv ob:", ob)
-		bus_name = ob.get('bus1','')
-		# OpenDSS numbers implicit bus nodes from 1. Exclude the wye neutral.
-		phase_count = int(ob.get('phases', 3))
-		terminals = phase_count + int(phase_count < 3 and ob.get('conn', '').startswith('d'))
-		load_phases = bus_name.split('.')[1:1 + terminals] or [str(i + 1) for i in range(phase_count)]
-		for phase in load_phases:
-			if phase != '0' and phase not in load_phase_list:
-				load_phase_list.append(phase)
-		# set the voltage for the gen_bus and check that all loads match in voltage
-		load_kv = ob.get('kv','')
-		# append all new load_kv's to the list
-		if load_kv not in gen_bus_kv_list:
-			gen_bus_kv_list.append(load_kv)
+	gen_bus = microgrid['gen_bus']
+	load_phase_list = set()
+	gen_bus_kv_list = set()
+	# Use the solved circuit for both kV and terminal nodes. OpenDSS fills
+	# partial terminal lists and applies edits, LIKE and property abbreviations.
+	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
+	try:
+		opendss.runDSS(dss_filename, strict=True)
+		kv_ln = dss.Bus.kVBase() if dss.Circuit.SetActiveBus(gen_bus) >= 0 else None
+		for name in mg_loads:
+			dss.Loads.Name(name)
+			if not dss.CktElement.Enabled():
+				continue
+			# A wye neutral is not an additional generation phase. Delta
+			# loads use all conductors, including both ends of a single phase.
+			count = dss.CktElement.NumConductors() if dss.Loads.IsDelta() else dss.CktElement.NumPhases()
+			load_phase_list.update(str(n) for n in dss.CktElement.NodeOrder()[:count] if n != 0)
+			gen_bus_kv_list.add(dss.Loads.kV())
+	finally:
+		try:
+			dss.Basic.DataPath(data_path)
+		finally:
+			os.chdir(cwd)
 	if len(gen_bus_kv_list) > 1:
 		gen_bus_kv_message = f'More than one load voltage is specified on microgrid {mg_name}. Check Oneline diagram to verify that phases and voltages of {mg_loads} are correctly supported by gen_bus {microgrid["gen_bus"]}.\n'
 		print(gen_bus_kv_message)
@@ -398,12 +743,10 @@ def _mg_phase_and_kv(data, mg_name, dss_filename, logger):
 		else:
 			with open("user_warnings.txt", "a") as myfile:
 				myfile.write(gen_bus_kv_message)
-	gen_bus = microgrid['gen_bus']
 	if not 1 <= len(load_phase_list) <= 3:
 		raise ValueError(f'Cannot determine one to three phases for microgrid {mg_name} at bus {gen_bus}.')
-	# OMF reports line-to-neutral kV. OpenDSS Generator and Storage require
+	# Bus.kVBase reports line-to-neutral kV. Generator and Storage require
 	# line-to-line kV for two or three phases, even with a wye connection.
-	kv_ln = opendss.get_bus_kv_mappings(dss_filename).get(gen_bus.lower())
 	if kv_ln is None or not np.isfinite(kv_ln) or kv_ln <= 0:
 		raise ValueError(f'No valid base voltage for microgrid {mg_name} at bus {gen_bus}. Check the circuit voltage bases.')
 	kv = kv_ln if len(load_phase_list) == 1 else kv_ln * np.sqrt(3)
@@ -432,204 +775,137 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 	assert isinstance(gen_obs, list)
 	assert isinstance(input_dss_filename, str)
 	assert isinstance(output_dss_filename, str)
-	tree = dssConvert.dssToTree(input_dss_filename)
-	# make a list of names all existing loadshape objects
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
+	tree, assets = _dispatch_tree(input_dss_filename)
+	existing = {name.lower() for name in microgrid['gen_obs_existing']}
+	dispatch = {ob['object'] for ob in gen_obs}
+	dispatch.update(assets[name]['object'] for name in existing if name in assets)
 	bus_list_pos = -1
 	for i, ob in enumerate(tree):
 		if ob.get('!CMD','') == 'makebuslist':
 			bus_list_pos = i
 	for ob in gen_obs:
 		tree.insert(bus_list_pos, ob)
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-	# Gather loadshapes and generator duties.
 	try:
 		gen_df = pd.read_csv('generation.csv')
-	except Exception:
-		# - This microgrid has no new or existing generation objects (probably because there were no critical loads in the microgrid), so
-		#   "generation.csv" is empty
+	except (FileNotFoundError, pd.errors.EmptyDataError):
+		# A microgrid without generation writes an empty CSV.
 		gen_df = pd.DataFrame()
+	gen_df.columns = [str(x).lower() for x in gen_df.columns]
 	load_df = pd.read_csv('loads.csv')
-	load_df.columns = [str(x).lower() for x in load_df.columns]
-	# get 1kw reference loadshapes for solar and wind existing gens that are outside of 'microgrid'
+	load_df.columns = load_df.columns.str.casefold()
 	ref_df = pd.read_csv('production_factor_series.csv')
-	shape_insert_list = {}
-	ob_deletion_list = []
-	for i, ob in enumerate(tree):
-		ob_string = ob.get('object','')
-		# reset shape_data to be blank before every run of the loop
-		shape_data = None
-		# insert loadshapes for load objects
-		if ob_string.startswith('load.'):
-			ob_name = ob_string[5:]
-			shape_data = load_df[ob_name]
-			shape_name = ob_name + '_shape'
-			ob['yearly'] = shape_name
-			# check to make sure no duplication of loadshapes in DSS file
-			if f'loadshape.{shape_name}' not in load_map:
-				shape_insert_list[i] = {
-					'!CMD': 'new',
-					'object': f'loadshape.{shape_name}',
-					'npts': f'{len(shape_data)}',
-					'interval': '1',
-					'useactual': 'yes',
-					'mult': f'{list(shape_data)}'.replace(' ','')
-				}
-				qmult = load_kvar_profile(ob, shape_data)
-				if qmult is not None:
-					shape_insert_list[i]['qmult'] = qmult
-		# insert loadshapes for generator objects
-		elif ob_string.startswith('generator.'):
-			# print("1_gen:", ob)
-			ob_name = ob_string[10:]
-			# print('ob_name:', ob_name)
-			shape_name = ob_name + '_shape'
-			# insert loadshape for existing generators
-			if ob_name.endswith('_existing'):
-				# TODO: if actual production loadshape is available for a given object, insert it, else use synthetic loadshapes as defined here
-				# if object is outside of microgrid and without a loadshape, give it a valid production loadshape for solar and wind or a loadshape of zeros for fossil
-				if ob_name not in microgrid['gen_obs_existing'] and f'loadshape.{shape_name}' not in load_map:
-					if ob_name.startswith('fossil_'):
-						ob['yearly'] = shape_name
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': '8760',
-							'interval': '1',
-							'useactual': 'yes',
-							'mult': f'{[0.0] * 8760}'.replace(' ','')
-						}
-					elif ob_name.startswith('solar_'):
-						ob['yearly'] = shape_name
-						shape_data = ref_df['pv_production_factor_series'] * float(ob['kw'])  # enable when using gen_existing_ref_shapes()
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': '8760',
-							'interval': '1',
-							'useactual': 'yes',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
-					elif ob_name.startswith('wind_'):
-						ob['yearly'] = shape_name
-						shape_data = ref_df['wind_production_factor_series'] * float(ob['kw']) # enable when using gen_existing_ref_shapes()
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': '8760',
-							'interval': '1',
-							'useactual': 'yes',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
-					#TODO: build in support for all other generator types (CHP)
-				# if generator object is located in the microgrid, insert new loadshape object
-				elif ob_name in microgrid['gen_obs_existing']:
-					# print("4_gen:", ob)
-					# if loadshape object already exists, overwrite the 8760 hour data in ['mult']
-					# ASSUMPTION: Existing generators will be reconfigured to be controlled by new microgrid
-					if f'loadshape.{shape_name}' in load_map:
-						j = load_map.get(f'loadshape.{shape_name}') # indexes of load_map and tree match
-						shape_data = gen_df[ob_name]
-						tree[j]['mult'] = f'{list(shape_data)}'.replace(' ','')
-					else:
-						ob['yearly'] = shape_name
-						shape_data = gen_df[ob_name]
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': f'{len(shape_data)}',
-							'interval': '1',
-							'useactual': 'yes',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
-			# insert loadshape for new generators with shape_data in generation.csv
-			elif f'loadshape.{shape_name}' not in load_map:
-				ob['yearly'] = shape_name
-				shape_data = gen_df[ob_name]
-				shape_insert_list[i] = {
-					'!CMD': 'new',
-					'object': f'loadshape.{shape_name}',
-					'npts': f'{len(shape_data)}',
-					'interval': '1',
-					'useactual': 'yes',
-					'mult': f'{list(shape_data)}'.replace(' ','')
-				}
-		# insert loadshapes for storage objects
-		elif ob_string.startswith('storage.'):
-			ob_name = ob_string[8:]
-			shape_name = ob_name + '_shape'
-			# TODO: if actual power production loadshape is available for a given storage object, insert it, else use synthetic loadshapes as defined here
-			if ob_name.endswith('_existing'):
-				# if object is outside of microgrid and without a loadshape, give it a loadshape of zeros
-				if ob_name not in microgrid['gen_obs_existing'] and f'loadshape.{shape_name}' not in load_map:
-					ob['yearly'] = shape_name
-					shape_insert_list[i] = {
-						'!CMD': 'new',
-						'object': f'loadshape.{shape_name}',
-						'npts': '8760',
-						'interval': '1',
-						'useactual': 'no',
-						'mult': f'{list([0.0] * 8760)}'.replace(' ','')
-					}
-				elif ob_name in microgrid['gen_obs_existing']:
-					# Storage FOLLOW uses signed fractions of kWrated, not actual kW.
-					ob.update({'dispmode': 'follow', 'yearly': shape_name, '%idlingkw': '0'})
-					if ob_name in retired_batteries:
-						ob_deletion_list.append(ob_string)
-					# Overwrite any placeholder profile added while processing earlier microgrids.
-					# ASSUMPTION: Existing generators in gen_obs_existing will be reconfigured to be controlled by new microgrid
-					elif f'loadshape.{shape_name}' in load_map:
-						# print("4b_storage:", ob_name)
-						j = load_map.get(f'loadshape.{shape_name}') # indexes of load_map and tree match
-						shape_data = gen_df[ob_name]
-						# print(shape_name, 'shape_data:', shape_data.head(20))
-						tree[j]['useactual'] = 'no'
-						tree[j]['mult'] = f'{list(shape_data)}'.replace(' ','')
-						# print(shape_name, "tree[j]['mult']:", tree[j]['mult'][:20])
-						# print("4a_storage achieved insert")
-					else:
-						# print("4c_storage:", ob_name)
-						ob['yearly'] = shape_name
-						shape_data = gen_df[ob_name]
-						shape_insert_list[i] = {
-							'!CMD': 'new',
-							'object': f'loadshape.{shape_name}',
-							'npts': f'{len(shape_data)}',
-							'interval': '1',
-							'useactual': 'no',
-							'mult': f'{list(shape_data)}'.replace(' ','')
-						}
-			# insert loadshapes for new storage objects with shape_data in generation.csv
-			elif f'loadshape.{shape_name}' not in load_map:
-				# print("5_storage", ob_name)
-				shape_data = gen_df[ob_name]
-				ob['yearly'] = shape_name
-				shape_insert_list[i] = {
-					'!CMD': 'new',
-					'object': f'loadshape.{shape_name}',
-					'npts': f'{len(shape_data)}',
-					'interval': '1',
-					'useactual': 'no',
-					'mult': f'{list(shape_data)}'.replace(' ','')
-				}
-	# Do shape insertions at proper places
-	for key in shape_insert_list:
-		min_pos = min(shape_insert_list.keys())
-		tree.insert(min_pos, shape_insert_list[key])
-	# Delete unused existing battery objects and their loadshapes from the tree
-	load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-	for ob_string in ob_deletion_list:
-		i = load_map.get(ob_string)
-		del tree[i]
-		load_map = {x.get('object',''):i for i, x in enumerate(tree)}
-		ob_name = ob_string[8:]
-		shape_name = ob_name + '_shape'
-		if f'loadshape.{shape_name}' in load_map:
-			j = load_map.get(f'loadshape.{shape_name}')
-			del tree[j]
-			load_map = {x.get('object',''):i for i, x in enumerate(tree)}	
-	# Write new DSS file.
-	dssConvert.treeToDss(tree, output_dss_filename)
+
+	# All devices share one OpenDSS LoadShape namespace. Reserve uploaded names
+	# and each new profile immediately, even when two classes share a leaf name.
+	profiles = {ob['object']: ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
+	references = Counter(ob[field].strip("'\"") for ob in tree
+		for field in ('yearly', 'daily', 'duty') if field in ob)
+	result = []
+
+	def attach(ob, values):
+		kind, _, name = ob['object'].partition('.')
+		shape = {
+			'!CMD': 'new', 'object': '', 'npts': str(len(values)), 'interval': '1',
+			'useactual': 'no' if kind == 'storage' else 'yes', 'mult': str(values.tolist()).replace(' ', ''),
+		}
+		qmult = None
+		if kind == 'load':
+			# Fixed ignores even a UseActual profile and draws its peak at
+			# every step. Exempt follows the supplied meter kW while keeping
+			# the load independent of system-wide scaling.
+			status = next((k for k in reversed(ob) if k and 'status'.startswith(k)), None)
+			if status and ob[status].strip("'\"").lower().startswith('f'):
+				ob[status] = 'exempt'
+			qmult = load_kvar_profile(ob, values)
+		elif kind == 'generator' and ob.get('model', '1') == '1':
+			# UseActual without Qmult would erase an explicit generator PF or
+			# kvar setting. Unlike loads, generators honor the last of the two.
+			field = next((key for key in reversed(ob) if key in ('pf', 'kvar')), None)
+			if field:
+				rating = {'object': ob['object'], 'kw': ob.get('kw', 0), field: ob[field]}
+				qmult = load_kvar_profile(rating, values)
+		if qmult is not None:
+			shape['qmult'] = qmult
+		stem = _profile_stem(name)
+		role = 'meter' if kind == 'load' else 'dispatch'
+		candidate = stem + '_shape'
+		suffix = 0
+		while True:
+			key = 'loadshape.' + candidate
+			shape['object'] = key
+			if key not in profiles:
+				result.append(shape)
+				profiles[key] = shape
+				break
+			# Reuse the same private profile on a subsequent island pass.
+			# A shared battery profile could otherwise be changed by outage control.
+			if ob.get('yearly') == candidate and references[candidate] == 1 and profiles[key] == shape:
+				break
+			suffix += 1
+			candidate = f'{stem}_{role}_{suffix}_shape'
+		ob.pop('yearly', None)
+		ob['yearly'] = candidate
+		if kind == 'load' and fixed_reactive_load(ob):
+			# A UseActual assignment replaces kW and kvar with the values at
+			# peak kW. Restore explicit ratings after yearly so the fixed kvar
+			# is independent of both the meter peak and the outage window.
+			for field in [k for k in ob if k in ('kw', 'kva', 'kvar', 'pf')]:
+				ob[field] = ob.pop(field)
+
+	for ob in tree:
+		key = ob.get('object', '')
+		kind, _, name = key.partition('.')
+		name = name.lower()
+		if ob.get('!CMD') != 'new':
+			# A retired unit no longer exists when DSS replays its commands.
+			if kind == 'storage' and name in retired_batteries:
+				continue
+			result.append(ob)
+			continue
+		if kind == 'load':
+			attach(ob, load_df[name.casefold()])
+		elif kind in ('generator', 'storage') and ob.get('enabled') != 'no':
+			if key in dispatch:
+				if kind == 'storage':
+					if name in retired_batteries:
+						# Retire the device, never a profile used by another device.
+						continue
+					ob.update({'dispmode': 'follow', '%idlingkw': '0'})
+				attach(ob, gen_df[name])
+			elif name.endswith('_existing') and not ob.get('yearly'):
+				# Preserve explicit schedules and islands already dispatched.
+				# Only units without a profile need the reference production.
+				if kind == 'storage' or name.startswith('fossil_'):
+					attach(ob, np.zeros(8760))
+				elif name.startswith(('solar_', 'wind_')):
+					source = 'pv' if name.startswith('solar_') else 'wind'
+					attach(ob, ref_df[f'{source}_production_factor_series'] * float(ob['kw']))
+		result.append(ob)
+	dssConvert.treeToDss(result, output_dss_filename)
+
+
+def _load_phase_counts(dss_filename):
+	"""Resolve phase settings in source order, including edits and LIKE copies."""
+	counts = {}
+	for row in dssConvert.dssToTree(dss_filename):
+		cmd = row.get('!CMD', 'new')
+		name = row.get('object', '').lower()
+		if not name.startswith('load.') or cmd not in ('new', 'edit'):
+			continue
+		# A terminal suffix alone does not override the three-phase default.
+		if cmd == 'new':
+			counts[name] = 3
+		for key, value in row.items():
+			if key and 'phases'.startswith(key):
+				# OpenDSS accepts abbreviated Phases properties, including p=1.
+				counts[name] = device_phases({key: value})
+			elif key == 'like':
+				# Copy the referenced load's setting at this command, before
+				# any later edits. Keep the terminal estimate for external definitions.
+				source = 'load.' + value.lower().strip("'\"")
+				nodes = row.get('bus1', '').split('.')[1:]
+				counts[name] = counts.get(source, sum(n != '0' for n in nodes) or 3)
+	return counts
 
 
 def _mg_add_cost(data, mg_name, dss_filename, logger):
@@ -659,12 +935,11 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 	MG_CONTROL_COST = 100000
 	MG_DESIGN_COST = 100000
 	mg_loads = data['MICROGRIDS'][mg_name]['loads']
-	switch_name = data['MICROGRIDS'][mg_name]['switch']
+	switch_name = microgridup_validation._microgrid_switch(data['MICROGRIDS'][mg_name])
 	overrides = data['MICROGRIDS'][mg_name]['parameter_overrides']
 	single_cost = float(overrides.get('singlePhaseRelayCost', data['singlePhaseRelayCost']))
 	three_cost = float(overrides.get('threePhaseRelayCost', data['threePhaseRelayCost']))
-	tree = dssConvert.dssToTree(dss_filename)
-	load_map = {ob.get('object', '').lower(): ob for ob in tree}
+	load_phases = _load_phase_counts(dss_filename)
 	composites = {}
 	if 'jsCircuitModel' in data:
 		for encoded in json.loads(data['jsCircuitModel']):
@@ -678,7 +953,6 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 		writer.writerow(['Microgrid','Location', 'Recommended Upgrade', 'Component Count', 'Cost Estimate ($)'])
 		writer.writerow([mg_name, mg_name, 'Microgrid Design', '1', MG_DESIGN_COST])
 		writer.writerow([mg_name, mg_name, 'Microgrid Controls', '1', MG_CONTROL_COST])
-		# for switch in switch_name: # TO DO: iterate through all disconnect points for the mg by going through the DSS file
 		writer.writerow([mg_name, switch_name, 'SCADA disconnect switch', '1', SCADA_COST])
 		for load in mg_loads:
 			composite = composites.get(load.lower())
@@ -687,11 +961,7 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 				singles = int(composite.get('singlePhaseLoadCount', 0))
 				threes = int(composite.get('threePhaseLoadCount', 0))
 			else:
-				ob = load_map[f'load.{load.lower()}']
-				# DSS defaults to three phases. An explicit phase count also
-				# distinguishes single-phase delta and line-neutral connections.
-				nodes = [node for node in ob.get('bus1', '').split('.')[1:] if node != '0']
-				phases = int(ob.get('phases', len(nodes) or 3))
+				phases = load_phases[f'load.{load.lower()}']
 				singles, threes = (1, 0) if phases == 1 else (0, 1)
 			if min(singles, threes) < 0:
 				raise ValueError(f'Negative load count for {load}.')
@@ -722,8 +992,8 @@ def _get_microgrid_load_series(data, mg_name, reopt_dirname, logger):
 	try:
 		load_df = pd.read_csv('loads.csv')
 		# Selecting the assigned meter names excludes any hour index.
-		load_df.columns = [str(col).lower() for col in load_df.columns]
-		mg_loads = [str(load_name).lower() for load_name in data['MICROGRIDS'][mg_name].get('loads', []) if load_name]
+		load_df.columns = load_df.columns.str.casefold()
+		mg_loads = [str(load_name).casefold() for load_name in data['MICROGRIDS'][mg_name].get('loads', []) if load_name]
 		resolved_loads = [load_name for load_name in mg_loads if load_name in load_df.columns]
 		if resolved_loads:
 			load_series = load_df[resolved_loads].apply(sum, axis=1).clip(lower=0)
@@ -772,9 +1042,19 @@ def _existing_generation_credits(reopt_dirname, output, battery_kw, battery_kwh,
 	"""Gross and after-incentive credits for variable costs REopt charged for reused equipment."""
 	if not (battery_kw or battery_kwh or wind_kw):
 		return 0, 0
-	kw_rate = output.get('batteryPowerCost1', 0)
-	kwh_rate = output.get('batteryCapacityCost1', 0)
-	wind_rate = output.get('windCost1', 0)
+	# Match the capital breakdown when OMF omits a unit price. Use the
+	# configured rate only for a missing field, preserving explicit zeros.
+	configured = {}
+	if path.isfile(f'{reopt_dirname}/allInputData.json'):
+		with open(f'{reopt_dirname}/allInputData.json') as file:
+			configured = json.load(file)
+
+	def rate(key):
+		return float(output.get(f'{key}1', configured.get(key, 0)))
+
+	kw_rate = rate('batteryPowerCost')
+	kwh_rate = rate('batteryCapacityCost')
+	wind_rate = rate('windCost')
 	gross = battery_kw * kw_rate + battery_kwh * kwh_rate + wind_kw * wind_rate
 	# Prefer the optimizer's actual tax and incentive treatment. Older saved
 	# projects may only have the configured investment tax credits available.
@@ -785,15 +1065,12 @@ def _existing_generation_credits(reopt_dirname, output, battery_kw, battery_kwh,
 	scenario = inputs.get('s', {})
 	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
 	financial = scenario.get('financial', {})
-	battery_factor = 1 - output.get('batteryItcFraction1', 0)
+	battery_factor = 1 - float(output.get('batteryItcFraction1', configured.get('batteryItcPercent', 0)))
 	net_kw = _storage_upfront_rate(storage, financial, 'kw', 'inverter_replacement_year', kw_rate * battery_factor)
 	net_kwh = _storage_upfront_rate(storage, financial, 'kwh', 'battery_replacement_year', kwh_rate * battery_factor)
 	net_wind = inputs.get('cap_cost_slope', {}).get('Wind')
 	if wind_kw and not isinstance(net_wind, (int, float)):
-		wind_itc = 0
-		if path.isfile(f'{reopt_dirname}/allInputData.json'):
-			with open(f'{reopt_dirname}/allInputData.json') as file:
-				wind_itc = float(json.load(file).get('windItcPercent', 0))
+		wind_itc = float(configured.get('windItcPercent', 0))
 		net_wind = wind_rate * (1 - wind_itc)
 	net = battery_kw * net_kw + battery_kwh * net_kwh + (wind_kw * net_wind if wind_kw else 0)
 	# Rounding and older outputs must never wipe out unrelated microgrid hardware costs.
@@ -861,35 +1138,43 @@ def _microgrid_report_csv(data, mg_name, outputCsvName, logger):
 	mg_add_cost = pd.read_csv(f'mg_add_cost_{mg_name}.csv')['Cost Estimate ($)'].sum()
 	financials = _generation_financials(reopt_dirname, output_data, gen_sizes, mg_add_cost)
 	year_one_OM = output_data.get('yearOneOMCostsBeforeTax1', 0)
-	# REopt omits the percentage when business-as-usual emissions are zero.
+	# Match the portfolio totals to REopt's Site results even if the cached
+	# OMF summary omits these fields. Missing metrics are distinct from zero.
+	site, _ = microgridup._annual_results(mg_name)
+	emissions = site.get('annual_emissions_tonnes_CO2', output_data.get('yearOneEmissionsTons1'))
+	baseline = site.get('annual_emissions_tonnes_CO2_bau', output_data.get('yearOneEmissionsTonsBAU1'))
 	year_one_emissions_reduced = output_data.get('yearOneEmissionsReducedPercent1')
+	if baseline is not None:
+		year_one_emissions_reduced = 100 * (baseline - emissions) / baseline if baseline and emissions is not None else None
+	fraction = site.get('onsite_and_grid_renewable_energy_fraction_of_total_load')
+	renewable = 100 * fraction if fraction is not None else output_data.get('yearOnePercentRenewable1')
 	load_series = _get_microgrid_load_series(data, mg_name, reopt_dirname, logger)
 	critical_load_series = pd.read_csv(reopt_dirname + '/criticalLoadShape.csv', header=None, dtype=np.float64)[0]
 	csv_data = (
 		('Microgrid Name', mg_name),
 		('Generation Bus', microgrid["gen_bus"]),
-		('Minimum 1 hr Load (kW)', round(load_series.min())),
-		('Average 1 hr Load (kW)', round(load_series.mean())),
-		('Average Daytime 1 hr Load (kW)', round(np.average(np.average(np.array(np.split(load_series.to_numpy(), 365))[:, 9:17], axis=1)))),
-		('Maximum 1 hr Load (kW)', round(load_series.max())),
-		('Minimum 1 hr Critical Load (kW)', round(critical_load_series.min())),
-		('Average 1 hr Critical Load (kW)', round(critical_load_series.mean())),
-		('Average Daytime 1 hr Critical Load (kW)', round(np.average(np.average(np.array(np.split(critical_load_series.to_numpy(), 365))[:, 9:17], axis=1)))),
-		('Maximum 1 hr Critical Load (kW)', round(critical_load_series.max())),
-		('Existing Fossil Generation (kW)', round(fossil_size_existing)),
-		('New Fossil Generation (kW)', round(fossil_size_new)),
+		('Minimum 1 hr Load (kW)', microgridup._report_power(load_series.min())),
+		('Average 1 hr Load (kW)', microgridup._report_power(load_series.mean())),
+		('Average Daytime 1 hr Load (kW)', microgridup._report_power(np.average(np.average(np.array(np.split(load_series.to_numpy(), 365))[:, 9:17], axis=1)))),
+		('Maximum 1 hr Load (kW)', microgridup._report_power(load_series.max())),
+		('Minimum 1 hr Critical Load (kW)', microgridup._report_power(critical_load_series.min())),
+		('Average 1 hr Critical Load (kW)', microgridup._report_power(critical_load_series.mean())),
+		('Average Daytime 1 hr Critical Load (kW)', microgridup._report_power(np.average(np.average(np.array(np.split(critical_load_series.to_numpy(), 365))[:, 9:17], axis=1)))),
+		('Maximum 1 hr Critical Load (kW)', microgridup._report_power(critical_load_series.max())),
+		('Existing Fossil Generation (kW)', microgridup._report_power(fossil_size_existing)),
+		('New Fossil Generation (kW)', microgridup._report_power(fossil_size_new)),
 		# "Diesel Fuel Used During Outage (gal)",
-		('Existing Solar (kW)', round(solar_size_existing)),
-		('New Solar (kW)', round(solar_size_new)),
-		('Existing Battery Power (kW)', round(battery_pow_existing)),
-		('Existing Battery Energy Storage (kWh)', round(battery_cap_existing)),
-		('New Battery Power (kW)', round(battery_pow_new)),
-		('New Battery Energy Storage (kWh)', round(battery_cap_new)),
-		('Existing Wind (kW)', round(wind_size_existing)),
-		('New Wind (kW)', round(wind_size_new)),
-		('Total Generation on Microgrid (kW)', round(total_gen)),
-		('Renewable Generation (% of Annual kWh)', round(output_data.get(f'yearOnePercentRenewable1', 0))),
-		('Emissions (Yr 1 Tons CO2)', round(output_data.get(f'yearOneEmissionsTons1', 0))),
+		('Existing Solar (kW)', microgridup._report_power(solar_size_existing)),
+		('New Solar (kW)', microgridup._report_power(solar_size_new)),
+		('Existing Battery Power (kW)', microgridup._report_power(battery_pow_existing)),
+		('Existing Battery Energy Storage (kWh)', microgridup._report_power(battery_cap_existing)),
+		('New Battery Power (kW)', microgridup._report_power(battery_pow_new)),
+		('New Battery Energy Storage (kWh)', microgridup._report_power(battery_cap_new)),
+		('Existing Wind (kW)', microgridup._report_power(wind_size_existing)),
+		('New Wind (kW)', microgridup._report_power(wind_size_new)),
+		('Total Generation on Microgrid (kW)', microgridup._report_power(total_gen)),
+		('Renewable Generation (% of Annual kWh)', round(renewable) if renewable is not None else None),
+		('Emissions (Yr 1 Tons CO2)', round(emissions) if emissions is not None else None),
 		('Emissions Reduction (Yr 1 % CO2)', round(year_one_emissions_reduced) if year_one_emissions_reduced is not None else None),
 		('Average Outage Survived (h)', round(output_data.get(f'avgOutage1')) if output_data.get(f'avgOutage1') is not None else None),
 		('O+M Costs (Yr 1 $ before tax)', round(year_one_OM)),
@@ -965,40 +1250,60 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 	x is the column header of the timestep in csvName
 	chart_name is the name of the chart to be displayed'''
 	gen_data = pd.read_csv(csvName)
+	start = pd.Timestamp(f'{year}-01-01')
+	low, high = .95, 1.05
+	if ansi_bands:
+		y_list = [*y_list, 'V1-2(PU)', 'V1-3(PU)', 'V2-3(PU)']
+	capacitors = 'Type' in gen_data and gen_data['Type'].eq('Capacitor').any()
+	taps = 'Type' in gen_data and gen_data['Type'].eq('Transformer').any()
 	# Use the channels OpenDSS actually measured. The implicit circuit
 	# source need not appear in the input tree, and missing phases are NaN.
 	data = []
+	unavailable = []
 	for ob_name, this_series in gen_data.groupby(category_name, sort=False):
-		for y_name in y_list:
-			if y_name not in this_series or not this_series[y_name].notna().any():
-				continue
-			trace = go.Scatter(
-				x = pd.to_datetime(this_series[x] - 1, unit = 'h', origin = pd.Timestamp(f'{year}-01-01')), #TODO: make this datetime convert arrays other than hourly or with a different startdate than Jan 1 if needed
-				y = -this_series[y_name] if ob_name.startswith('mongenerator-') else this_series[y_name], # ToDo: rounding to 3 decimals here would be ideal, but doing so does not accept Inf values
-				name = ob_name + '_' + y_name,
-				hoverlabel = dict(namelength = -1)
-			)
-			data.append(trace)
-	layout = go.Layout(
-		#title = f'{csvName} Output',
-		title = chart_name,
-		xaxis = dict(title="Date"),
-		yaxis = dict(title=y_axis_name),
-		#yaxis = dict(title = str(y_list))
-		font = dict(family="sans-serif", color="black"),
-		legend = dict(orientation='h'))
+		times = pd.to_datetime(this_series[x] - 1, unit='h', origin=start)
+		is_cap = capacitors and this_series['Type'].iloc[0] == 'Capacitor'
+		channels = y_list
+		if is_cap:
+			# OMF stores the first capacitor step in the tap column.
+			this_series = this_series.rename(columns={'Tap(pu)': 'Step_1'})
+			channels = [col for col in this_series if col.startswith('Step_')]
+		channels = [col for col in channels if col in this_series and this_series[col].notna().any()]
+		if not channels:
+			unavailable.append(ob_name)
+		for y_name in channels:
+			values = this_series[y_name]
+			name = ob_name + '_' + y_name
+			if ansi_bands and ((values < low) | (values > high)).any():
+				name += f' [outside {low}–{high} pu]'
+			data.append(go.Scatter(
+				x=times, y=-values if ob_name.startswith('mongenerator-') else values,
+				name=name, yaxis='y2' if is_cap and taps else 'y',
+				line_shape='hv' if is_cap or taps else 'linear',
+				hoverlabel=dict(namelength=-1)
+			))
+	layout = go.Layout(title=chart_name, xaxis=dict(title="Date"), yaxis=dict(title=y_axis_name),
+		font=dict(family="sans-serif", color="black"), legend=dict(orientation='h'))
+	if capacitors:
+		state = dict(title='Step state', tickvals=[0, 1], ticktext=['Off', 'On'], range=[-.1, 1.1])
+		if taps:
+			# Keep binary states off the per-unit tap axis, sharing only time.
+			layout.update(title='Regulator taps and capacitor steps', xaxis=dict(anchor='y2'),
+				yaxis=dict(title='Tap (pu)', domain=[.45, 1]), yaxis2=dict(**state, domain=[0, .32]))
+		else:
+			layout.update(title='Capacitor steps', yaxis=state)
+	if unavailable:
+		microgridup._warn_user(f'{chart_name} readings are unavailable for ' + ', '.join(unavailable) + '.',
+			logging.getLogger(__name__))
+		count = len(unavailable)
+		note = f"{count} monitor{'s' if count > 1 else ''} unavailable. See Overview for details."
+		layout.update(title=f'{layout.title.text}<br><sup>{note}</sup>')
 	fig = go.Figure(data, layout)
 
-	if ansi_bands == True:
-		date = pd.Timestamp(f'{year}-01-01')
-		fig.add_shape(type="line",
- 			x0=date, y0=.95, x1=date+datetime.timedelta(hours=qsts_steps), y1=.95,
- 			line=dict(color="Red", width=3, dash="dashdot")
-		)
-		fig.add_shape(type="line",
- 			x0=date, y0=1.05, x1=date+datetime.timedelta(hours=qsts_steps), y1=1.05,
- 			line=dict(color="Red", width=3, dash="dashdot")
-		)
+	if ansi_bands and data:
+		for limit in (low, high):
+			fig.add_shape(type='line', x0=start, x1=start + datetime.timedelta(hours=qsts_steps),
+				y0=limit, y1=limit, line=dict(color='Red', width=3, dash='dashdot'))
 	plotly.offline.plot(fig, filename=f'{csvName}.plot.html', auto_open=False)
 
 

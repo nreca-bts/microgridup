@@ -7,10 +7,10 @@ from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import Flask, Request, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
+from flask import Flask, Request, g, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
 from omf import geo
 from omf.solvers.opendss import dssConvert
-from microgridup_gen_mgs import nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
+from microgridup_gen_mgs import partition_omd, nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
 # from microgridup_gen_mgs import new_nx_group_branch # Add to above imports when transitioning to new_nx_group_branch().
 import microgridup_validation
 import microgridup
@@ -111,33 +111,131 @@ def verify_password(username, password):
 	else:
 		return username
 	
+class _ProjectRun:
+	"""Keep the same project lock across Process.start(), including on macOS spawn."""
+	def __init__(self, lock):
+		self.lock = lock
+
+	def __getstate__(self):
+		return multiprocessing.reduction.DupFd(self.lock.fileno())
+
+	def __setstate__(self, fd):
+		self.lock = os.fdopen(fd.detach(), 'ab')
+
+	def __call__(self, data):
+		with self.lock:
+			try:
+				microgridup.main(data)
+			finally:
+				self.lock.truncate(0)
+
+
+@app.before_request
+def _reserve_projects():
+	"""Exclude concurrent writes before a request can replace staged files."""
+	if request.method == 'OPTIONS':
+		return
+	if request.endpoint in ('run', 'uploadDss', 'wizard_to_dss'):
+		names = [request.form['MODEL_DIR']]
+	elif request.endpoint == 'delete':
+		names = [request.view_args['project']]
+	elif request.endpoint == 'duplicate':
+		names = [request.json.get('project'), request.json.get('new_name')]
+	else:
+		return
+
+	# The server runs on Unix, including in Docker on Windows. Leave lock files
+	# in place so every Gunicorn worker locks the same inode. A crashed worker
+	# releases its descriptor even if it never removed 0running.txt.
+	import fcntl
+	uploads = Path(f'{microgridup.MGU_DIR}/uploads')
+	uploads.mkdir(exist_ok=True)
+	g.project_locks = {}
+	for name in names:
+		if not isinstance(name, str) or not name or name in ('.', '..') or Path(name).name != name:
+			raise ValueError('Invalid project name.')
+		if name in g.project_locks:
+			continue
+		lock = (uploads / f'.project-{name}').open('ab')
+		g.project_locks[name] = lock
+		try:
+			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			lock.truncate(0)  # Discard any launch flag left by a killed worker.
+		except BlockingIOError:
+			return jsonify(message=f'Project "{name}" is busy. Wait until it finishes before changing it.'), 409
+
+
+@app.teardown_request
+def _release_projects(error):
+	# Only close our copy. Explicitly unlocking it would release the worker's lock.
+	for lock in g.pop('project_locks', {}).values():
+		lock.close()
+
+
 @app.route('/get_logs/<model_name>')
 def get_logs(model_name):
     # Read the logs from the corresponding log file.
-    log_file = os.path.join('data/projects', model_name, 'logs.log')
-    if os.path.exists(log_file):
+    log_file = os.path.join(microgridup.PROJ_DIR, model_name, 'logs.log')
+    if os.path.exists(log_file) and not _starting_run(Path(microgridup.PROJ_DIR, model_name)):
         with open(log_file, 'r') as file:
             logs = file.readlines()
     else:
         logs = []
     return jsonify({"logs": logs})
 
+def _saved_inputs(directory):
+	"""The project list and run log remain useful even after a failed save."""
+	try:
+		data = json.loads((directory / 'allInputData.json').read_text())
+	except (ValueError, OSError):
+		return {}
+	return data if isinstance(data, dict) else {}
+
+
+def _saved_form(directory, target=None):
+	"""Read both the stored JSON and its form representation for edit or copy.
+
+	A partially saved object can still describe a project on the home page,
+	but the editor needs the partitions and usable input paths.
+	"""
+	inputs = _saved_inputs(directory)
+	if not isinstance(inputs.get('MICROGRIDS'), dict):
+		return {}, {}
+	lines = inputs.get('FAULTED_LINES', [])
+	if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+		return {}, {}
+	for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+		if inputs.get(field) is not None and not isinstance(inputs[field], str):
+			return {}, {}
+		if target is not None and inputs.get(field):
+			inputs[field] = str(target / Path(inputs[field]).name)
+	if target is not None:
+		inputs['MODEL_DIR'] = target.name
+	try:
+		form = microgridup._form_inputs(inputs, directory)
+	except (AttributeError, TypeError, ValueError):
+		# An incomplete nested island, REopt settings or encoded wizard
+		# cannot be decoded. Do not write the editor defaults to the copy.
+		return {}, {}
+	return inputs, form
+
+
 def list_projects():
-	projects = [x for x in os.listdir(microgridup.PROJ_DIR) if not x.startswith('.copy-') and os.path.isdir(f'{microgridup.PROJ_DIR}/{x}')]
-	project_timestamps = {}
-	project_descriptions = {}
-	
-	for project in projects:
-		input_data_path = os.path.join(microgridup.PROJ_DIR, project, 'allInputData.json')
-		if os.path.exists(input_data_path):
-			with open(input_data_path) as json_file:
-				data = json.load(json_file)
-				if 'CREATION_DATE' in data and data['CREATION_DATE']:
-					timestamp = datetime.datetime.strptime(data['CREATION_DATE'], '%Y-%m-%d %H:%M:%S')
-					project_timestamps[project] = timestamp
-				if 'DESCRIPTION' in data and data['DESCRIPTION']:
-					project_descriptions[project] = data['DESCRIPTION']
+	projects, project_timestamps, project_descriptions = [], {}, {}
+	for folder in Path(microgridup.PROJ_DIR).iterdir():
+		if folder.name.startswith('.copy-') or not folder.is_dir():
+			continue
+		projects.append(folder.name)
+		data = _saved_inputs(folder)
+		if data.get('DESCRIPTION'):
+			project_descriptions[folder.name] = data['DESCRIPTION']
+		if data.get('CREATION_DATE'):
+			try:
+				project_timestamps[folder.name] = datetime.datetime.strptime(data['CREATION_DATE'], '%Y-%m-%d %H:%M:%S')
+			except (TypeError, ValueError):
+				continue
 	return projects, project_timestamps, project_descriptions
+
 
 @app.route('/')
 def home():
@@ -156,70 +254,79 @@ def rfile(project, filename):
 def rnested_file(project, subfolder, filename):
 	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project, subfolder), filename)
 
+def _starting_run(directory):
+	"""The GUI handed off this project, but main has not published its run marker."""
+	if (directory / '0running.txt').is_file():
+		return False
+	try:
+		with (Path(microgridup.MGU_DIR) / 'uploads' / f'.project-{directory.name}').open('rb') as lock:
+			if lock.read() != b'run':
+				return False
+			# An upload or duplicate holds an unmarked lock. A failed launch
+			# can leave a flag behind but cannot keep its lock after exit.
+			import fcntl
+			try:
+				fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+			except BlockingIOError:
+				return True
+	except FileNotFoundError:
+		pass
+	return False
+
+
+def _project_status(directory):
+	if _starting_run(directory):
+		return 'starting'
+	if not directory.is_dir():
+		return None
+	if (directory / '0crashed.txt').is_file():
+		return 'crashed'
+	if (directory / '0running.txt').is_file():
+		return 'in_progress'
+	if (directory / 'output_final.html').is_file():
+		return 'complete'
+	return 'incomplete'
+
+
 @app.route('/load/<project>')
 def load(project):
-	ana_files = os.listdir(f'{microgridup.PROJ_DIR}/{project}')
-	input_data_path = os.path.join(microgridup.PROJ_DIR, project, 'allInputData.json')
-	if os.path.exists(input_data_path):
-		with open(input_data_path) as json_file:
-			data = json.load(json_file)
-	else:
-		print('Error: Input data failed to save.')
-	if '0running.txt' in ana_files:
-		return render_template('template_in_progress.html', model_name=project, in_data=data, crashed=False)
-	elif '0crashed.txt' in ana_files:
-		return render_template('template_in_progress.html', model_name=project, in_data=data, crashed=True)
-	elif 'output_final.html' in ana_files:
+	directory = Path(microgridup.PROJ_DIR, project)
+	status = _project_status(directory)
+	if status is None:
+		return 'Project not found.', 404
+	if status == 'complete':
 		return redirect(f'/data/projects/{project}/output_final.html')
-	else:
-		return 'Model is in an inconsistent state. Please delete and recreate.'
-	
+	if status == 'incomplete':
+		return 'This project has no active run or completed report. Check the saved inputs using Edit on the home page.', 409
+	return render_template('template_in_progress.html', model_name=project, in_data={} if status == 'starting' else _saved_inputs(directory), crashed=status == 'crashed')
+
+
 @app.route('/check_status/<project>')
 def check_status(project):
-	'''Used by template_in_progress.html to redirect to output_final.html once it exists. Used by template_home.html to update status in boxes.'''
-	files = os.listdir(f'{microgridup.PROJ_DIR}/{project}')
-	if 'output_final.html' in files and '0running.txt' not in files and '0crashed.txt' not in files:
-		return jsonify(status='complete', url=f'/data/projects/{project}/output_final.html')
-	elif '0crashed.txt' in files:
-		return jsonify(status='crashed')
-	else:
-	    return jsonify(status='in_progress')
+	status = _project_status(Path(microgridup.PROJ_DIR, project))
+	if status is None:
+		return jsonify(message='Project not found.'), 404
+	if status == 'complete':
+		return jsonify(status=status, url=f'/data/projects/{project}/output_final.html')
+	return jsonify(status='in_progress' if status == 'starting' else status)
+
 
 @app.route('/edit/<project>')
 def edit(project):
 	project_dir = Path(microgridup.PROJ_DIR, project)
-	try:
-		with (project_dir / 'allInputData.json').open() as in_data_file:
-			in_data = json.load(in_data_file)
-	except FileNotFoundError:
+	if not (project_dir / 'allInputData.json').is_file():
 		return 'No saved project inputs were found.', 404
+	_, in_data = _saved_form(project_dir)
+	if not in_data:
+		return 'The saved project inputs are incomplete or unreadable.', 409
 	if not (project_dir / 'loads_original.csv').is_file() and (
-		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC')
+		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC') or in_data.get('ADDITIONAL_LOADSHAPE_CSV')
 	):
 		# Legacy projects saved only the adjusted profile. It cannot be reliably inverted.
 		in_data['legacy_adjusted_loads'] = True
 		in_data['LOAD_GROWTH_PERCENT'] = 0
 		in_data['LOAD_GROWTH_SPECIFIC'] = {}
-	return render_template('template_new.html', in_data=_form_inputs(in_data, project_dir), iframe_mode=False, editing=True)
-
-
-def _form_inputs(in_data, project_dir):
-	'''Decode the wizard and supply form defaults without changing stored inputs.'''
-	if 'jsCircuitModel' in in_data:
-		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
-		# Older wizards saved only the placed buses. Use their first coordinate
-		# as an explicitly approximate site instead of moving edits to Illinois.
-		circuit = project_dir / 'circuit.dss'
-		if 'WIZARD_LOCATION' not in in_data and circuit.is_file():
-			for ob in dssConvert.dssToTree(str(circuit)):
-				if ob.get('!CMD') == 'setbusxy' and 'y' in ob and 'x' in ob:
-					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
-					in_data['estimated_wizard_location'] = True
-					break
-	reopt = in_data.setdefault('REOPT_INPUTS', {})
-	reopt.setdefault('batterySocMinFraction', 0.2)
-	reopt.setdefault('urdbResponse', '')
-	return in_data
+	return render_template('template_new.html', in_data=in_data, iframe_mode=False, editing=True)
 
 
 @app.route('/delete/<project>')
@@ -259,11 +366,9 @@ def duplicate():
 		if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
 			return jsonify(message='The project started running during duplication. Try again later.'), 409
 		input_file = staged / 'allInputData.json'
-		inputs = json.loads(input_file.read_text())
-		inputs['MODEL_DIR'] = new_name
-		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
-			if inputs.get(field):
-				inputs[field] = str(target / Path(inputs[field]).name)
+		inputs, form = _saved_form(staged, target)
+		if not inputs:
+			return jsonify(message='The saved project inputs are incomplete or unreadable.'), 409
 		input_file.write_text(json.dumps(inputs, indent=4))
 		# A failed run may have saved inputs but no reports yet.
 		report = staged / 'output_final.html'
@@ -276,7 +381,7 @@ def duplicate():
 			report.write_text(html, encoding='utf-8')
 			# The project name may also be a meter, a technology or an island.
 			# Re-render the inputs instead of renaming every matching string.
-			view = render_template('template_new.html', in_data=_form_inputs(inputs, staged), iframe_mode=True)
+			view = render_template('template_new.html', in_data=form, iframe_mode=True)
 			(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
 		elif not (staged / '0crashed.txt').exists():
 			return jsonify(message='The project has no completed run to duplicate.'), 409
@@ -322,7 +427,9 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			if kv is None:
 				raise ValueError(f'Element "{obName}" must connect to a feeder in this circuit.')
 		if obType == 'substation':
-			dssString += f'new object=vsource.{obName} basekv={stations[obName.lower()]} bus1={obName}_bus.1.2.3 pu=1.00 r1=0 x1=0.0001 r0=0 x0=0.0001 \n'
+			# Creating a DSS circuit also creates Vsource.source.
+			command = 'edit' if obName.lower() == 'source' else 'new'
+			dssString += f'{command} object=vsource.{obName} basekv={stations[obName.lower()]} bus1={obName}_bus.1.2.3 pu=1.00 r1=0 x1=0.0001 r0=0 x0=0.0001 \n'
 			busList.append(f'{obName}_bus')
 		elif obType == 'feeder':
 			# Default line impedance is per 1,000 ft. Keep the physical length at 1,333 ft.
@@ -388,6 +495,8 @@ def _wizard_voltages(elements):
 				kv = None
 			if kv is None or not 0 < kv < float('inf'):
 				raise ValueError(f'Substation "{ob["name"]}" must have a finite, positive base voltage in kV.')
+			if ob['name'].lower() in stations:
+				raise ValueError(f'The circuit contains a duplicate substation name "{ob["name"]}". OpenDSS ignores case.')
 			stations[ob['name'].lower()] = kv
 
 	feeders = {}
@@ -396,6 +505,8 @@ def _wizard_voltages(elements):
 			parent = str(ob.get('parent', '')).lower()
 			if parent not in stations:
 				raise ValueError(f'Feeder "{ob["name"]}" must connect to a substation in this circuit.')
+			if ob['name'].lower() in feeders:
+				raise ValueError(f'The circuit contains a duplicate feeder name "{ob["name"]}". OpenDSS ignores case.')
 			feeders[ob['name'].lower()] = stations[parent]
 	return stations, feeders
 
@@ -416,8 +527,6 @@ def uploadDss():
 	if file.filename == '':
 		raise ValueError('No selected file.')
 	if file and allowed_file(file.filename):
-		if not os.path.isdir(f'{microgridup.MGU_DIR}/uploads'):
-			os.mkdir(f'{microgridup.MGU_DIR}/uploads')
 		# - Check the file under a temporary name, so that a rejected file doesn't replace the project's current circuit file
 		dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}'
 		file.save(f'{dss_path}_unchecked')
@@ -543,6 +652,8 @@ def previewPartitions():
 	omd_path = os.path.join(output_dir, 'preview_partitions_omd.omd')
 	omd = dssConvert.dssToOmd(CIRC_FILE, omd_path, RADIUS=0.0004, write_out=True)
 	# Convert omd to NetworkX graph because omd has full coordinates.
+	circuit = microgridup_validation.connected_omd(omd)
+	omd = partition_omd(circuit)
 	G = dssConvert.dss_to_networkx(CIRC_FILE, omd=omd)
 	# Check to see if omd contains coordinates for each important node.
 	if has_full_coords(omd):
@@ -578,10 +689,10 @@ def previewPartitions():
 	except Exception:
 		return jsonify('Invalid partitioning method')
 	MICROGRIDS = form_microgrids(G, MG_GROUPS, omd)
-	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, omd, METHOD)
+	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, circuit, METHOD)
 	microgridup_validation.raise_for_unassigned_critical_loads(MICROGRIDS, CRITICAL_LOADS)
 	# - The warnings are shown under the map
-	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, omd)
+	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, circuit)
 		+ microgridup_validation.get_no_critical_load_warnings(MICROGRIDS, CRITICAL_LOADS)
 		+ microgridup_validation.get_microgrid_count_warnings(MICROGRIDS, METHOD, MGQUANT))
 	# Embed the map. 
@@ -608,7 +719,8 @@ def has_cycles():
 		dss_path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss' # Reusing circuit.dss in project directory.
 	else:
 		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
-	G = dssConvert.dss_to_networkx(dss_path)
+	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0, write_out=False)
+	G = dssConvert.dss_to_networkx(dss_path, omd=partition_omd(microgridup_validation.connected_omd(omd)))
 	try:
 		list(topological_sort(G))
 		return jsonify(result=False)
@@ -617,9 +729,6 @@ def has_cycles():
 
 @app.route('/run', methods=["POST"])
 def run():
-	# - Make the uploads directory if it doesn't already exist.
-	if not os.path.isdir(f'{microgridup.MGU_DIR}/uploads'):
-		os.mkdir(f'{microgridup.MGU_DIR}/uploads')
 	absolute_model_directory = f'{microgridup.PROJ_DIR}/{request.form["MODEL_DIR"]}'
 	model_name = request.form['MODEL_DIR']
 	print(f'-------------------------------Running {model_name}.-------------------------------')
@@ -676,8 +785,15 @@ def run():
 	del data['mgParameterOverrides']
 	del data['PARTITION_PARAMS']
 	# Kickoff the run
-	new_proc = multiprocessing.Process(target=microgridup.main, args=(data,))
-	new_proc.start()
+	lock = g.project_locks[model_name]
+	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=(data,))
+	lock.write(b'run')
+	lock.flush()
+	try:
+		new_proc.start()
+	except Exception:
+		lock.truncate(0)
+		raise
 	# Redirect to home after waiting a little for the file creation to happen.
 	time.sleep(5)
 	return redirect(f'/load/{model_name}')
@@ -779,7 +895,7 @@ def _get_reopt_inputs(data):
 		'solarCanExport':               data['solarCanExport'] == 'true',
 		# (removed) 'urdbLabelSwitch':              data['urdbLabelSwitch'] == 'true',
 		# (removed) 'urdbLabel':                    data['urdbLabel'],
-		'urdbResponse':                 data['urdbResponse'].strip(),
+		'urdbResponse':                 data.get('urdbResponse', '').strip(),
 		'year':                         int(data['year']),
 		'analysisYears':                int(data['analysisYears']),
 		'outageDuration':               int(data['outageDuration']),
@@ -826,7 +942,7 @@ def _get_reopt_inputs(data):
 		'windItcPercent':               float(data['windItcPercent']),
 		'maxRuntimeSeconds':            int(data['maxRuntimeSeconds'])}
 	for k in reopt_inputs:
-		del data[k]
+		data.pop(k, None)
 	return reopt_inputs
 
 def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partition_params_json, is_wizard_circuit=False):
@@ -849,8 +965,10 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	assert isinstance(quantity, int)
 	assert isinstance(dss_path, str)
 	assert isinstance(partition_params_json, str)
-	G = dssConvert.dss_to_networkx(dss_path)
 	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0.0004, write_out=False)
+	circuit = microgridup_validation.connected_omd(omd)
+	omd = partition_omd(circuit)
+	G = dssConvert.dss_to_networkx(dss_path, omd=omd)
 	if partition_method == 'lukes':
 		mg_groups = form_mg_groups(G, critical_loads, 'lukes', json.loads(partition_params_json))
 		microgrids = form_microgrids(G, mg_groups, omd)
@@ -878,7 +996,7 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 		microgrids = form_microgrids(G, mg_groups, omd, switch_dict=algo_params.get('switch', None), gen_bus_dict=algo_params.get('gen_bus', None), mg_name_dict=algo_params.get('mg_name', None))
 	elif partition_method == '':
 		microgrids = json.loads(partition_params_json)
-	microgridup_validation.raise_for_invalid_microgrids(microgrids, omd, partition_method)
+	microgridup_validation.raise_for_invalid_microgrids(microgrids, circuit, partition_method)
 	# Validate that intended microgrids (from PARTITION_PARAMS.mg_name) actually exist in data['MICROGRIDS']
 	microgridup_validation.raise_for_missing_intended_microgrids(microgrids, partition_params_json)
 	return microgrids

@@ -68,8 +68,24 @@
             </table>
             {% endif %}
             {% endif %}
-            {% if economic_available %}
-            <p><b>mgEconomic</b> optimizes the full site without an outage requirement. Use it only to assess bill savings.</p>
+            {% if economic_available and economic %}
+            <h3>Full site without an outage (mgEconomic)</h3>
+            <p>This case uses the project tariff and equipment limits for all meters, including those outside the islands.
+                {% if economic.timed_out %}REopt reached its time limit with a feasible design. A lower-cost design may exist.{% endif %}</p>
+            <table>
+                <tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr>
+                {% for label, baseline, design, savings in economic.rows %}
+                <tr><td>{{label}}</td>
+                    {% for amount in (baseline, design, savings) %}
+                    <td>{{'{:,.2f}'.format(amount) if amount is not none else '—'}}</td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </table>
+            <p>Generation and storage cost ${{'{:,.2f}'.format(economic.capital)}} before incentives and
+                ${{'{:,.2f}'.format(economic.net_capital)}} after incentives.
+                Net present value{% if economic.years %} over {{economic.years}} year{{'s' if economic.years != 1}}{% endif %} is ${{'{:,.2f}'.format(economic.npv)}}.
+                These figures account for equipment reuse and exclude island design, controls and distribution upgrades.</p>
             {% endif %}
             <h3>Island projects including design, controls and distribution upgrades</h3>
             <table>
@@ -93,7 +109,7 @@
                 <!-- <pre>{{now}}</pre> -->
             </div>
             <div class="over_block">
-                <h3>Distribution Upgrades needed to create Microgrids</h3>
+                <h3>Design, controls and distribution upgrades</h3>
                 <table>
                     <tr>
                         <th>Microgrid</th>
