@@ -4,7 +4,7 @@ MicrogridUP is planning software that quickly identifies detailed microgrid inve
 
 ### MicrogridUP video walkthrough (5:20)
 
-[![Download One microgrid or four? A MicrogridUP walkthrough by NRECA Research](docs/walkthrough/MicrogridUP-Poster.jpg)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4)
+https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630
 
 How would you keep a hospital and nine other critical loads running through a 48-hour outage? Follow NRECA Research through the fictional Lehigh Air Force Base example. Build a circuit with the wizard or upload an existing model, then compare the cost and hospital downtime for one central microgrid and four local microgrids.
 
