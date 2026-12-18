@@ -56,6 +56,24 @@ class SolveConsistencyTests(unittest.TestCase):
 		else:
 			design._raise_for_failed_reopt_run(str(self.folder))
 
+	def test_time_limited_survival_profiles_must_describe_the_same_start_hours(self):
+		self.out.update(resilience1=[0, 3, 4] * 2920, avgOutage1=2.33, minOutage1=0, maxOutage1=4)
+		self.verify()
+		path = self.folder / 'resultsResilience.json'
+		path.write_text(json.dumps({'resilience_by_time_step': self.out['resilience1']}))
+		self.verify()
+		# Same extrema and average but different outage coverage.
+		path.write_text(json.dumps({'resilience_by_time_step': [4, 3, 0] * 2920}))
+		self.verify('survival')
+
+	def test_stale_survival_statistics_do_not_reach_the_overview(self):
+		self.out.update(resilience1=[0, 3, 4] * 2920, avgOutage1=2.33, minOutage1=0, maxOutage1=4)
+		for key in ('minOutage1', 'maxOutage1', 'avgOutage1'):
+			with self.subTest(key=key):
+				self.out[key] += 1
+				self.verify('survival')
+				self.out[key] -= 1
+
 	def test_mixed_scenario_load_and_outage(self):
 		self.verify()
 		for name in ('loads_kw', 'critical_loads_kw'):

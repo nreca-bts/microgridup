@@ -426,11 +426,10 @@ def _portfolio_survival(names):
 	profiles = []
 	for name in names:
 		try:
-			results = json.loads(Path(f'reopt_{name}', 'resultsResilience.json').read_text())
-			values = np.asarray(results['resilience_by_time_step'], dtype=float)
-		except (OSError, ValueError, TypeError, KeyError):
+			values = microgridup_resilience.hourly_survival(Path(f'reopt_{name}'))
+		except (OSError, ValueError, TypeError, OverflowError):
 			return None
-		if values.shape != (8760,) or not np.isfinite(values).all() or (values < 0).any():
+		if values is None:
 			return None
 		profiles.append(values)
 	return round(float(np.min(profiles, axis=0).mean()))

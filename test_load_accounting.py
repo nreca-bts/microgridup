@@ -68,6 +68,15 @@ class LoadAccountingTests(unittest.TestCase):
 		Path('reopt_mg_b/resultsResilience.json').write_text('{"resilience_by_time_step":[1]}')
 		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
 
+	def test_survival_combines_hourly_exports_without_substituting_averages(self):
+		self.prepare(['mg_a', 'mg_b'])
+		Path('reopt_mg_a/resultsResilience.json').write_text(json.dumps({'resilience_by_time_step': [2, 20] * 4380}))
+		report = Path('reopt_mg_b/allOutputData.json')
+		report.write_text(json.dumps({'resilience1': [12, 4] * 4380, 'avgOutage1': 8}))
+		self.assertEqual(mgu._portfolio_survival(['mg_a', 'mg_b']), 3)
+		report.write_text(json.dumps({'avgOutage1': 8}))
+		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
+
 	def test_one_island_retains_its_npv(self):
 		summary = mgu.summary_stats(self.prepare(['mg_a']))
 		self.assertEqual(summary['Net Present Value ($)'], [42, 42])

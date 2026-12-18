@@ -12,6 +12,7 @@ import pandas as pd
 import microgridup
 import microgridup_hosting_cap
 import microgridup_validation
+import microgridup_resilience
 from omf.models import microgridDesign, __neoMetaModel__
 import omf.solvers.reopt_jl as reopt_jl
 import concurrent.futures
@@ -752,6 +753,7 @@ def _check_solution(folder, inputs):
 	_validate_sizes(inputs, results)
 	_validate_solver_inputs(model, inputs, results, start, duration)
 	_validate_dispatch(inputs, results, outputs, scenario, load, critical)
+	microgridup_resilience.hourly_survival(folder, outputs)
 	return status
 
 

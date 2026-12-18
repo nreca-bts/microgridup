@@ -168,6 +168,18 @@ new object=load.outside bus1=upstream.1
 		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 15])
 		self.assertNotIn('Legacy average', Path('report.html').read_text())
 
+	def test_embedded_hourly_profile_precedes_legacy_average(self):
+		output = Path('reopt_mg/allOutputData.json')
+		output.write_text(json.dumps({'resilience1': [0, 2] * 4380, 'avgOutage1': 1}))
+		table = self.replay(
+			'01,2020-01-01 00:00,2020-01-01 00:30,30,clinic',
+			'01,2020-01-01 01:00,2020-01-01 02:30,90,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 0])
+		self.assertNotIn('Legacy average', Path('report.html').read_text())
+		output.write_text(json.dumps({'resilience1': [True] * 8760, 'avgOutage1': 1}))
+		with self.assertRaisesRegex(ValueError, 'resilience1'):
+			self.replay('01,2020-01-01 00:00,2020-01-01 00:30,30,clinic')
+
 	def test_legacy_average_fallback_is_labeled(self):
 		table = self.replay('01,2020-03-01 01:00,2020-03-01 02:30,90,clinic')
 		self.assertEqual(table['Microgrid Customer Outage Minutes'][0], 30)

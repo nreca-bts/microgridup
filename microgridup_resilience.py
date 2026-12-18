@@ -1,7 +1,7 @@
 import random, json, os, csv
 from calendar import isleap
 from html import escape
-from math import isfinite
+from math import fsum, isfinite
 from pathlib import Path
 from random import randint
 from datetime import datetime as dt
@@ -35,25 +35,47 @@ def _internal_components(omd, microgrids, branches):
 	return components
 
 
+def _valid_hours(hours):
+	return type(hours) in (int, float) and isfinite(hours) and hours >= 0
+
+
+def hourly_survival(folder, outputs=None):
+	"""Read REopt start hours from either export and reject mixed or invalid results."""
+	path = folder / 'resultsResilience.json'
+	results = json.loads(path.read_text()) if path.is_file() else {}
+	report = folder / 'allOutputData.json'
+	if outputs is None:
+		outputs = json.loads(report.read_text()) if report.is_file() else {}
+	profile = None
+	for source, record, field, stats in (
+		(path, results, 'resilience_by_time_step', ('resilience_hours_min', 'resilience_hours_max', 'resilience_hours_avg')),
+		(report, outputs, 'resilience1', ('minOutage1', 'maxOutage1', 'avgOutage1'))):
+		if not isinstance(record, dict):
+			raise ValueError(f'{source} must contain a JSON object.')
+		if field not in record:
+			continue
+		values = record[field]
+		if not isinstance(values, list) or len(values) != 8760 or not all(map(_valid_hours, values)):
+			raise ValueError(f'{source} must contain 8760 finite, nonnegative hours in {field}.')
+		if profile is not None and profile != values:
+			raise ValueError('REopt survival hours differ from the report.')
+		profile = values
+		# REopt exports the mean to two decimal places.
+		for key, actual, precision in zip(stats, (min(values), max(values), fsum(values) / 8760), (0, 0, .005000001)):
+			if key in record and (not _valid_hours(record[key]) or abs(record[key] - actual) > precision):
+				raise ValueError(f'{source} {key} is inconsistent with hourly survival.')
+	return profile
+
+
 def _critical_survival_profile(name):
 	"""Return REopt hours of critical service for each start hour and flag legacy averages."""
-	def valid(hours):
-		return type(hours) in (int, float) and isfinite(hours) and hours >= 0
-
 	folder = Path(f'reopt_{name}')
-	path = folder / 'resultsResilience.json'
-	if path.is_file():
-		results = json.loads(path.read_text())
-		if not isinstance(results, dict):
-			raise ValueError(f'{path} must contain a JSON object with REopt resilience results.')
-		if 'resilience_by_time_step' in results:
-			values = results['resilience_by_time_step']
-			if not isinstance(values, list) or len(values) != 8760 or not all(map(valid, values)):
-				raise ValueError(f'{path} must contain 8760 finite, nonnegative hours in resilience_by_time_step.')
-			return values, False
+	profile = hourly_survival(folder)
+	if profile is not None:
+		return profile, False
 	# Older saved projects may only have the annual mean.
 	average = json.loads((folder / 'allOutputData.json').read_text()).get('avgOutage1')
-	if not valid(average):
+	if not _valid_hours(average):
 		raise ValueError(f'Microgrid {name} has neither hourly survival data nor a valid avgOutage1.')
 	return [average] * 8760, True
 
