@@ -13,7 +13,7 @@ from omf.solvers.opendss import dssConvert
 import omf.models
 import microgridup
 import microgridup_control
-from microgridup_qsts import clear_optional_monitors, load_kvar_profile, normalize_monitors
+from microgridup_qsts import clear_optional_monitors, load_kvar_profile, monitor_convergence, normalize_monitors
 import microgridup_validation
 
 
@@ -102,12 +102,9 @@ def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 	print('QSTS with ', CIRCUIT_FILE, 'AND CWD IS ', os.getcwd())
 	logger.warning(f'QSTS with {CIRCUIT_FILE} AND CWD IS {os.getcwd()}')
 	clear_optional_monitors('timeseries')
-	opendss.newQstsPlot(CIRCUIT_FILE,
-		stepSizeInMinutes=60,
-		numberOfSteps=QSTS_STEPS,
-		keepAllFiles=False,
-		actions={},
-		filePrefix='timeseries')
+	with monitor_convergence(QSTS_STEPS, 'Grid-connected', logger) as actions:
+		opendss.newQstsPlot(CIRCUIT_FILE, stepSizeInMinutes=60, numberOfSteps=QSTS_STEPS,
+			keepAllFiles=False, actions=actions, filePrefix='timeseries')
 	tree = dssConvert.dssToTree(CIRCUIT_FILE)
 	normalize_monitors('timeseries', tree)
 	if os.path.exists(f'timeseries_gen.csv'):

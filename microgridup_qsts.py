@@ -1,5 +1,7 @@
 """Conversions shared by the grid-connected and islanded OpenDSS studies."""
 import math
+from contextlib import contextmanager
+from uuid import uuid4
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +27,45 @@ def load_kvar_profile(load, kw_series):
 	if ratio == 0:
 		return None
 	return '[' + ','.join(str(float(kw) * ratio) for kw in kw_series) + ']'
+
+
+@contextmanager
+def monitor_convergence(steps, study, logger, actions=None):
+	"""Check all earlier solves. OMF already checks the last one."""
+	from microgridup import _warn_user
+
+	schedule = dict(actions or {})
+	if steps <= 1:
+		yield schedule
+		return
+	# Mode 5 records solution status in the same run as the power monitors.
+	# Actions execute before each solve, so export at the last step to read
+	# the first N-1 hours without inserting an extra solve or moving a switch.
+	name = 'mgu_solution_' + uuid4().hex
+	schedule[1] = f'new monitor.{name} element=vsource.source terminal=1 mode=5\n' + schedule.get(1, '')
+	schedule[steps] = f'export monitors {name}\n' + schedule.get(steps, '')
+	folder = Path.cwd()
+	try:
+		yield schedule
+		try:
+			export, = folder.glob(f'*{name}*.csv')
+			samples = pd.read_csv(export, usecols=['hour', 'Converged'])
+			if (len(samples) != steps - 1 or samples.hour.isna().any()
+					or not samples.Converged.isin([0, 1]).all()):
+				raise ValueError('Incomplete OpenDSS solution monitor.')
+		except (ValueError, OSError):
+			_warn_user(f'{study} power flow could not verify convergence before the last step.', logger)
+			return
+		failed = samples.loc[samples.Converged == 0, 'hour']
+		if len(failed):
+			hours = ', '.join(str(h) for h in failed.iloc[:8])
+			if len(failed) > 8:
+				hours += f' and {len(failed) - 8} more'
+			_warn_user(f'{study} power flow did not converge in {len(failed)} of {steps} steps. '
+				f'Check the results at OpenDSS hours {hours}. Voltage and power at those times are unreliable.', logger)
+	finally:
+		for export in folder.glob(f'*{name}*.csv'):
+			export.unlink(missing_ok=True)
 
 
 def clear_optional_monitors(prefix):

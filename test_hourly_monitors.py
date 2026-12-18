@@ -157,3 +157,39 @@ class HourlyMonitorTests(unittest.TestCase):
 		hosting.clear_optional_monitors('timezcontrol')
 		self.assertFalse(any(file.exists() for file in files))
 		self.assertEqual(Path('loads.csv').read_text(), 'input')
+
+	def stressed_feeder(self):
+		# Hour two fails with default DSS settings. Hour three converges.
+		Path('circuit_plus_mgAll.dss').write_text(
+			'clear\nnew circuit.test basekv=4.16 bus1=src\n'
+			'new line.f phases=3 bus1=src bus2=town r1=.1 x1=.1 r0=.1 x0=.1 c1=0 c0=0 length=1\n'
+			'new loadshape.m npts=3 interval=1 useactual=yes mult=[10,100000,10]\n'
+			'new load.clinic bus1=town phases=3 kv=4.16 kw=10 pf=1 yearly=m\n'
+			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
+
+	def test_intermediate_nonconvergence_is_visible_even_if_the_final_solve_passes(self):
+		self.stressed_feeder()
+		with patch.object(hosting, '_make_chart'):
+			hosting.gen_powerflow_results(2017, 3, logging.getLogger(__name__))
+		warnings = Path('user_warnings.txt').read_text()
+		self.assertIn('Grid-connected', warnings)
+		self.assertIn('did not converge in 1 of 3', warnings)
+		self.assertIn('OpenDSS hours 2.', warnings)
+		self.assertEqual(list(pd.read_csv('timeseries_load.csv').hour), [1, 2, 3])
+		self.assertFalse(list(Path.cwd().glob('*mgu_solution_*.csv')))
+
+	def test_final_nonconvergence_is_still_an_error(self):
+		self.stressed_feeder()
+		with self.assertRaisesRegex(ValueError, 'did not converge'):
+			hosting.gen_powerflow_results(2017, 2, logging.getLogger(__name__))
+		self.assertFalse(list(Path.cwd().glob('*mgu_solution_*.csv')))
+
+	def test_outage_clock_and_switch_actions_survive_solution_monitoring(self):
+		self.stressed_feeder()
+		actions = {1: 'set hour=8736', 3: 'open line.f 1\nclose line.f 1'}
+		with hosting.monitor_convergence(3, 'Outage control', logging.getLogger(__name__), actions) as schedule:
+			hosting.opendss.newQstsPlot('circuit_plus_mgAll.dss', 60, 3, actions=schedule, filePrefix='control')
+		self.assertIn('OpenDSS hours 8738.', Path('user_warnings.txt').read_text())
+		self.assertEqual(list(pd.read_csv('control_load.csv').hour), [8737, 8738, 8739])
+		self.assertEqual(list(pd.read_csv('control_control.csv')['Tap(pu)']), [0, 1])
+		self.assertEqual(actions, {1: 'set hour=8736', 3: 'open line.f 1\nclose line.f 1'})

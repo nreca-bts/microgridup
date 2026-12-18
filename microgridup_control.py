@@ -11,7 +11,7 @@ from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
 import microgridup_validation
-from microgridup_qsts import clear_optional_monitors, normalize_monitors
+from microgridup_qsts import clear_optional_monitors, monitor_convergence, normalize_monitors
 
 # Constants for interpolators.
 DIESEL_GENERATOR_SIZES = np.array([20, 30, 40, 60, 75, 100, 125, 135, 150, 175, 200, 230, 250, 300, 350, 400, 500, 600, 750, 1000, 1250, 1500, 1750, 2000, 2250]) # https://www.generatorsource.com/Diesel_Fuel_Consumption.aspx
@@ -1921,14 +1921,9 @@ def play(data, outage_start, outage_length, logger):
 	# Run the simulation.  can hang, so wait at most 4 minutes for it to complete
 	FPREFIX = 'timezcontrol'
 	clear_optional_monitors(FPREFIX)
-	newQstsPlot(
-		'circuit_control.dss',
-		stepSizeInMinutes=60, 
-		numberOfSteps=outage_length+48,
-		keepAllFiles=False,
-		actions=actions,
-		filePrefix=FPREFIX
-	)
+	with monitor_convergence(outage_length + 48, 'Outage control', logger, actions) as schedule:
+		newQstsPlot('circuit_control.dss', stepSizeInMinutes=60, numberOfSteps=outage_length + 48,
+			keepAllFiles=False, actions=schedule, filePrefix=FPREFIX)
 	normalize_monitors(FPREFIX, new_dss_tree)
 	_complete_source_monitors(FPREFIX, return_monitors, kva_ratings, outage_length, logger)
 	_complete_fossil_monitors(FPREFIX, fossil_monitors, outage_length)
