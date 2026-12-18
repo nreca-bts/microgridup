@@ -1555,10 +1555,12 @@ REopt Web Tool User Manual.</u></a></td>
 <tr class="even">
 <td><strong>Min Gen Loading (% as decimal)</strong></td>
 <td>0.3</td>
-<td>Please enter a number 0-1 for the the minimum fraction of rated
-total kVA load that must be maintained by the generator. &gt;/= 0.3
-recommended for extended diesel operation. Set to 0 for highest
-likelihood of success in solving optimization. Format 0.XX</td>
+<td>Enter a fraction from 0 to 1 of the combined generator rating in kW.
+For example, 0.30 sets a 30 kW minimum for a running 100 kW generator
+while the grid is available. REopt does not enforce this minimum during
+the modeled outage. The overview and design report flag outage hours
+with positive generation below the threshold. Check individual generator
+loading before relying on the schedule.</td>
 </tr>
 <tr class="odd">
 <td><strong>Fuel Cost (diesel gal equiv)</strong></td>

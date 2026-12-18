@@ -362,7 +362,7 @@ class REoptParameters extends Observable {
                                                         'Min Gen Loading (% as decimal)',
                                                         'Generator:min_turn_down_pct',
                                                         'minGenLoading',
-                                                        'Please enter a number 0-1 for the the minimum fraction of rated total kVA load that must be maintained by the generator. >/= 0.3 recommended for extended diesel operation. Set to 0 for highest likelihood of success in solving optimization. Format 0.XX',
+                                                        'Enter a fraction from 0 to 1 of the combined generator rating in kW. REopt enforces this minimum when generators run while the grid is available. During the outage, the report flags positive output below the minimum.',
                                                         1,
                                                         0),
                 om_cost_per_kw:                     new REoptFloatParameter(

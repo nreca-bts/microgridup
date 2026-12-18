@@ -16,17 +16,46 @@ import microgridup_design as design
 
 
 def write_solved_profiles(directory):
-	"""Provide consistent load, cost and outage metadata for the input staging tests."""
+	"""Supply normal load from the grid and critical load from a generator during the outage."""
 	folder = Path(directory)
 	inputs = json.loads((folder / 'allInputData.json').read_text())
 	normal = pd.read_csv(folder / 'loadShape.csv', header=None)[0].tolist()
 	critical = pd.read_csv(folder / 'criticalLoadShape.csv', header=None)[0].tolist()
 	load = dict(load_series_kw=normal, critical_load_series_kw=critical)
 	start = int(inputs['outage_start_hour'])
-	grid = dict(outage_start_time_step=start, outage_end_time_step=start + int(inputs['outageDuration']) - 1)
-	(folder / 'REoptInputs.json').write_text(json.dumps({'s': {'electric_utility': grid}}))
-	(folder / 'allOutputData.json').write_text(json.dumps(dict(solverStatus1='optimal', totalCost1=42, load1=normal)))
-	(folder / 'results.json').write_text(json.dumps(dict(status='optimal', Financial={'lcc':42}, ElectricLoad=load)))
+	duration = int(inputs['outageDuration'])
+	end = start + duration - 1 if duration else 0
+	grid = dict(outage_start_time_step=start, outage_end_time_step=end)
+	generator = dict(electric_efficiency_full_load=.322, electric_efficiency_half_load=.322,
+		fuel_higher_heating_value_kwh_per_gal=40.7)
+	zeros = [0.] * 8760
+	dispatch = zeros.copy()
+	utility = normal.copy()
+	if duration:
+		dispatch[start-1:end] = critical[start-1:end]
+		utility[start-1:end] = zeros[:duration]
+	size = max(max(dispatch), inputs['genExisting'])
+	fuel = round(sum(dispatch) / (.322 * 40.7), 2)
+	results = dict(status='optimal', Financial={'lcc':42}, ElectricLoad=load,
+		ElectricUtility=dict(electric_to_load_series_kw=utility, electric_to_storage_series_kw=zeros),
+		Generator=dict(size_kw=size, electric_to_load_series_kw=dispatch, electric_to_grid_series_kw=zeros,
+			electric_to_storage_series_kw=zeros, annual_fuel_consumption_gal=fuel))
+	outputs = dict(solverStatus1='optimal', totalCost1=42, load1=normal,
+		sizeDiesel1=size, powerDiesel1=dispatch, fuelUsedDiesel1=fuel)
+	results['Financial'].update(lcc_bau=40, npv=-2, initial_capital_costs=11,
+		initial_capital_costs_after_incentives=9, year_one_om_costs_before_tax=1.2)
+	results['ElectricTariff'] = dict(lifecycle_demand_cost_after_tax_bau=10, lifecycle_demand_cost_after_tax=5,
+		lifecycle_energy_cost_after_tax_bau=30, lifecycle_energy_cost_after_tax=25)
+	outputs.update(totalCostBAU1=40, savings1=-2, initial_capital_costs1=11,
+		initial_capital_costs_after_incentives1=9, yearOneOMCostsBeforeTax1=1,
+		demandCostBAU1=10, demandCost1=5, energyCostBAU1=30, energyCost1=25)
+	if inputs['solarExisting']:
+		results['PV'] = dict(size_kw=inputs['solarExisting'], production_factor_series=zeros,
+			electric_to_load_series_kw=zeros, electric_to_grid_series_kw=zeros, electric_to_storage_series_kw=zeros)
+		outputs.update(sizePV1=inputs['solarExisting'], powerPV1=zeros, powerPVCurtailed1=zeros)
+	(folder / 'REoptInputs.json').write_text(json.dumps({'s': {'electric_utility': grid, 'generator': generator}}))
+	(folder / 'allOutputData.json').write_text(json.dumps(outputs))
+	(folder / 'results.json').write_text(json.dumps(results))
 	(folder / 'cleanMicrogridDesign.html').write_text('<html></html>')
 
 
@@ -97,16 +126,9 @@ class ReoptCacheTests(unittest.TestCase):
 		outputs = json.loads((folder / 'allOutputData.json').read_text())
 		results['status'] = outputs['solverStatus1'] = 'timed-out'
 		start = inputs['outage_start_hour'] - 1
-		stop = start + inputs['outageDuration']
-		grid = outputs['load1'].copy()
-		grid[start:stop] = [0] * (stop - start)
-		dispatch = [0.0] * 8760
-		dispatch[start:stop] = results['ElectricLoad']['critical_load_series_kw'][start:stop]
-		results['ElectricUtility'] = dict(electric_to_load_series_kw=grid, electric_to_storage_series_kw=[0]*8760)
-		results['Generator'] = dict(size_kw=max(dispatch), electric_to_load_series_kw=dispatch,
-			electric_to_grid_series_kw=[0]*8760, electric_to_storage_series_kw=[0]*8760, annual_fuel_consumption_gal=10)
-		results['ElectricStorage'] = dict(size_kw=0, storage_to_load_series_kw=[])
-		outputs.update(powerDiesel1=dispatch, sizeDiesel1=max(dispatch))
+		grid = results['ElectricUtility']['electric_to_load_series_kw']
+		dispatch = results['Generator']['electric_to_load_series_kw']
+		results['ElectricStorage'] = dict(size_kw=0, size_kwh=0, storage_to_load_series_kw=[])
 		(folder / 'allOutputData.json').write_text(json.dumps(outputs))
 		path = folder / 'results.json'
 		path.write_text(json.dumps(results))
@@ -127,6 +149,31 @@ class ReoptCacheTests(unittest.TestCase):
 				with self.assertRaises(design.ReoptRunError):
 					design._raise_for_failed_reopt_run(str(folder))
 				obj[field] = old
+
+	def test_stale_and_missing_financials_are_not_usable_results(self):
+		self.run_island()
+		folder = self.folder
+		inputs = json.loads((folder / 'allInputData.json').read_text())
+		output_path = folder / 'allOutputData.json'
+		report = json.loads(output_path.read_text())
+		self.assertTrue(design._reopt_cache_matches(folder, inputs))
+		# The baseline has a valid negative NPV. A plausible LCC by itself
+		# cannot establish the matching baseline, savings or equipment budget.
+		missing = dict(report)
+		del missing['initial_capital_costs1']
+		for invalid in (missing, dict(report, savings1=[-2]), dict(report, savings1=9999998), dict(report, totalCostBAU1=0),
+				dict(report, energyCost1=float('nan')), dict(report, initial_capital_costs_after_incentives1=100)):
+			output_path.write_text(json.dumps(invalid))
+			self.assertFalse(design._reopt_cache_matches(folder, inputs))
+			with self.assertRaises(design.ReoptRunError):
+				design._raise_for_failed_reopt_run(str(folder))
+		path = folder / 'results.json'
+		results = json.loads(path.read_text())
+		results['Financial']['npv'] = report['savings1'] = 9999998
+		path.write_text(json.dumps(results))
+		output_path.write_text(json.dumps(report))
+		with self.assertRaisesRegex(design.ReoptRunError, 'Net present value'):
+			design._raise_for_failed_reopt_run(str(folder))
 
 	def test_mismatched_outage_invalidates_cache(self):
 		self.run_island()

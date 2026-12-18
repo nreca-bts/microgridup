@@ -408,7 +408,7 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 
 
 def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
-	"""Check hourly AC power and equipment limits before accepting a time-limited solution."""
+	"""Verify fresh or cached results against the requested load and operating limits."""
 	# REopt rounds equipment ratings to hundredths of a kW and dispatch to
 	# thousandths. This tolerance covers the accumulated rounding at each bus.
 	tol = 0.01
@@ -456,8 +456,28 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			if np.any(np.abs(reported - to_load - to_storage - to_grid) > tol):
 				raise ValueError(f'{source} output does not match the dispatch report.')
 		if source == 'Generator':
-			if rating(unit, 'annual_fuel_consumption_gal') > float(inputs['fuelAvailable']) + tol:
+			generation = to_load + to_storage + to_grid
+			connected = generation.copy()
+			connected[window] = 0
+			if inputs['dieselOnlyRunsDuringOutage'] and np.any(connected > tol):
+				raise ValueError('Outage-only generator runs while the grid is available.')
+			if np.any((connected > tol) & (connected < power * float(inputs['minGenLoading']) - tol)):
+				raise ValueError('Generator runs below minimum loading while connected to the grid.')
+			fuel = rating(unit, 'annual_fuel_consumption_gal')
+			if fuel > float(inputs['fuelAvailable']) + tol:
 				raise ValueError('Generator fuel use exceeds the available fuel.')
+			if not np.isclose(fuel, float(outputs['fuelUsedDiesel1']), rtol=0, atol=tol):
+				raise ValueError('Generator fuel use does not match the report.')
+			# With equal half- and full-load efficiencies the REopt fuel curve
+			# has no intercept. Each AC flow rounds to .001 kW and fuel to .01 gal.
+			gen = scenario['generator']
+			if gen['electric_efficiency_full_load'] == gen['electric_efficiency_half_load']:
+				kwh_per_gallon = gen['electric_efficiency_full_load'] * gen['fuel_higher_heating_value_kwh_per_gal']
+				minimum = sum(np.maximum(flow - .0005, 0).sum() for flow in (to_load, to_storage, to_grid))
+				maximum = generation.sum() + 3 * len(generation) * .0005
+				margin = .005 * kwh_per_gallon + tol
+				if not minimum - margin <= fuel * kwh_per_gallon <= maximum + margin:
+					raise ValueError('Generator fuel use is inconsistent with its hourly dispatch.')
 		else:
 			power *= series(unit, 'production_factor_series')
 		if np.any(to_load + to_storage + to_grid > power + tol):
@@ -466,19 +486,21 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		charging += to_storage
 	battery = results.get('ElectricStorage')
 	kw = rating(battery, 'size_kw') if battery else 0
+	kwh = rating(battery, 'size_kwh') if battery else 0
 	if not np.isclose(kw, float(outputs.get('powerBattery1', 0)), rtol=0, atol=tol) or np.any(charging > kw + tol):
 		raise ValueError('Battery charging or reported power is inconsistent with its rating.')
+	if not np.isclose(kwh, float(outputs.get('capacityBattery1', 0)), rtol=0, atol=tol):
+		raise ValueError('Battery capacity does not match the report.')
 	# A disabled battery has an empty discharge and state of charge series.
-	if kw or (battery and battery.get('storage_to_load_series_kw')):
+	if kw or kwh or (battery and battery.get('storage_to_load_series_kw')):
 		discharge = series(battery, 'storage_to_load_series_kw')
-		kwh = rating(battery, 'size_kwh')
 		if not kwh or np.any(discharge + charging > kw + tol):
 			raise ValueError('Invalid battery capacity or dispatch.')
 		reported = series(outputs, 'powerBatteryToLoad1')
 		for source in ('Grid', 'PV', 'Diesel', 'Wind'):
 			reported -= microgridup_hosting_cap._dispatch_series(outputs, f'power{source}ToBattery1', optional=True)
-		if not np.isclose(kwh, float(outputs['capacityBattery1']), rtol=0, atol=tol) or np.any(np.abs(reported - discharge + charging) > tol):
-			raise ValueError('Battery capacity or dispatch does not match the report.')
+		if np.any(np.abs(reported - discharge + charging) > tol):
+			raise ValueError('Battery dispatch does not match the report.')
 		soc = series(battery, 'soc_series_fraction')
 		if np.any(soc > 1.001) or np.any(soc < float(inputs['batterySocMinFraction']) - 0.001):
 			raise ValueError('Battery state of charge is outside the operating range.')
@@ -495,6 +517,51 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		raise ValueError('Hourly dispatch does not meet the requested load.')
 
 
+def _validate_sizes(inputs, results):
+	"""Compare total equipment ratings with the bounds sent to REopt."""
+	def check(technology, setting, field='size_kw', minimum_offset=0, maximum_offset=0):
+		size = float(results.get(technology, {}).get(field, 0))
+		minimum = float(inputs[setting + 'Min']) + minimum_offset
+		maximum = float(inputs[setting + 'Max']) + maximum_offset
+		if not minimum - .01 <= size <= maximum + .01:
+			raise ValueError(f'{technology} {field} {size} is outside the requested range {minimum} to {maximum}.')
+
+	# PV and generators take bounds on new kW. OMF adds existing wind to
+	# the upper bound alone. Both storage limits refer to total capacity.
+	for source, setting, key in (('PV', 'solar', 'solarExisting'), ('Generator', 'diesel', 'genExisting')):
+		existing = float(inputs[key])
+		check(source, setting, minimum_offset=existing, maximum_offset=existing)
+	check('Wind', 'wind', maximum_offset=float(inputs['windExisting']))
+	check('ElectricStorage', 'batteryPower')
+	check('ElectricStorage', 'batteryCapacity', 'size_kwh')
+
+
+def _validate_financials(results, outputs):
+	"""Reconcile the report's unadjusted dollars with this REopt solve."""
+	financial = results['Financial']
+	tariff = results['ElectricTariff']
+	amounts = {
+		'totalCost1': financial['lcc'],
+		'totalCostBAU1': financial['lcc_bau'],
+		'savings1': financial['npv'],
+		'initial_capital_costs1': financial['initial_capital_costs'],
+		'initial_capital_costs_after_incentives1': financial['initial_capital_costs_after_incentives'],
+		'yearOneOMCostsBeforeTax1': round(financial['year_one_om_costs_before_tax']),
+		'demandCostBAU1': tariff['lifecycle_demand_cost_after_tax_bau'],
+		'demandCost1': tariff['lifecycle_demand_cost_after_tax'],
+		'energyCostBAU1': tariff['lifecycle_energy_cost_after_tax_bau'],
+		'energyCost1': tariff['lifecycle_energy_cost_after_tax'],
+	}
+	for key, expected in amounts.items():
+		reported = outputs[key]
+		if (type(reported) not in (int, float) or type(expected) not in (int, float)
+				or not np.isfinite(expected) or not np.isclose(reported, expected, rtol=0, atol=.01)):
+			raise ValueError(f'Missing or inconsistent reported cost: {key}.')
+	# REopt rounds the difference of the two lifecycle costs to cents.
+	if not np.isclose(financial['lcc_bau'] - financial['lcc'], financial['npv'], rtol=0, atol=.01):
+		raise ValueError('Net present value differs from the change in lifecycle cost.')
+
+
 def _check_solution(folder, inputs):
 	"""Validate the same result files for fresh solves and cache hits."""
 	results = json.loads((folder / 'results.json').read_text())
@@ -502,9 +569,7 @@ def _check_solution(folder, inputs):
 	status = results['status']
 	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
 		raise ValueError(f'No consistent solution (REopt status {status}).')
-	cost = float(results['Financial']['lcc'])
-	if not np.isfinite(cost) or not np.isclose(cost, float(outputs['totalCost1']), rtol=0, atol=.01):
-		raise ValueError('Missing or inconsistent lifecycle cost.')
+	_validate_financials(results, outputs)
 	# An interrupted rerun can leave old result files alongside new inputs.
 	load = np.fromstring(inputs['loadShape'], sep='\n')
 	critical = np.fromstring(inputs['criticalLoadShape'], sep='\n')
@@ -515,14 +580,16 @@ def _check_solution(folder, inputs):
 		if expected.shape != (8760,) or actual.shape != expected.shape or not np.isfinite(actual).all() or not np.allclose(expected, actual, rtol=1e-9, atol=1e-8):
 			raise ValueError('REopt load profile differs from the requested profile.')
 	scenario = json.loads((folder / 'REoptInputs.json').read_text())['s']
-	if inputs['outageDuration']:
-		grid = scenario['electric_utility']
-		start = int(inputs['outage_start_hour'])
-		end = start + int(inputs['outageDuration']) - 1
-		if not 1 <= start <= end <= 8760 or (grid['outage_start_time_step'], grid['outage_end_time_step']) != (start, end):
-			raise ValueError('REopt outage differs from the requested window.')
-	if status == 'timed-out':
-		_validate_dispatch(inputs, results, outputs, scenario, load, critical)
+	grid = scenario['electric_utility']
+	start = int(inputs['outage_start_hour'])
+	duration = int(inputs['outageDuration'])
+	end = start + duration - 1 if duration else 0
+	if not ((start == end == duration == 0) or 1 <= start <= end <= 8760):
+		raise ValueError('Invalid requested outage window.')
+	if (grid['outage_start_time_step'], grid['outage_end_time_step']) != (start, end):
+		raise ValueError('REopt outage differs from the requested window.')
+	_validate_sizes(inputs, results)
+	_validate_dispatch(inputs, results, outputs, scenario, load, critical)
 	return status
 
 
@@ -732,6 +799,23 @@ def _generation_overview(all_input_data, all_output_data, electric_load):
 	}, index=['Existing', 'New', 'Total', 'Average', 'Peak'], dtype=np.float64)
 
 
+def _generator_loading_warning(inputs, outputs):
+	"""REopt enforces generator turndown only in grid-connected hours for this model."""
+	fraction = float(inputs.get('minGenLoading', 0))
+	minimum = fraction * float(outputs.get('sizeDiesel1', 0))
+	duration = int(inputs.get('outageDuration', 0))
+	if not minimum or not duration:
+		return None
+	start = int(inputs['outage_start_hour']) - 1
+	generation = microgridup_hosting_cap._dispatch_series(outputs, 'powerDiesel1')[start:start + duration]
+	low = generation[(generation > .001) & (generation < minimum - .01)]
+	if low.size:
+		return (f'Generator output falls below the selected {fraction * 100:.4g}% minimum '
+			f'({minimum:,.2f} kW) in {low.size} of {duration} outage hours, reaching {low.min():,.3f} kW. '
+			'REopt enforces minimum loading only while grid-connected. Check individual generator operating limits.')
+	return None
+
+
 def _microgrid_design_output(reopt_dirname, logger):
 	''' Generate a clean microgridDesign output with edge-to-edge design. '''
 	assert isinstance(reopt_dirname, str)
@@ -875,14 +959,18 @@ def _microgrid_design_output(reopt_dirname, logger):
 		mgd_template = j2.Template(inFile.read())
 	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(reopt_dirname, allOutData)
 	financials = microgridup_hosting_cap._generation_financials(reopt_dirname, allOutData, sizes)
-	warning = None
+	warnings = []
+	name = Path(reopt_dirname).name.removeprefix('reopt_')
 	if allOutData.get('solverStatus1') == 'timed-out':
-		name = Path(reopt_dirname).name.removeprefix('reopt_')
-		warning = (f'{name} reached the REopt time limit. The reported design meets the modeled load '
+		warnings.append(f'{name} reached the REopt time limit. The reported design meets the modeled load '
 			'and dispatch checks. A lower-cost design may exist.')
+	loading = _generator_loading_warning(all_input_data, allOutData)
+	if loading:
+		warnings.append(f'{name} — {loading}')
+	for warning in warnings:
 		microgridup._warn_user(warning, logger)
 	mgd = mgd_template.render(
-		solver_warning=warning,
+		solver_warning=' '.join(warnings),
 		chart_html=all_html,
 		allInputData=allInputData,
 		financials=financials,
