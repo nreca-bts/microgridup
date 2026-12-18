@@ -9,6 +9,7 @@ from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
 import omf.models
 import microgridup
+import microgridup_control
 from microgridup_qsts import clear_optional_monitors, load_kvar_profile, normalize_monitors
 import microgridup_validation
 
@@ -45,6 +46,46 @@ def run(data, mg_name, input_dss_filename, output_dss_filename, logger):
 	_microgrid_report_csv(data, mg_name, f'ultimate_rep_{output_dss_filename}.csv', logger)
 
 
+def _warn_storage_tracking(tree, logger):
+	"""Compare signed AC schedules to the power OpenDSS actually accepted."""
+	objects = {row.get('object'): row for row in tree if row.get('!CMD') == 'new'}
+	samples = None
+	for key, battery in objects.items():
+		if not key or not key.startswith('storage.battery_') or battery.get('dispmode') != 'follow':
+			continue
+		name = key.partition('.')[2]
+		shape = battery.get('yearly')
+		profile = objects.get(f'loadshape.{shape}', {})
+		# Restrict the check to MicrogridUP's hourly, per-unit FOLLOW profiles.
+		if (shape != name + '_shape' or profile.get('useactual') != 'no'
+				or profile.get('interval') != '1' or battery.get('%idlingkw') != '0'
+				or 'kwrated' not in battery or battery.get('enabled') == 'no'):
+			continue
+		fractions = microgridup_control._parse_mult_field(tree, shape)
+		if fractions is None or len(fractions) != 8760:
+			continue
+		if samples is None:
+			samples = pd.read_csv('timeseries_gen.csv')
+		rows = samples[samples.Name == f'mongenerator-{key}']
+		if rows.empty:
+			rows = samples[samples.Name == f'mongenerator-{name}']
+		if rows.empty:
+			continue
+		hours = rows.hour.to_numpy(dtype=int)
+		request = fractions[(hours - 1) % len(fractions)] * float(battery['kwrated'])
+		# Monitors count power into the device as positive. FOLLOW does the reverse.
+		actual = -rows.filter(items=['P1(kW)', 'P2(kW)', 'P3(kW)']).sum(axis=1, min_count=1).to_numpy()
+		error = np.abs(actual - request)
+		missed = np.flatnonzero(error > .01)
+		if missed.size:
+			worst = missed[error[missed].argmax()]
+			microgridup._warn_user(
+				f'Grid-connected OpenDSS power for {name} differed from its schedule by over 0.01 kW '
+				f'in {missed.size} of {len(rows)} hours. Largest difference at hour {hours[worst]} '
+				f'was {error[worst]:.2f} kW (scheduled {request[worst]:.2f}, simulated {actual[worst]:.2f}, '
+				'positive for discharge).', logger)
+
+
 def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 	''' Generate full powerflow results on a given circuit. '''
 	CIRCUIT_FILE = 'circuit_plus_mgAll.dss'
@@ -57,8 +98,10 @@ def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 		keepAllFiles=False,
 		actions={},
 		filePrefix='timeseries')
-	normalize_monitors('timeseries', dssConvert.dssToTree(CIRCUIT_FILE))
+	tree = dssConvert.dssToTree(CIRCUIT_FILE)
+	normalize_monitors('timeseries', tree)
 	if os.path.exists(f'timeseries_gen.csv'):
+		_warn_storage_tracking(tree, logger)
 		_make_chart('timeseries_gen.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Generator Output", "Average hourly kW")
 	_make_chart('timeseries_load.csv', 'Name', 'hour', ['V1(PU)','V2(PU)','V3(PU)'], YEAR, QSTS_STEPS, "Load Voltage", "PU", ansi_bands = True)
 	_make_chart('timeseries_source.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Voltage Source Output", "Average hourly kW")
@@ -273,6 +316,49 @@ def _dispatch_tree(filename):
 	return tree, assets
 
 
+def _new_storage_settings(mg_name, kwh, grid_charging, local_charging, logger):
+	"""Initialize only the new bank using the AC-side REopt storage parameters."""
+	filename = f'reopt_{mg_name}/REoptInputs.json'
+	if not path.isfile(filename):
+		# Older projects may have only the OMF output. Keep legacy defaults.
+		microgridup._warn_user(
+			f'{mg_name} has no REoptInputs.json. OpenDSS starts new storage full with its default '
+			'reserve and 96% charge and discharge efficiency.', logger)
+		return {'kwhstored': str(kwh), '%effcharge': '96', '%effdischarge': '96'}
+	with open(filename) as file:
+		attr = json.load(file)['s']['storage']['attr']['ElectricStorage']
+	reserve = float(attr['soc_min_fraction'])
+	if attr.get('optimize_soc_init_fraction'):
+		# REopt makes optimized initial energy equal to the last hour's energy.
+		with open(f'reopt_{mg_name}/results.json') as file:
+			battery = json.load(file)['ElectricStorage']
+		initial = _dispatch_series(battery, 'soc_series_fraction')[-1]
+		# REopt reports kWh to .01 and SOC to .001. A full bank can round
+		# slightly above unity even after the solution passed validation.
+		if 1 < initial <= 1 + .0005 + .005 / battery['size_kwh']:
+			initial = 1
+	else:
+		initial = float(attr['soc_init_fraction'])
+	if not (0 <= initial <= 1 and 0 <= reserve <= 1):
+		raise ValueError(f'Invalid REopt storage state of charge or reserve for {mg_name}.')
+	charge = float(attr['charge_efficiency'])
+	grid_charge = float(attr['grid_charge_efficiency'])
+	discharge = float(attr['discharge_efficiency'])
+	if not all(0 < efficiency <= 1 for efficiency in (charge, grid_charge, discharge)):
+		raise ValueError(f'Invalid REopt storage efficiency for {mg_name}.')
+	if grid_charging and grid_charge != charge:
+		if local_charging:
+			microgridup._warn_user(
+				f'{mg_name} charges from both grid and local generation. OpenDSS uses one charging '
+				f'efficiency ({charge:.2%}) and cannot apply the separate grid efficiency ({grid_charge:.2%}).', logger)
+		else:
+			charge = grid_charge
+	return {
+		'kwhstored': str(kwh * initial), '%reserve': str(100 * reserve),
+		'%effcharge': str(100 * charge), '%effdischarge': str(100 * discharge),
+	}
+
+
 def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	"""Write generation.csv and return the new OpenDSS objects and retired battery names.
 
@@ -337,10 +423,20 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 	batteries = {name: float(assets[name]['kwrated'])
 		for name in existing if name.startswith('battery_')}
 	dispatch = np.zeros(8760)
+	grid_charging = local_charging = False
 	if power_kw > 0:
-		dispatch = _dispatch_series(output, 'powerBatteryToLoad1')
-		for source in ('Grid', 'PV', 'Diesel', 'Wind'):
-			dispatch -= _dispatch_series(output, f'power{source}ToBattery1', optional=True)
+		discharge = _dispatch_series(output, 'powerBatteryToLoad1')
+		grid = _dispatch_series(output, 'powerGridToBattery1', optional=True)
+		local = sum(_dispatch_series(output, f'power{source}ToBattery1', optional=True)
+			for source in ('PV', 'Diesel', 'Wind'))
+		dispatch = discharge - grid - local
+		grid_charging, local_charging = grid.any(), local.any()
+		overlap = np.flatnonzero((discharge > 0) & (grid + local > 0))
+		if overlap.size:
+			microgridup._warn_user(
+				f'{mg_name} has simultaneous REopt battery charging and discharging in {overlap.size} '
+				f'hours, starting at hour {overlap[0] + 1}. OpenDSS follows net power only. Conversion '
+				'losses, stored energy and delivered power can differ from REopt.', logger)
 
 	replacement = sizes['battery_pow_new'] > 0
 	# A zero grid-connected schedule can mean standby service. Retire existing
@@ -350,9 +446,10 @@ def _build_new_gen_ob_and_shape(data, mg_name, dss_filename, logger):
 		name = f'battery_{gen_bus}'
 		new_objects.append({
 			'!CMD': 'new', 'object': f'storage.{name}', **connection, 'kwrated': str(new_kw),
-			'dispmode': 'follow', 'kwhstored': str(new_kwh), 'kwhrated': str(new_kwh),
-			'%charge': '100', '%discharge': '100', '%effcharge': '96',
-			'%effdischarge': '96', '%idlingkw': '0',
+			# OpenDSS resets stored energy when setting the nameplate kWh.
+			'dispmode': 'follow', 'kwhrated': str(new_kwh),
+			**_new_storage_settings(mg_name, new_kwh, grid_charging, local_charging, logger),
+			'%charge': '100', '%discharge': '100', '%idlingkw': '0',
 		})
 		# A power upgrade retires the old units. An energy-only expansion
 		# shares the schedule in proportion to the two fleets' rated kWh.

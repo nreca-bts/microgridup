@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import opendssdirect as dss
@@ -13,7 +14,7 @@ import pandas as pd
 from omf.solvers.opendss import dssConvert
 
 from microgridup_control import apply_manual_balance_to_tree, compute_manual_balance
-from microgridup_hosting_cap import _build_new_gen_ob_and_shape, _make_full_dss
+from microgridup_hosting_cap import _build_new_gen_ob_and_shape, _make_full_dss, gen_powerflow_results
 
 
 def hourly(*values):
@@ -62,6 +63,88 @@ class DispatchShapeTests(unittest.TestCase):
 		Path('production_factor_series.csv').write_text('pv_production_factor_series\n0\n')
 		_make_full_dss(self.mg, self.added, 'base.dss', 'result.dss', self.retired)
 		return dssConvert.dssToTree('result.dss')
+
+	def storage_inputs(self, **changes):
+		attributes = dict(soc_init_fraction=.5, soc_min_fraction=.3, charge_efficiency=.93,
+			grid_charge_efficiency=.93, discharge_efficiency=.85)
+		attributes.update(changes)
+		Path('reopt_test/REoptInputs.json').write_text(json.dumps(
+			{'s': {'storage': {'attr': {'ElectricStorage': attributes}}}}))
+		self.batteries = {}
+		self.output = dict(powerBattery1=10, capacityBattery1=40,
+			powerGridToBattery1=hourly(10), powerBatteryToLoad1=hourly(0, 8.5))
+
+	def test_first_hour_charge_reaches_feeder_and_stored_energy(self):
+		self.storage_inputs()
+		self.build()
+		self.assemble()
+		dss.Text.Command(f'redirect "{Path("result.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		for expected_kw, expected_kwh in ((-10, 29.3), (8.5, 19.3)):
+			dss.Solution.Solve()
+			self.assertTrue(dss.Solution.Converged())
+			dss.Storages.Name('battery_mg')
+			self.assertAlmostEqual(-sum(dss.CktElement.Powers()[::2]), expected_kw, delta=.01)
+			self.assertAlmostEqual(dss.Storages.puSOC() * 40, expected_kwh, delta=.01)
+		self.assertEqual(float(self.added[0]['%reserve']), 30)
+
+	def test_first_hour_outage_respects_initial_energy_and_reserve(self):
+		self.storage_inputs()
+		self.build()
+		balance = compute_manual_balance(0, 2, self.mg, self.assemble(), logging.getLogger(__name__))
+		# (50% - 30%) * 40 kWh * 85% discharge efficiency.
+		np.testing.assert_allclose(balance['storage_kw']['battery_mg'], [6.8, 0], atol=1e-10)
+
+	def test_energy_expansion_initializes_only_new_capacity(self):
+		self.storage_inputs()
+		self.batteries = {'battery_a_existing': 5}
+		self.output.update(batteryKwExisting1=5, batteryKwhExisting1=25, powerBattery1=5,
+			powerGridToBattery1=hourly(4), powerBatteryToLoad1=hourly())
+		self.build()
+		devices = {o['object']: o for o in self.assemble() if o.get('object', '').startswith('storage.')}
+		self.assertEqual(float(devices['storage.battery_mg']['kwhstored']), 7.5)
+		self.assertEqual(float(devices['storage.battery_a_existing']['kwhstored']), 20)
+
+	def test_cyclic_soc_and_grid_only_efficiency(self):
+		self.storage_inputs(optimize_soc_init_fraction=True, grid_charge_efficiency=.9)
+		Path('reopt_test/results.json').write_text(json.dumps(
+			{'ElectricStorage': {'size_kwh': 40, 'soc_series_fraction': [.975] + [.75] * 8759}}))
+		self.output.update(powerBatteryToLoad1=hourly(0, 7.65))
+		self.build()
+		self.assertEqual(float(self.added[0]['kwhstored']), 30)
+		self.assertEqual(float(self.added[0]['%effcharge']), 90)
+
+	def test_mixed_charge_efficiencies_are_disclosed(self):
+		self.storage_inputs(grid_charge_efficiency=.9)
+		self.output.update(sizePV1=3, powerPV1=hourly(0, 0, 3), powerPVToBattery1=hourly(0, 0, 3))
+		self.build()
+		battery = next(o for o in self.added if o['object'] == 'storage.battery_mg')
+		self.assertEqual(float(battery['%effcharge']), 93)
+		self.assertIn('grid efficiency (90.00%)', Path('user_warnings.txt').read_text())
+
+	def test_simultaneous_dispatch_and_missed_charge_are_visible(self):
+		# Charging at 5 kW and discharging at 3.2 kW leaves stored energy
+		# unchanged at 80% each way. FOLLOW cannot charge a full battery.
+		self.storage_inputs(soc_init_fraction=1, charge_efficiency=.8, grid_charge_efficiency=.8,
+			discharge_efficiency=.8)
+		self.output.update(powerGridToBattery1=hourly(0, 5), powerBatteryToLoad1=hourly(0, 3.2))
+		shapes = self.build()
+		self.assertAlmostEqual(shapes.battery_mg[1], -.18)
+		self.assemble()
+		Path('result.dss').rename('circuit_plus_mgAll.dss')
+		with patch('microgridup_hosting_cap._make_chart'):
+			gen_powerflow_results(2017, 8762, logging.getLogger(__name__))
+		warnings = Path('user_warnings.txt').read_text()
+		self.assertIn('simultaneous', warnings)
+		self.assertIn('battery_mg', warnings)
+		self.assertIn('hour 2', warnings)
+		self.assertIn('2 of 8762 hours', warnings)
+		self.assertIn('1.80 kW', warnings)
+
+	def test_invalid_storage_efficiency_is_rejected(self):
+		self.storage_inputs(discharge_efficiency=0)
+		with self.assertRaisesRegex(ValueError, 'efficiency'):
+			self.build()
 
 	def test_small_economic_size_uses_the_actual_fleet_nameplate(self):
 		shapes = self.build()
