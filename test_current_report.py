@@ -54,6 +54,25 @@ class CurrentReportTests(unittest.TestCase):
 		self.assertEqual(rows[0]['crit_color'], '1')
 		self.assertNotEqual(rows[0]['mg_color'], rows[1]['mg_color'])
 
+	def test_map_preserves_named_critical_meters(self):
+		loads = ['straße', 'east.wing', 'clinic,west']
+		islands = mgu.get_immutable_dict({'west': {'loads': loads}})
+		elements = [{'!CMD': 'new', 'object': 'load.' + name} for name in loads + ['off.site']]
+		with patch.object(mgu.microgridup_control, 'get_all_mg_elements', return_value={'west': loads}), \
+				patch.object(mgu, 'get_all_colorable_elements', return_value=elements):
+			colors = mgu.colorby_mgs('circuit.omd', islands, ('STRASSE', 'east.wing', 'clinic,west'))
+		rows = list(csv.reader(colors['coloringFiles']['microgridColoring.csv']['csv'].splitlines()))
+		self.assertCountEqual(rows[1:], [[name, 'west', '1'] for name in loads] + [['off.site', '0', '0']])
+
+	def test_outside_meter_names_survive_class_filter_and_repeated_edits(self):
+		tree = [{'!CMD': 'new', 'object': name} for name in ('line.a', 'load.pipeline', 'load.other', 'loadshape.daily')]
+		tree.append({'!CMD': 'edit', 'object': 'load.other', 'kw': '20'})
+		with patch.object(mgu.dssConvert, 'omdToTree', return_value=tree), \
+				patch.object(mgu.microgridup_control, 'get_all_mg_elements', return_value={}):
+			colors = mgu.colorby_mgs('circuit.omd', mgu.get_immutable_dict({}), ())
+		rows = csv.DictReader(colors['coloringFiles']['microgridColoring.csv']['csv'].splitlines())
+		self.assertCountEqual([row['bus'] for row in rows], ['pipeline', 'other'])
+
 	def test_files_exclude_stale_outputs_and_keep_reused_results(self):
 		tmp = tempfile.TemporaryDirectory()
 		self.addCleanup(tmp.cleanup)

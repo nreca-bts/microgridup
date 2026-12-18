@@ -1,3 +1,4 @@
+import csv, io
 import os, json, datetime, traceback, re, sys, logging, shutil, copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -804,35 +805,35 @@ def colorby_mgs(omd_path, mg_group_dictionary, critical_loads):
 			}
 		}
 	}
-	output_csv = 'bus,mg_color,crit_color\n'
+	output_csv = io.StringIO()
+	writer = csv.writer(output_csv, lineterminator='\n')
+	writer.writerow(['bus', 'mg_color', 'crit_color'])
 	all_mg_elements = microgridup_control.get_all_mg_elements(None, mg_group_dictionary, omdPath=omd_path)
 	all_colorable_elements = get_all_colorable_elements(None, omd_path)
-	critical = {name.lower() for name in critical_loads}
+	critical = {name.casefold() for name in critical_loads}
 	seen = set()
 	for mg_key in mg_group_dictionary:
 		all_items = list(all_mg_elements[mg_key])
 		for item in all_items:
-			critical_binary = 1 if item.lower() in critical else 0
-			output_csv += item + ',' + str(mg_key) + ',' + str(critical_binary) + '\n'
+			critical_binary = 1 if item.casefold() in critical else 0
+			writer.writerow([item, mg_key, critical_binary])
 			seen.add(item.lower())
 	# Reserve a distinct color for unassigned elements even for an island named 0.
 	outside = 'Outside microgrids' if '0' in mg_group_dictionary else '0'
 	for item in all_colorable_elements:
-		name = item.get('bus') if item['!CMD'] == 'setbusxy' else item.get('object').split('.')[1]
+		name = item.get('bus') if item['!CMD'] == 'setbusxy' else item.get('object').partition('.')[2]
 		if name.lower() not in seen:
-			output_csv += name + ',' + outside + ',0\n'
-	attachments_keys['coloringFiles']['microgridColoring.csv']['csv'] = output_csv
+			writer.writerow([name, outside, 0])
+			seen.add(name.lower())
+	attachments_keys['coloringFiles']['microgridColoring.csv']['csv'] = output_csv.getvalue()
 	return attachments_keys
 
 
 def get_all_colorable_elements(dss_path, omd_path=None):
-	if not dss_path:
-		tree = dssConvert.omdToTree(omd_path)
-		colorable_elements = [x for x in tree if x['!CMD'] in ('new','edit','setbusxy') and 'loadshape' not in x.get('object','') and 'line' not in x.get('object','')]
-	else:
-		tree = dssConvert.dssToTree(dss_path)
-	colorable_elements = [x for x in tree if x['!CMD'] in ('new','edit','setbusxy') and 'loadshape' not in x.get('object','') and 'line' not in x.get('object','')]
-	return colorable_elements
+	tree = dssConvert.dssToTree(dss_path) if dss_path else dssConvert.omdToTree(omd_path)
+	# Exclude line and loadshape classes, not meters such as load.pipeline.
+	return [ob for ob in tree if ob['!CMD'] in ('new', 'edit', 'setbusxy')
+		and not ob.get('object', '').startswith(('line', 'loadshape.'))]
 
 
 def _to_float(value, default=0.0):
