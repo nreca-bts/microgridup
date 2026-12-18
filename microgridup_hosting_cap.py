@@ -357,7 +357,11 @@ def _dispatch_tree(filename):
 	assets = {}
 	loads = {}
 	ratings = None
-	for row in dssConvert.dssToTree(filename):
+	rows = dssConvert.dssToTree(filename)
+	disconnected, _, obsolete = microgridup_validation.storage_connections(rows)
+	for index, row in enumerate(rows):
+		if index in obsolete:
+			continue
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
 		early_kvar = 'kvar' in row and 'kw' in row and list(row).index('kvar') < list(row).index('kw')
@@ -406,8 +410,14 @@ def _dispatch_tree(filename):
 			elif name in assets and cmd == 'edit':
 				# DSS processes properties in order, e.g. PF after kvar.
 				asset = assets[name]
+				terminal = {'!CMD': 'edit', 'object': obj}
 				for key, value in row.items():
 					if key in ('!CMD', 'object'):
+						continue
+					# A change in terminal size can reset prior OPEN commands.
+					# Keep the electrical settings at the point DSS applied them.
+					if obj.startswith('storage.') and (key == 'kv' or 'phases'.startswith(key) or 'conn'.startswith(key)):
+						terminal[key] = value
 						continue
 					if (key == 'kw' and obj.startswith('generator.') and 'kvar' in asset
 							and float(asset.get('kw', 0))):
@@ -416,14 +426,16 @@ def _dispatch_tree(filename):
 					else:
 						asset.pop(key, None)
 					asset[key] = value
+				if len(terminal) > 2:
+					tree.append(terminal)
 				continue
 			elif name in assets and cmd in ('enable', 'disable'):
 				assets[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
 				continue
 		tree.append(row)
-	for row in assets.values():
+	for name, row in assets.items():
 		# OpenDSS interprets only values beginning with Y or T as true.
-		if not str(row.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
+		if name in disconnected or not str(row.get('enabled', 'yes')).strip("'\"").lower().startswith(('y', 't')):
 			row['enabled'] = 'no'
 	return tree, assets
 
@@ -753,6 +765,9 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 		kind, _, name = key.partition('.')
 		name = name.lower()
 		if ob.get('!CMD') != 'new':
+			# A retired unit no longer exists when DSS replays its commands.
+			if kind == 'storage' and name in retired_batteries:
+				continue
 			result.append(ob)
 			continue
 		if kind == 'load':

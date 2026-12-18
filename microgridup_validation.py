@@ -689,6 +689,71 @@ def _switch_states(omd):
 	return disabled, restore, isolated
 
 
+def storage_connections(rows):
+	"""Track storage switches in file order before dispatch collapses the EDIT rows.
+
+	Return unavailable names, partly open names and obsolete switch rows.
+	Include the return conductor when checking for a path through the unit.
+	"""
+	histories = {}
+	for index, row in enumerate(rows):
+		target = row.get('object', '')
+		if target.startswith('storage.battery_'):
+			histories.setdefault(target.partition('.')[2], []).append(index)
+	offline, partial, obsolete = set(), set(), set()
+	for name, commands in histories.items():
+		if not any(rows[i]['!CMD'] == 'open' for i in commands):
+			continue
+		phases, delta, enabled = 3, False, True
+		conductors = 4
+		opened, switches = set(), []
+		for index in commands:
+			row = rows[index]
+			cmd = row['!CMD']
+			if cmd in ('enable', 'disable'):
+				enabled = cmd == 'enable'
+			elif cmd in ('new', 'edit'):
+				for key, value in row.items():
+					if key == 'enabled':
+						enabled = str(value).strip("'\"").lower().startswith(('y', 't'))
+					elif key and 'phases'.startswith(key):
+						phases = int(_dss_position(value))
+					elif key and 'conn'.startswith(key):
+						delta = str(value).strip("'\"").lower().startswith(('d', 'll'))
+					else:
+						continue
+					# OpenDSS rebuilds the terminal when the conductor count
+					# changes, including an intermediate change in one EDIT.
+					count = phases if delta and phases == 3 else phases + 1
+					if conductors != count:
+						conductors = count
+						# Replaying an old OPEN can leave a reconnected
+						# unit at full kW despite the new FOLLOW schedule.
+						obsolete.update(switches)
+						switches.clear()
+						opened.clear()
+			elif cmd in ('open', 'close'):
+				args = [_dss_position(v) for k, v in row.items() if k not in ('!CMD', 'object')]
+				if args and args[0] != '1':
+					continue
+				pole = int(args[1]) if len(args) > 1 else 0
+				poles = set(range(1, phases + 1)) if pole == 0 else {pole}
+				if cmd == 'open':
+					opened.update(poles)
+				else:
+					opened.difference_update(poles)
+				switches.append(index)
+		if not enabled or not opened:
+			continue
+		# A partial CLOSE can restore DSS injection even when individual
+		# poles still read open. Warn and keep the exact switching sequence.
+		if conductors - len(opened) < 2 and rows[switches[-1]]['!CMD'] == 'open':
+			offline.add(name)
+		else:
+			partial.add(name)
+	return offline, partial, obsolete
+
+
 def connected_omd(omd):
 	"""Exclude disabled and fully open branches and loads from the static feeder topology."""
 	omd = _effective_connections(omd)
@@ -1713,6 +1778,12 @@ def get_input_warnings(data):
 	'''
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	warnings = get_outside_load_warnings(data['MICROGRIDS'], omd) + get_no_critical_load_warnings(data['MICROGRIDS'], data['CRITICAL_LOADS'])
+	partial = set()
+	if any(ob.get('name') == 'open' and ob.get('!TARGET', '').startswith('storage.battery_') for ob in omd.values()):
+		_, partial, _ = storage_connections(dssConvert.dssToTree(data['BASE_DSS']))
+	if partial:
+		warnings.append(f'Storage terminals are partly open on {_name_list(partial)}. '
+			'REopt uses the full nameplate rating. Check the open phases before relying on this dispatch.')
 	if data['OUTAGE_CSV']:
 		warnings += get_outages_csv_warnings(data['OUTAGE_CSV'], omd)
 	return warnings + get_rate_warnings(data['REOPT_INPUTS'], data['MICROGRIDS'])

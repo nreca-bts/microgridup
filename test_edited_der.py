@@ -219,3 +219,87 @@ class EditedDERTests(unittest.TestCase):
 		dss.Solution.Solve()
 		rated = self.power('generator.solar_a_existing')
 		self.assertAlmostEqual(kvar, -sum(dss.CktElement.Powers()[1::2]) * kw / rated, delta=.01)
+
+	def test_open_battery_gets_no_sizing_credit_or_share_of_dispatch(self):
+		for state in (['open storage.battery_b_existing 1', 'enable storage.battery_b_existing'],
+				[f'open storage.battery_b_existing 1 {pole}' for pole in (1, 2, 3)]):
+			with self.subTest(state=state):
+				self.assemble([
+					'new storage.battery_a_existing bus1=mg kwrated=5 kwhrated=25 kv=12.47',
+					'new storage.battery_b_existing bus1=mg kwrated=40 kwhrated=200 kv=12.47', *state,
+				], ['battery_a_existing', 'battery_b_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+					powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[4] + [0] * 8759)
+				self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 46, delta=.01)
+				site = get_microgrid_existing_generation_dict(MappingProxyType({}), full_site=True)
+				self.assertEqual((site['battery_kw_existing'], site['battery_kwh_existing']), (5, 25))
+
+	def test_closing_the_storage_terminal_restores_the_whole_unit(self):
+		self.assemble([
+			'new storage.battery_a_existing bus1=mg kwrated=5 kwhrated=25 kv=12.47',
+			'open storage.battery_a_existing 1', 'close storage.battery_a_existing 1'
+		], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+			powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[4] + [0] * 8759)
+		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 46, delta=.01)
+
+	def test_retired_battery_does_not_leave_dangling_switch_commands(self):
+		tree = self.assemble([
+			'new storage.battery_a_existing bus1=mg kwrated=5 kwhrated=25 kv=12.47',
+			'open storage.battery_a_existing 1', 'close storage.battery_a_existing 1'
+		], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+			powerBattery1=0, capacityBattery1=0)
+		self.assertFalse(any(ob.get('object') == 'storage.battery_a_existing' for ob in tree))
+		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 50, delta=.01)
+
+	def test_partial_battery_connection_warns_without_inventing_a_derating(self):
+		import microgridup_validation as validation
+		mg = {'switch': 'f', 'gen_bus': 'mg', 'loads': ['clinic'], 'gen_obs_existing': ['battery_a_existing']}
+		data = {'BASE_DSS': 'circuit.dss', 'MICROGRIDS': {'island': mg}, 'CRITICAL_LOADS': ['clinic'],
+			'OUTAGE_CSV': None, 'REOPT_INPUTS': {}}
+		self.assemble([
+			'new storage.battery_a_existing bus1=mg kwrated=5 kwhrated=25 kv=12.47',
+			'open storage.battery_a_existing 1 3',
+		], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+			powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[5] + [0] * 8759)
+		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 50 - 2 * 5 / 3, delta=.01)
+		self.assertTrue(any('battery_a_existing' in warning and 'partly open' in warning
+			for warning in validation.get_input_warnings(data)))
+		with Path('circuit.dss').open('a') as circuit:
+			circuit.write('close storage.battery_a_existing 1\n')
+		self.assertFalse(any('partly open' in warning for warning in validation.get_input_warnings(data)))
+
+	def test_two_wire_storage_needs_both_conductors_and_delta_needs_a_pair(self):
+		for connection, poles in [('ph=1 kv=7.2', [1]), ('phases=1 kv=7.2', [2]),
+				('phases=1 conn=delta kv=12.47', [2]), ('conn=delta kv=12.47', [1, 2])]:
+			with self.subTest(connection=connection, poles=poles):
+				self.assemble([
+					f'new storage.battery_a_existing bus1=mg {connection} kwrated=5 kwhrated=25',
+					*(f'open storage.battery_a_existing 1 {pole}' for pole in poles),
+				], ['battery_a_existing'], powerBattery1=0, capacityBattery1=0)
+				self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 50, delta=.01)
+
+	def test_storage_terminal_rebuild_does_not_replay_obsolete_opens(self):
+		for edit in ('phases=1 kv=7.2', 'phases=2', 'conn=delta'):
+			with self.subTest(edit=edit):
+				self.assemble([
+					'new storage.battery_a_existing bus1=mg kv=12.47 kwrated=5 kwhrated=25',
+					'open storage.battery_a_existing 1', f'edit storage.battery_a_existing {edit}',
+				], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+					powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[4, 1] + [0] * 8758)
+				self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 46, delta=.01)
+				dss.Solution.Solve()
+				self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 49, delta=.01)
+
+	def test_storage_edit_preserves_opens_when_the_conductor_count_is_unchanged(self):
+		self.assemble([
+			'new storage.battery_a_existing bus1=mg conn=delta kv=12.47 kwrated=5 kwhrated=25',
+			'open storage.battery_a_existing 1', 'edit storage.battery_a_existing phases=2 conn=wye',
+		], ['battery_a_existing'], powerBattery1=0, capacityBattery1=0)
+		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 50, delta=.01)
+
+	def test_partial_close_preserves_real_storage_dispatch(self):
+		self.assemble([
+			'new storage.battery_a_existing bus1=mg phases=1 kv=7.2 kwrated=5 kwhrated=25',
+			'open storage.battery_a_existing 1', 'close storage.battery_a_existing 1 2',
+		], ['battery_a_existing'], batteryKwExisting1=5, batteryKwhExisting1=25,
+			powerBattery1=5, capacityBattery1=25, powerBatteryToLoad1=[4] + [0] * 8759)
+		self.assertAlmostEqual(-dss.Circuit.TotalPower()[0], 46, delta=.01)
