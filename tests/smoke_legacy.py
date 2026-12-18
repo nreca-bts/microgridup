@@ -94,7 +94,7 @@ def check_legacy():
 	# Test of main()
 	successful_tests = []
 	failed_tests = []
-	untested = ['3mgs_wizard_lukes', '3mgs_lehigh_lukes']
+	untested = []
 	with open(f'{MGU_DIR}/tests/fixtures/test_params.json') as file:
 		test_params = json.load(file)
 	# - It appears that, for these tests, all we need from test_params.json are the microgrid definitions. We can ignore everything else
