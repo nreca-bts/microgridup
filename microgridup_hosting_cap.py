@@ -153,7 +153,7 @@ def run_hosting_capacity():
 	tree, _ = _dispatch_tree('circuit.dss')
 	kw_load_and_gen_per_bus = {}
 	for d in tree:
-		if d.get('object', '').startswith('load.'):
+		if d.get('object', '').startswith('load.') and d.get('!CMD') == 'new':
 			bus_name = d['bus1'].split('.')[0]
 			if kw_load_and_gen_per_bus.get(bus_name) is None:
 				kw_load_and_gen_per_bus[bus_name] = {'load': float(d['kw']), 'generation': 0}
@@ -231,12 +231,26 @@ def _storage_multiplier(dispatch, rated_kw, mg_name, logger):
 
 
 def _dispatch_tree(filename):
-	"""Apply static DER edits once so controls and dispatch see the same units."""
+	"""Apply static device edits before building the feeder and its profiles."""
 	tree = []
 	assets = {}
+	loads = {}
 	for row in dssConvert.dssToTree(filename):
 		obj = row.get('object', '')
 		cmd = row.get('!CMD', 'new')
+		if obj.startswith('load.'):
+			if cmd == 'new':
+				loads[obj] = row
+			elif cmd == 'edit' and obj in loads:
+				load = loads[obj]
+				# Editing kW alone in DSS preserves the current power factor.
+				if 'kw' in row and 'kvar' not in row and 'kvar' in load:
+					if 'pf' in row:
+						del load['kvar']
+					elif float(load.get('kw', 0)):
+						load['kvar'] = str(float(load['kvar']) * float(row['kw']) / float(load['kw']))
+				load.update({k: v for k, v in row.items() if k not in ('!CMD', 'object')})
+				continue
 		if obj.startswith(('generator.solar_', 'generator.fossil_', 'generator.wind_', 'storage.battery_')):
 			name = obj.partition('.')[2]
 			if cmd == 'new':
@@ -494,24 +508,32 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 		# reset shape_data to be blank before every run of the loop
 		shape_data = None
 		# insert loadshapes for load objects
-		if ob_string.startswith('load.'):
+		if ob_string.startswith('load.') and ob.get('!CMD') == 'new':
 			ob_name = ob_string[5:]
 			shape_data = load_df[ob_name]
-			shape_name = ob_name + '_shape'
-			ob['yearly'] = shape_name
-			# check to make sure no duplication of loadshapes in DSS file
-			if f'loadshape.{shape_name}' not in load_map:
-				shape_insert_list[i] = {
-					'!CMD': 'new',
-					'object': f'loadshape.{shape_name}',
-					'npts': f'{len(shape_data)}',
-					'interval': '1',
-					'useactual': 'yes',
-					'mult': f'{list(shape_data)}'.replace(' ','')
-				}
-				qmult = load_kvar_profile(ob, shape_data)
-				if qmult is not None:
-					shape_insert_list[i]['qmult'] = qmult
+			shape = {
+				'!CMD': 'new', 'object': '', 'npts': str(len(shape_data)), 'interval': '1',
+				'useactual': 'yes', 'mult': f'{list(shape_data)}'.replace(' ', ''),
+			}
+			qmult = load_kvar_profile(ob, shape_data)
+			if qmult is not None:
+				shape['qmult'] = qmult
+			# A user-supplied multiplier may share the generated shape's name.
+			# Preserve it for other devices. Reuse our own identical profile as
+			# later microgrids are added to the same circuit.
+			name = ob_name + '_shape'
+			suffix = 0
+			while True:
+				shape['object'] = 'loadshape.' + name
+				index = load_map.get(shape['object'])
+				if index is None:
+					shape_insert_list[i] = shape
+					break
+				if tree[index] == shape:
+					break
+				suffix += 1
+				name = f'{ob_name}_meter_{suffix}_shape'
+			ob['yearly'] = name
 		# insert loadshapes for generator objects
 		elif ob_string.startswith('generator.'):
 			# print("1_gen:", ob)
