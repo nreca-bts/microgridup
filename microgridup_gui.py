@@ -7,7 +7,7 @@ from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import Flask, Request, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
+from flask import Flask, Request, g, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
 from omf import geo
 from omf.solvers.opendss import dssConvert
 from microgridup_gen_mgs import nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
@@ -111,6 +111,63 @@ def verify_password(username, password):
 	else:
 		return username
 	
+class _ProjectRun:
+	"""Keep the same project lock across Process.start(), including on macOS spawn."""
+	def __init__(self, lock):
+		self.lock = lock
+
+	def __getstate__(self):
+		return multiprocessing.reduction.DupFd(self.lock.fileno())
+
+	def __setstate__(self, fd):
+		self.lock = os.fdopen(fd.detach(), 'ab')
+
+	def __call__(self, data):
+		with self.lock:
+			microgridup.main(data)
+
+
+@app.before_request
+def _reserve_projects():
+	"""Exclude concurrent writes before a request can replace staged files."""
+	if request.method == 'OPTIONS':
+		return
+	if request.endpoint in ('run', 'uploadDss', 'wizard_to_dss'):
+		names = [request.form['MODEL_DIR']]
+	elif request.endpoint == 'delete':
+		names = [request.view_args['project']]
+	elif request.endpoint == 'duplicate':
+		names = [request.json.get('project'), request.json.get('new_name')]
+	else:
+		return
+
+	# The server runs on Unix, including in Docker on Windows. Leave lock files
+	# in place so every Gunicorn worker locks the same inode. A crashed worker
+	# releases its descriptor even if it never removed 0running.txt.
+	import fcntl
+	uploads = Path(f'{microgridup.MGU_DIR}/uploads')
+	uploads.mkdir(exist_ok=True)
+	g.project_locks = {}
+	for name in names:
+		if not isinstance(name, str) or not name or name in ('.', '..') or Path(name).name != name:
+			raise ValueError('Invalid project name.')
+		if name in g.project_locks:
+			continue
+		lock = (uploads / f'.project-{name}').open('ab')
+		g.project_locks[name] = lock
+		try:
+			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		except BlockingIOError:
+			return jsonify(message=f'Project "{name}" is busy. Wait until it finishes before changing it.'), 409
+
+
+@app.teardown_request
+def _release_projects(error):
+	# Only close our copy. Explicitly unlocking it would release the worker's lock.
+	for lock in g.pop('project_locks', {}).values():
+		lock.close()
+
+
 @app.route('/get_logs/<model_name>')
 def get_logs(model_name):
     # Read the logs from the corresponding log file.
@@ -420,8 +477,6 @@ def uploadDss():
 	if file.filename == '':
 		raise ValueError('No selected file.')
 	if file and allowed_file(file.filename):
-		if not os.path.isdir(f'{microgridup.MGU_DIR}/uploads'):
-			os.mkdir(f'{microgridup.MGU_DIR}/uploads')
 		# - Check the file under a temporary name, so that a rejected file doesn't replace the project's current circuit file
 		dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}'
 		file.save(f'{dss_path}_unchecked')
@@ -623,9 +678,6 @@ def has_cycles():
 
 @app.route('/run', methods=["POST"])
 def run():
-	# - Make the uploads directory if it doesn't already exist.
-	if not os.path.isdir(f'{microgridup.MGU_DIR}/uploads'):
-		os.mkdir(f'{microgridup.MGU_DIR}/uploads')
 	absolute_model_directory = f'{microgridup.PROJ_DIR}/{request.form["MODEL_DIR"]}'
 	model_name = request.form['MODEL_DIR']
 	print(f'-------------------------------Running {model_name}.-------------------------------')
@@ -682,7 +734,7 @@ def run():
 	del data['mgParameterOverrides']
 	del data['PARTITION_PARAMS']
 	# Kickoff the run
-	new_proc = multiprocessing.Process(target=microgridup.main, args=(data,))
+	new_proc = multiprocessing.Process(target=_ProjectRun(g.project_locks[model_name]), args=(data,))
 	new_proc.start()
 	# Redirect to home after waiting a little for the file creation to happen.
 	time.sleep(5)
