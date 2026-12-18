@@ -489,7 +489,7 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 	return True
 
 
-def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
+def _validate_dispatch(inputs, results, outputs, scenario, load, critical, *, solver_model=None):
 	"""Verify fresh or cached results against the requested load and operating limits."""
 	# REopt rounds equipment ratings to hundredths of a kW and dispatch to
 	# thousandths. This tolerance covers the accumulated rounding at each bus.
@@ -537,7 +537,12 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 	served = series(grid, 'electric_to_load_series_kw')
 	from_grid = series(grid, 'electric_to_storage_series_kw')
 	charging = from_grid.copy()
-	if np.any(served[window] + charging[window] > 0.001):
+	imports = served + charging
+	exports = np.zeros(8760)
+	solver_model = solver_model or {}
+	export_bins = solver_model.get('export_bins_by_tech', {})
+	no_turndown = solver_model.get('techs', {}).get('no_turndown', ())
+	if np.any(imports[window] > 0.001):
 		raise ValueError('Grid imports during the specified outage.')
 	check_channel('powerGridToLoad1', served)
 	check_channel('powerGridToBattery1', from_grid, charging=True)
@@ -554,6 +559,9 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		to_grid = series(unit, 'electric_to_grid_series_kw')
 		if np.any(to_grid[window] > 0.001):
 			raise ValueError(f'{source} exports power during the specified outage.')
+		if source in export_bins and not export_bins[source] and np.any(to_grid > tol):
+			raise ValueError(f'{source} exports power without an available export path.')
+		exports += to_grid
 		for sink, flow in (('Load', to_load), ('Battery', to_storage), ('Grid', to_grid)):
 			check_channel(f'power{label}To{sink}1', flow, charging=sink == 'Battery')
 		# OpenDSS reads OMF's report, which includes curtailed generation.
@@ -601,9 +609,23 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			power *= series(unit, 'production_factor_series')
 		if np.any(sum(flows) > power + tol):
 			raise ValueError(f'{source} output exceeds available power.')
+		if source in ('PV', 'Wind'):
+			# REopt reports the rounded sum of hourly exports to the nearest kWh.
+			if ('annual_energy_exported_kwh' in unit and
+					abs(rating(unit, 'annual_energy_exported_kwh') - to_grid.sum()) > .5 + tol):
+				raise ValueError(f'{source} annual exports differ from hourly grid sales.')
+			# For non-turndown resources every kW must be delivered or explicitly curtailed.
+			# REopt reports levelized hourly PV production and first-year hourly wind.
+			if source in no_turndown:
+				factor = solver_model['levelization_factor'][source] if source == 'PV' else 1
+				if not np.allclose(sum(flows), power * factor, rtol=0, atol=tol):
+					raise ValueError(f'{source} production does not account for all available power.')
 		check_annual(unit, 'annual_energy_produced_kwh', flows, f'{label.lower()}AnnualEnergyProduced1')
 		served += to_load
 		charging += to_storage
+	if not scenario.get('electric_utility', {}).get('allow_simultaneous_export_import', True):
+		if np.any((imports > tol) & (exports > tol)):
+			raise ValueError('REopt disallows simultaneous imports and exports in this scenario.')
 	battery = results.get('ElectricStorage')
 	kw = rating(battery, 'size_kw') if battery else 0
 	kwh = rating(battery, 'size_kwh') if battery else 0
@@ -868,7 +890,7 @@ def _check_solution(folder, inputs):
 		raise ValueError('REopt outage differs from the requested window.')
 	_validate_sizes(inputs, results)
 	_validate_solver_inputs(model, inputs, results, start, duration)
-	_validate_dispatch(inputs, results, outputs, scenario, load, critical)
+	_validate_dispatch(inputs, results, outputs, scenario, load, critical, solver_model=model)
 	microgridup_resilience.hourly_survival(folder, outputs)
 	return status
 

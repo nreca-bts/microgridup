@@ -272,6 +272,51 @@ class SolveConsistencyTests(unittest.TestCase):
 		self.out['powerPV1'][0] = 2.5
 		self.verify('available power')
 
+	def test_pv_curtailment_cannot_move_between_hours_with_the_same_annual_total(self):
+		# At a 90% levelization factor both hours produce 1.35 kW.
+		self.model['techs']['no_turndown'] = ['PV']
+		self.model['levelization_factor'] = {'PV': .9}
+		self.model['production_factor'][1] = [.75, 1]
+		self.pv['production_factor_series'][1] = .75
+		for shift in (0, .1):
+			self.pv['electric_curtailed_series_kw'] = self.out['powerPVCurtailed1'] = series(.35 - shift, 1.35 + shift)
+			self.out['powerPV1'] = series(1.35 - shift, 1.35 + shift)
+			self.verify('PV production' if shift else None)
+
+	def test_wind_production_includes_curtailment_and_allows_rounded_capacity(self):
+		self.model['techs'].update(no_turndown=['Wind'], all=['PV', 'Generator', 'Wind'])
+		self.model['production_factor'] = [[.75, 1, 1]] + [[0, 1, 0]] * 8759
+		self.inputs['windMax'] = 3
+		self.result['Wind'] = dict(size_kw=2, production_factor_series=series(1), electric_to_load_series_kw=series(),
+			electric_to_storage_series_kw=series(), electric_to_grid_series_kw=series(), electric_curtailed_series_kw=series(1.996))
+		self.out.update(powerWind1=series(1.996), powerWindCurtailed1=series(1.996), sizeWind1=2)
+		self.verify()
+		self.result['Wind']['electric_curtailed_series_kw'][0] = self.out['powerWind1'][0] = self.out['powerWindCurtailed1'][0] = 0
+		self.verify('Wind production')
+
+	def test_grid_sales_require_an_export_path_and_respect_the_solver_meter_setting(self):
+		self.pv['electric_curtailed_series_kw'][0] = self.out['powerPVCurtailed1'][0] = 0
+		self.pv['electric_to_grid_series_kw'][0] = .5
+		self.model['export_bins_by_tech'] = {'PV': ['WHL'], 'Generator': []}
+		utility = self.scenario['electric_utility']
+		# The solver normally permits simultaneous grid purchases and exports.
+		self.verify()
+		utility['allow_simultaneous_export_import'] = False
+		self.verify('simultaneous')
+		utility['allow_simultaneous_export_import'] = True
+		self.verify()
+		self.model['export_bins_by_tech']['PV'] = []
+		self.verify('export path')
+
+	def test_annual_exports_use_the_rounded_hourly_exports(self):
+		# REopt rounds this total to whole kWh.
+		self.pv['electric_curtailed_series_kw'][0] = self.out['powerPVCurtailed1'][0] = .001
+		self.pv['electric_to_grid_series_kw'][0] = .499
+		self.pv['annual_energy_exported_kwh'] = 0
+		self.verify()
+		self.pv['annual_energy_exported_kwh'] = 250
+		self.verify('annual exports')
+
 	def test_enforce_curtailment_and_export_overrides(self):
 		self.inputs['solarCanCurtail'] = False
 		self.verify('curtail')
