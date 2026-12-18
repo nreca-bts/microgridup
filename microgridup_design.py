@@ -603,6 +603,34 @@ def _check_solution(folder, inputs):
 	return status
 
 
+def _reopt_baseline_error(folder, errors):
+	"""Explain known REopt errors without inferring feasibility from a failed pair of solves."""
+	# REopt.jl includes the full critical load series in this BoundsError.
+	message = str(errors)
+	if 'BoundsError(' in message and ':8761,' in message and 'bau_inputs.jl' in message:
+		return ('REopt attempted to read hour 8761 while preparing the existing-system baseline. '
+			'The proposed design could not be assessed.')
+	if 'REopt scenarios solved either with errors or non-optimal solutions.' not in message:
+		return None
+
+	# REopt.jl reports a single error if either solve fails. In 0.59.2 it can
+	# require unserved load in the baseline for one hour too many.
+	detail = ('REopt returned no usable comparison of the existing-system baseline and proposed design. '
+		'The solver did not identify which case failed.')
+	try:
+		scenario = json.loads((Path(folder) / 'REoptInputs.json').read_text())['s']
+		grid = scenario['electric_utility']
+		start, end = grid['outage_start_time_step'], grid['outage_end_time_step']
+		if 1 <= start == end <= 8760:
+			detail += ' For a one-hour outage, REopt can require the baseline to serve loads beyond existing capacity.'
+		elif 1 <= start < end <= 8760 and (scenario['generator']['existing_kw'] > 0 or
+				any(pv['existing_kw'] > 0 for pv in scenario['pvs'])):
+			detail += ' If existing equipment can serve only part of the outage, check for an extra hour of required service in the baseline.'
+	except (OSError, ValueError, TypeError, KeyError):
+		pass  # Keep the original error when the scenario is missing or incomplete.
+	return detail
+
+
 def _raise_for_failed_reopt_run(reopt_dirname):
 	'''
 	Raise a ReoptRunError that says why a REopt run failed when its folder has no allOutputData.json. omf doesn't raise an exception when a REopt run
@@ -620,14 +648,17 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
 			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
-	# - REopt reports status "error" when it didn't find a solution. omf then fails reading the missing results, so stderr.txt doesn't help
+	# OMF can fail reading missing outputs after REopt has written a more specific error.
 	try:
 		with open(f'{reopt_dirname}/results.json') as f:
-			status = json.load(f).get('status')
+			results = json.load(f)
+			status = results.get('status')
 	except (OSError, ValueError, AttributeError):
 		status = None
 	if status == 'error':
-		raise ReoptRunError(f'REopt didn\'t find a solution ({reopt_dirname}/results.json has status "error"). Most likely no design meets the inputs, or the solver ran out of time (Maximum REopt Run-time).')
+		messages = results.get('Messages')
+		detail = _reopt_baseline_error(reopt_dirname, messages.get('errors')) if isinstance(messages, dict) else None
+		raise ReoptRunError(f'REopt failed ({reopt_dirname}/results.json). ' + (detail or 'Check the solver messages for details.'))
 	try:
 		with open(f'{reopt_dirname}/stderr.txt') as f:
 			lines = f.read().rstrip().splitlines()

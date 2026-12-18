@@ -722,24 +722,22 @@ def _get_outage_feasibility_diagnostics(reopt_folder, kwh_per_gallon=13.105):
 		all_input = json.load(f)
 	outage_start_hour = int(_to_float(all_input.get('outage_start_hour', 0), 0))
 	outage_duration = int(_to_float(all_input.get('outageDuration', 0), 0))
-	if outage_start_hour == 0 or outage_duration <= 0:
+	if outage_start_hour < 1 or outage_duration <= 0:
 		return None
-	critical_load_series = pd.read_csv(critical_shape_path, header=None)[0]
+	critical_load_series = pd.read_csv(critical_shape_path, header=None, dtype=float, skip_blank_lines=False)[0]
 	outage_critical_load = critical_load_series.iloc[outage_start_hour - 1:outage_start_hour - 1 + outage_duration]
-	if outage_critical_load.empty:
+	if len(outage_critical_load) != outage_duration or not np.isfinite(outage_critical_load).all():
 		return None
 	outage_peak_kw = float(outage_critical_load.max())
 	outage_energy_kwh = float(outage_critical_load.sum())
 	diesel_max_kw = _to_float(all_input.get('dieselMax', 0.0), 0.0)
 	gen_existing_kw = _to_float(all_input.get('genExisting', 0.0), 0.0)
 	battery_power_max_kw = _to_float(all_input.get('batteryPowerMax', 0.0), 0.0)
-	battery_power_existing_kw = _to_float(all_input.get('batteryKwExisting', 0.0), 0.0)
-	battery_capacity_max_kwh = _to_float(all_input.get('batteryCapacityMax', 0.0), 0.0)
-	battery_capacity_existing_kwh = _to_float(all_input.get('batteryKwhExisting', 0.0), 0.0)
+	battery_energy_cap_kwh = _to_float(all_input.get('batteryCapacityMax', 0.0), 0.0)
 	fuel_available_gal = _to_float(all_input.get('fuelAvailable', 0.0), 0.0)
 	diesel_only_runs_during_outage = _to_bool(all_input.get('dieselOnlyRunsDuringOutage', False))
-	firm_power_cap_kw = diesel_max_kw + gen_existing_kw + battery_power_max_kw + battery_power_existing_kw
-	battery_energy_cap_kwh = battery_capacity_max_kwh + battery_capacity_existing_kwh
+	# REopt uses total battery ratings and incremental generator ratings.
+	firm_power_cap_kw = diesel_max_kw + gen_existing_kw + battery_power_max_kw
 	remaining_energy_after_battery_kwh = max(0.0, outage_energy_kwh - battery_energy_cap_kwh)
 	required_fuel_gal = 0.0 if kwh_per_gallon <= 0 else (remaining_energy_after_battery_kwh / kwh_per_gallon)
 	power_bound_violated = outage_peak_kw > firm_power_cap_kw
@@ -762,25 +760,41 @@ def check_each_mg_for_reopt_error(MICROGRIDS, logger):
 	for mg in MICROGRIDS:
 		path = f'reopt_{mg}/results.json'
 		if os.path.isfile(path):
-			with open(path) as file:
-				results = json.load(file)
-			messages = results.get('Messages', {})
-			error_message_list = messages.get('errors', [])
-			warning_message_list = messages.get('warnings', [])
-			status = results.get('status')
-			if status and status != 'optimal':
+			try:
+				with open(path) as file:
+					results = json.load(file)
+				messages = results.get('Messages', {})
+				error_message_list = messages.get('errors', [])
+				warning_message_list = messages.get('warnings', [])
+				status = results.get('status')
+			except (OSError, ValueError, AttributeError):
+				logger.warning(f'Could not read REopt results in {path}.')
+				continue
+			# This runs on any project failure, including after other islands succeeded.
+			# A time limit alone says nothing about feasibility. _check_solution
+			# separately validates each incumbent before it can be used.
+			if status in ('optimal', 'timed-out') and not (error_message_list or warning_message_list):
+				continue
+			if status == 'error' and isinstance(error_message_list, list):
+				error_message_list = [microgridup_design._reopt_baseline_error(f'reopt_{mg}', error) or error
+					for error in error_message_list]
+			if status and status not in ('optimal', 'timed-out'):
 				logger.warning(f'REopt status in folder reopt_{mg}: {status}')
 				print(f'REopt status in folder reopt_{mg}: {status}')
-				diagnostics = _get_outage_feasibility_diagnostics(f'reopt_{mg}')
+				try:
+					diagnostics = _get_outage_feasibility_diagnostics(f'reopt_{mg}')
+				except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+					# An interrupted run can leave incomplete input files as well.
+					diagnostics = None
 				if diagnostics and (diagnostics['power_bound_violated'] or diagnostics['fuel_bound_violated']):
 					diagnostic_lines = [
-						f'Likely outage feasibility issue in reopt_{mg}: critical outage load exceeds configured generation and/or fuel bounds.'
+						f'Outage estimates for reopt_{mg} exclude solar and wind production. These estimates alone cannot establish infeasibility.'
 					]
 					if diagnostics['power_bound_violated']:
 						diagnostic_lines.append(
 							'Power bound exceeded: outage peak critical load '
 							f'({diagnostics["outage_peak_kw"]:.2f} kW) > firm dispatchable cap '
-							f'({diagnostics["firm_power_cap_kw"]:.2f} kW, calculated as dieselMax + genExisting + batteryPowerMax + batteryKwExisting).'
+							f'({diagnostics["firm_power_cap_kw"]:.2f} kW, calculated as dieselMax + genExisting + batteryPowerMax).'
 						)
 					if diagnostics['fuel_bound_violated']:
 						diagnostic_lines.append(
@@ -792,9 +806,6 @@ def check_each_mg_for_reopt_error(MICROGRIDS, logger):
 							f'(assumed {diagnostics["kwh_per_gallon_assumed"]:.1f} kWh/gal) while fuelAvailable is '
 							f'{diagnostics["fuel_available_gal"]:.2f} gal.'
 						)
-					diagnostic_lines.append(
-						f'Action: increase dieselMax/fuelAvailable, reduce outageDuration, reduce critical load, or enable more battery/wind/solar for reopt_{mg}.'
-					)
 					diagnostic_msg = ' '.join(diagnostic_lines)
 					print(diagnostic_msg)
 					logger.warning(diagnostic_msg)
