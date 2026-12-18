@@ -198,3 +198,17 @@ class IslandControlsTests(unittest.TestCase):
 		land = pd.read_html('timezcontrol_land_use_chart.html', index_col=1)[0]
 		for row in ('Wind generation', 'Solar generation', 'Battery storage'):
 			self.assertEqual(land.loc[f'{row} land use (acres)', 'mg'], 0)
+
+	def test_island_voltage_chart_and_screen_show_the_delta_load_terminals(self):
+		connection = 'bus1=remote.2.3 phases=1 conn=delta'
+		plots = self.run_island([80], f'new generator.fossil_remote_existing {connection} kv=4.16 kw=100 pf=1\n',
+			['fossil_remote_existing'], connection=connection)
+		# The 4.16 kV floating source has two 2.08 kV legs. Both are
+		# 0.866 pu to ground, while the meter sees nearly 1 pu across them.
+		traces = plots['timezcontrol_load.csv.plot.html'].data
+		pairs = [trace for trace in traces if 'V2-3(PU)' in trace.name]
+		self.assertEqual(len(pairs), 1)
+		self.assertAlmostEqual(pairs[0].y[24], 1, delta=.001)
+		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+		self.assertAlmostEqual(summary.loc[0, 'Minimum phase voltage (pu)'], np.sqrt(3)/2, delta=.001)
+		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, delta=.001)

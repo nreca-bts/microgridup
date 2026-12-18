@@ -222,28 +222,42 @@ def _outage_balance_summary(result):
 	return float(np.max(demand)), int(np.count_nonzero(gap > 1e-6))
 
 
-def _outage_voltage_summary(loads, monitors, outage_start, outage_length):
-	"""Minimum monitored phase voltage and contiguous zero-voltage intervals."""
+_LINE_VOLTAGES = ('V1-2(PU)', 'V1-3(PU)', 'V2-3(PU)')
+
+
+def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, line_to_line=False):
+	"""Minimum measured voltage and contiguous losses, per phase or across live terminals."""
 	# OpenDSS increments before the first solve and continues past hour 8760
 	# when the 24-hour warm-up starts in December for a January outage.
 	first = (outage_start - 24) % 8760 + 25
 	hours = range(first, first + outage_length)
 	minimum = np.full(outage_length, np.inf)
 	for name, load in loads.items():
+		phases = int(load.get('phases', 3))
+		nodes = load.get('bus1', '').split('.')[1:]
+		delta = load.get('conn', '').lower() in ('delta', 'd', 'll')
+		live_return = phases == 1 and len(nodes) == 2 and '0' not in nodes
+		if line_to_line and not (delta or live_return):
+			continue
 		frame = monitors.get('monload-' + name)
 		if frame is None or not frame.index.is_unique:
 			return None
-		# OMF maps every conductor to its feeder node. A two-phase load
-		# on B and C has no V1 column with data. Exclude a grounded neutral.
-		phases = int(load.get('phases', 3))
-		nodes = load.get('bus1', '').split('.')[1:]
-		if load.get('conn', '').lower() in ('delta', 'd', 'll') or (phases == 1 and len(nodes) == 2):
-			phases = min(3, phases + 1)
-		columns = []
-		for i in range(phases):
-			node = nodes[i] if i < len(nodes) else str(i + 1)
-			if node != '0':
-				columns.append(f'V{node}(PU)')
+		if line_to_line:
+			# normalize_monitors calculates the actual branch phasor differences.
+			# Other meters in the file can add unrelated, empty pair columns.
+			columns = [col for col in _LINE_VOLTAGES if col in frame and frame[col].notna().any()]
+			if len(columns) != phases:
+				return None
+		else:
+			# OMF maps conductors to their feeder nodes. A two-phase load
+			# on B and C has no V1 data. Exclude a grounded neutral.
+			if delta or (phases == 1 and len(nodes) == 2):
+				phases = min(3, phases + 1)
+			columns = []
+			for i in range(phases):
+				node = nodes[i] if i < len(nodes) else str(i + 1)
+				if node != '0':
+					columns.append(f'V{node}(PU)')
 		if not columns:
 			return None
 		samples = frame.reindex(index=hours, columns=columns)
@@ -251,7 +265,7 @@ def _outage_voltage_summary(loads, monitors, outage_start, outage_length):
 		if not np.isfinite(voltages).all() or np.any(voltages < 0):
 			return None
 		minimum = np.minimum(minimum, voltages.min(axis=1))
-	if not loads:
+	if not np.isfinite(minimum).all():
 		return None
 	# Count coincident phase and meter losses only once per episode.
 	zero = minimum <= 1e-6
@@ -281,7 +295,7 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 		names = {name.casefold() for name in values['loads']} & critical
 		loads = {name: by_name[name] for name in sorted(names) if name in by_name}
 		peak_kw, gap_hours = balances[mg]
-		voltage = None
+		voltage = line_voltage = None
 		if not names:
 			status = 'No critical meters'
 		elif len(loads) != len(names):
@@ -290,6 +304,7 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 			status = 'Energy balance only'
 		else:
 			voltage = _outage_voltage_summary(loads, monitors, outage_start, outage_length)
+			line_voltage = _outage_voltage_summary(loads, monitors, outage_start, outage_length, line_to_line=True)
 			status = 'Voltage source' if voltage else 'Incomplete monitors'
 		outage_rows.append({
 			'Microgrid': mg, 'Critical meters': len(names), 'Island model': status,
@@ -297,6 +312,8 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 			'Renewable + storage shortfall (h)': gap_hours if names and len(loads) == len(names) else '—',
 			'Minimum phase voltage (pu)': f'{voltage[0]:.3f}' if voltage else '—',
 			'Zero-voltage episodes': voltage[1] if voltage else '—',
+			'Minimum line-to-line voltage (pu)': f'{line_voltage[0]:.3f}' if line_voltage else '—',
+			'Zero line-to-line voltage episodes': line_voltage[1] if line_voltage else '—',
 		})
 		for name, load in loads.items():
 			current = _nominal_motor_current(load, motor_perc)
@@ -313,7 +330,9 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 		report.write(pd.DataFrame(outage_rows).to_html(index=False, border=0))
 		report.write('<p>Shortfall hours count critical demand above renewable output plus net battery discharge '
 			'before fossil generation. A generator can supply that difference. Each zero-voltage episode is a run '
-			'of hourly samples with at least one critical phase at or below 0.000001 pu. A dash means unavailable.</p>'
+			'of hourly samples with at least one critical phase at or below 0.000001 pu. For meters connected '
+			'across two live conductors, the last two columns apply the same screen to the voltage between them. '
+			'The counts can overlap. A dash means unavailable or inapplicable.</p>'
 			'<p>Hourly voltage samples cannot establish uninterrupted service. The island voltage source can exceed '
 			'the generator rating. Check the generator loading and voltage plots. Energy-only models do not resolve voltage.</p>')
 		report.write('<h2>Motor current and black-start limits</h2>')
@@ -634,6 +653,8 @@ def make_chart_from_csv(csvName, y_list, year, microgrids, chart_name, y_axis_na
 	'''
 	rengen_proportional_loadshapes = form_rengen_proportional_loadshapes(rengen_mgs, rengen_kw_ratings, microgrids)
 	storage_proportional_loadshapes = form_storage_proportional_loadshapes(rengen_mgs, batt_kwh_ratings, microgrids) # Divide batteries into microgrids, find mg total kwh capacities for storage, and form element specific loadshapes.
+	if chart_name == 'Load Voltage':
+		y_list = [*y_list, *_LINE_VOLTAGES]
 	fossil_outage_kwh, diesel_dict, natural_gas_dict, fossil_traces, batt_cycles, glc_traces = extract_charting_data(csvName, microgrids, y_list, outage_start, outage_length, fossil_kw_ratings, vsource_kw_ratings, year, rengen_mgs, storage_proportional_loadshapes, batt_kwh_ratings, rengen_proportional_loadshapes, logger)
 	if chart_name == 'Generator Output':
 		make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_dict, natural_gas_dict)
