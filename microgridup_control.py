@@ -160,61 +160,35 @@ def get_first_nodes_of_mgs(dssTree, microgrids, logger=None):
 	return nodes
 
 def get_all_mg_elements(dssPath, microgrids, omdPath=None, logger=None):
-	'''
-	Compute all elements in each microgrid by starting from the 'first node' and collecting descendants. If the starting node is missing from the graph, fall back to using explicit microgrid load/gen lists.
-	'''
-	# Build dssTree and networkx graph.
+	"""Assign map and monitor elements to the islands with all boundary switches open."""
 	dssTree = dssConvert.dssToTree(dssPath) if dssPath else dssConvert.omdToTree(omdPath)
 	omd = microgridup_validation.connected_omd(dssConvert.evilDssTreeToGldTree(dssTree))
-	G = dssConvert.dss_to_networkx(dssPath, omd=omd)
-	transformer_names = {f"transformer.{ob['name']}" for ob in omd.values() if ob.get('object') == 'transformer'}
-	first_nodes = get_first_nodes_of_mgs(dssTree, microgrids, logger)
+	graph, edges = microgridup_validation._circuit_graph(omd)
+	islands = microgridup_validation._outage_islands(microgrids, graph, edges)
 	all_mg_elements = {}
-	for key in first_nodes:
-		start_node = first_nodes[key]
-		N = set()
-		# If the start_node exists in graph, use descendants.
-		if start_node and start_node in G:
-			desc = nx.descendants(G, start_node)
-			N = set(desc)
-			N.add(start_node)
-		else:
-			# Fallback: use explicit lists from microgrids (loads and gen_obs_existing and gen_bus).
+	for key, mg in microgrids.items():
+		switch = microgridup_validation._microgrid_switch(mg)
+		# The generation bus identifies the island side even for a reversed switch.
+		root = mg.get('gen_bus') or edges.get(switch, (None, None))[1]
+		if switch not in edges or root not in islands:
 			if logger:
-				logger.warning(f'Error finding first node {start_node} of microgrid {key} using NetworkX. Defaulting to microgrid definition.')
-			else:
-				print(f'Error finding first node {start_node} of microgrid {key} using NetworkX. Defaulting to microgrid definition.')
-			mg = microgrids.get(key, {})
-			loads = mg.get('loads', []) or []
-			gen_obs_existing = mg.get('gen_obs_existing', []) or []
-			gen_bus = [mg.get('gen_bus')] if mg.get('gen_bus') else []
-			for item in loads + gen_obs_existing + gen_bus:
-				if item:
-					N.add(item)
-		# Collect transformers that connect inside/outside the set
-		transformers = set()
-		for obj in dssTree:
-			if obj.get('object') in transformer_names:
-				buses_field = obj.get('buses')
-				if not buses_field:
-					continue
-				buses = _parse_bus_field(buses_field)
-				if not buses:
-					continue
-				b0 = buses[0].split('.')[0]
-				b1 = buses[1].split('.')[0] if len(buses) > 1 else None
-				# If both ends in N (or one is start_node), mark transformer.
-				if ((b0 in N or b0 == start_node) and (b1 in N)) or ((b1 in N or b1 == start_node) and (b0 in N)):
-					# obj.get('object') expected like 'transformer.NAME'
-					obj_name = obj.get('object')
-					if obj_name and '.' in obj_name:
-						transformers.add(obj_name.split('.')[1])
-					else:
-						# Fallback to 'name' field
-						if obj.get('name'):
-							transformers.add(obj.get('name'))
-		# Union node names and transformers.
-		all_mg_elements[key] = N.union(transformers)				
+				logger.warning(f'Unable to trace microgrid {key}. Defaulting to microgrid definition.')
+			elements = set(mg.get('loads') or ()) | set(mg.get('gen_obs_existing') or ())
+			if mg.get('gen_bus'):
+				elements.add(mg['gen_bus'])
+		else:
+			component = nx.node_connected_component(islands, root)
+			# Validation keeps device names separate from bus names. Only a
+			# bus can bring a capacitor or transformer into this island.
+			buses = {node for node in component if isinstance(node, str)}
+			elements = buses.copy()
+			for ob in omd.values():
+				if ob.get('object') == 'transformer':
+					if ob.get('from') in buses and ob.get('to') in buses:
+						elements.add(ob['name'])
+				elif ob.get('parent') in buses and ob.get('object') not in ('circuit', 'vsource'):
+					elements.add(ob['name'])
+		all_mg_elements[key] = elements
 	return all_mg_elements
 
 def precompute_mg_element_mapping(dssPath, microgrids, logger):
@@ -1668,7 +1642,7 @@ def play(data, outage_start, outage_length, logger):
 	path_to_dss = 'circuit_plus_mgAll.dss'
 	faulted_lines = data['FAULTED_LINES']
 	if not microgridup_validation.faulted_lines_in_graph(path_to_dss, faulted_lines):
-		raise ValueError(f'One or more of the provided outage location(s) named "{faulted_lines}" are not in the provided circuit. Control simulation skipped.')
+		raise ValueError(f'One or more of the provided outage location(s) named "{faulted_lines}" are missing, disabled or open in the provided circuit. Control simulation skipped.')
 	microgrids = data['MICROGRIDS']
 	print('CONTROLLING ON', microgrids)
 	logger.warning(f'CONTROLLING ON {microgrids}')

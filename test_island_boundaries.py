@@ -127,3 +127,35 @@ class NormallyOpenTieTests(unittest.TestCase):
 		validation.raise_for_invalid_microgrids(self.mgs, self.with_spare('\nopen line.spare 1 1\nopen line.spare 1 2', phases=2))
 		with self.assertRaisesRegex(ValueError, 'cb_101'):
 			validation.raise_for_invalid_microgrids(self.mgs, self.with_spare('\nopen line.spare 1 1', phases=2))
+
+	def test_outage_cannot_close_a_normally_open_tie_on_restoration(self):
+		# The controller issues close line.spare 1 after the fault, even if
+		# that terminal was open before it issued open line.spare 1.
+		for state in ('enabled=no', '\nopen line.spare 1', '\nopen line.spare 2'):
+			with self.subTest(state=state), self.assertRaisesRegex(ValueError, 'SPARE'):
+				validation.raise_for_invalid_outage_locations(('cb_101', 'SPARE'), self.with_spare(state))
+		validation.raise_for_invalid_outage_locations(('SPARE',), self.with_spare('\nopen line.spare 1\nclose line.spare 1'))
+
+	def test_controller_rechecks_outage_lines_on_the_final_circuit(self):
+		from tempfile import TemporaryDirectory
+
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'feeder.dss'
+			path.write_text('new circuit.test bus1=a\nnew line.tie bus1=a bus2=b\nopen line.tie 1\n')
+			self.assertFalse(validation.faulted_lines_in_graph(str(path), ('tie',)))
+			path.write_text(path.read_text() + 'close line.tie 1\n')
+			self.assertTrue(validation.faulted_lines_in_graph(str(path), ('TIE',)))
+
+	def test_moving_a_line_terminal_can_add_or_remove_a_parallel_feed(self):
+		moved = self.with_spare('\nedit line.spare bus2=bus2001.1.2.3')
+		validation.raise_for_invalid_microgrids(self.mgs, moved)
+		# The input definition is still available for editing and saving.
+		self.assertEqual(next(ob['to'] for ob in moved.values() if ob.get('name') == 'spare'), 'bus1001')
+		restored = self.with_spare('\nedit line.spare bus2=bus2001\nedit line.spare bus2=bus1001')
+		with self.assertRaisesRegex(ValueError, 'cb_101'):
+			validation.raise_for_invalid_microgrids(self.mgs, restored)
+
+	def test_moved_meter_is_not_still_behind_its_original_switch(self):
+		edit = dssConvert.dssToTree('edit load.load_1003 bus1=t_bus2003_l.1.2.3.0', is_path=False)
+		with self.assertRaisesRegex(ValueError, 'load_1003'):
+			validation.raise_for_invalid_microgrids(self.mgs, dssConvert.evilDssTreeToGldTree(self.tree + edit))

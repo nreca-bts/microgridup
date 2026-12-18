@@ -150,6 +150,13 @@ class ReliabilityEventsTest(unittest.TestCase):
 		self.assertIn('multiple branches', self.warnings[0])
 		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [15])
 
+	def test_internal_fault_uses_edited_line_terminal(self):
+		path = Path('circuit.dss')
+		path.write_text(path.read_text().replace('bus1=island.1', 'bus1=upstream.1') +
+			'edit line.001 bus1=island.1\n')
+		table = self.replay('Line.001,2020-01-01 01:00,2020-01-01 01:15,15,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [15])
+
 
 if __name__ == '__main__':
 	unittest.main()

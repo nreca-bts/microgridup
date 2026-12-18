@@ -146,3 +146,30 @@ class InactiveBranchTests(unittest.TestCase):
 			elements = get_all_mg_elements(str(path), {'hospital': hospital})['hospital']
 			self.assertIn('675a_hospital', elements)
 			self.assertNotIn('634a_data_center', elements)
+
+
+class ControllerIslandTests(unittest.TestCase):
+	def test_nested_switches_keep_map_and_monitor_owners_separate(self):
+		from microgridup_control import get_all_mg_elements, precompute_mg_element_mapping
+
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		mgs = {
+			'east': {'switch': '671692', 'gen_bus': '675', 'loads': ['675a_hospital']},
+			'west': {'switch': '650632', 'gen_bus': '634', 'loads': ['634a_data_center']},
+		}
+		elements = get_all_mg_elements(path, mgs)
+		self.assertTrue({'675', '675a_hospital', 'cap1', 'solar_675_existing'} <= elements['east'])
+		self.assertTrue({'634', '634a_data_center', 'xfm1', 'battery_634_existing'} <= elements['west'])
+		self.assertEqual(elements['west'] & elements['east'], set())
+		self.assertEqual(precompute_mg_element_mapping(path, mgs, None)['675a_hospital'], 'east')
+
+	def test_reversed_switch_keeps_the_same_island(self):
+		from microgridup_control import get_all_mg_elements
+
+		source = FIXTURES / 'lehigh_base_phased.dss'
+		mgs = {'west': {'switch': '632633', 'gen_bus': '634', 'loads': ['634a_data_center']}}
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'reversed.dss'
+			path.write_text(source.read_text().replace('bus1=632.1 bus2=633.1', 'bus1=633.1 bus2=632.1'))
+			expected = get_all_mg_elements(str(source), mgs)
+			self.assertEqual(get_all_mg_elements(str(path), mgs), expected)

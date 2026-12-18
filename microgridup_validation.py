@@ -532,6 +532,26 @@ def _line_poles(ob, linecodes, previous):
 	return poles
 
 
+def _effective_connections(omd):
+	"""Apply explicit Bus1/Bus2 edits in source order without mutating the authored circuit."""
+	result = dict(omd)
+	devices = {}
+	for row, ob in omd.items():
+		if ob.get('object') != '!CMD':
+			if 'parent' in ob or ('from' in ob and 'to' in ob):
+				devices[f"{ob.get('object')}.{ob.get('name')}"] = row
+		elif ob.get('name') == 'edit' and ob.get('!TARGET') in devices:
+			target = devices[ob['!TARGET']]
+			device = result[target]
+			for field, endpoint, code in (('bus1', 'from', '!FROCODE'), ('bus2', 'to', '!TOCODE'),
+					('bus1', 'parent', '!CONNCODE')):
+				if endpoint in device and ob.get(field):
+					bus, dot, nodes = ob[field].partition('.')
+					device = {**device, endpoint: bus, code: dot + nodes}
+					result[target] = device
+	return result
+
+
 def connected_omd(omd):
 	"""Exclude disabled and fully open branches from the static feeder topology.
 
@@ -539,6 +559,7 @@ def connected_omd(omd):
 	Track enabled state separately from terminal opens, so enabling a device
 	doesn't close it and closing one end doesn't reconnect an open opposite end.
 	"""
+	omd = _effective_connections(omd)
 	branches = {}
 	disabled = set()
 	line_poles = {}
@@ -720,8 +741,8 @@ def _outage_islands(MICROGRIDS, G, edges_by_name):
 
 def raise_for_invalid_outage_locations(faulted_lines, omd):
 	'''
-	Raise a ValueError if an outage location isn't a line in the circuit. The control simulation opens each outage location with
-	"open object=line.<name>", and OpenDSS stops the whole simulation script at a name that isn't a line
+	Require enabled lines that conduct before the outage. The controller closes
+	each faulted line at restoration, which would energize a normally open tie.
 
 	:param faulted_lines: the names in the user's Outage Location(s) input
 	:type faulted_lines: list or tuple
@@ -730,24 +751,21 @@ def raise_for_invalid_outage_locations(faulted_lines, omd):
 	:rtype: None
 	'''
 	not_lines = _outage_locations_that_are_not_lines(faulted_lines, omd)
-	if len(not_lines) == 1:
-		raise ValueError(f'The Outage Location {_name_list(not_lines)} isn\'t a line in the circuit. Enter the names of lines where a typical outage '
-			'would take place, separated by commas.')
 	if not_lines:
-		raise ValueError(f'The Outage Locations {_name_list(not_lines)} aren\'t lines in the circuit. Enter the names of lines where a typical outage '
-			'would take place, separated by commas.')
+		raise ValueError(f'Outage location(s) {_name_list(not_lines)} are missing, disabled or open. '
+			'Enter active line names separated by commas.')
 
 
 def faulted_lines_in_graph(path_to_dss, faulted_lines):
 	'''
-	Return whether every faulted line name is a line in the DSS file. OpenDSS names aren't case-sensitive, so neither is the match
+	Return whether every faulted line is active in the DSS file. OpenDSS names aren't case-sensitive, so neither is the match
 
 	:param path_to_dss: the path to circuit_plus_mgAll.dss, the circuit with all of the REopt-recommended generation objects added, in which the
 		control simulation opens the outage locations
 	:type path_to_dss: str
 	:param faulted_lines: the names of the lines that the control simulation opens to start the outage (the user's Outage Location input)
 	:type faulted_lines: tuple
-	:return: True if every name in faulted_lines is the name of a line in the circuit, else False
+	:return: True if every name in faulted_lines is the name of an active line in the circuit, else False
 	:rtype: bool
 	'''
 	assert isinstance(path_to_dss, str)
@@ -800,10 +818,10 @@ def _outage_locations_that_are_not_lines(faulted_lines, omd):
 	:type faulted_lines: list or tuple
 	:param omd: the circuit, as made by dssConvert.dssToOmd()
 	:type omd: dict
-	:return: the names that aren't lines in the circuit. OpenDSS names aren't case-sensitive, so neither is the match
+	:return: the names that aren't active lines in the circuit. OpenDSS names aren't case-sensitive, so neither is the match
 	:rtype: list
 	'''
-	line_names = {str(ob.get('name')).lower() for ob in omd.values() if ob.get('object') == 'line'}
+	line_names = {str(ob.get('name')).lower() for ob in connected_omd(omd).values() if ob.get('object') == 'line'}
 	return [name for name in faulted_lines if str(name).lower() not in line_names]
 
 ######################################################################################################
@@ -1011,7 +1029,7 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 def _outage_branches(omd):
 	"""Keep the class and both endpoints for every branch traced by _circuit_graph."""
 	return {(ob['object'], str(ob['name']).strip().casefold()): (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
-		for ob in omd.values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
+		for ob in _effective_connections(omd).values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
 
 
 def _outage_load_aliases(omd):
