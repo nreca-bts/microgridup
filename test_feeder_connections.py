@@ -194,3 +194,26 @@ class SwitchingTests(unittest.TestCase):
 		engine.Text.Commands(closing + 'solve')
 		engine.Circuit.SetActiveElement('line.clinic')
 		self.assertFalse(engine.CktElement.IsOpen(1, 3))
+
+	def test_restoration_matches_opendss_conductor_numbering(self):
+		from microgridup_control import _switch_actions
+
+		for block in (
+			'new line.x phases=4 bus1=src.1.2.3.0 bus2=mg.1.2.3.0\nopen line.x 1 2',
+			'new linecode.zz nphases=3\nedit linecode.zz nphases=2\n'
+			'new line.x bus1=src.1.3 bus2=mg.1.3 linecode=zz\nopen line.x 1 1',
+			'new linecode.01 nphases=2\nnew line.x bus1=src.1.3 bus2=mg.1.3 linecode="01"\nopen line.x 1 1',
+			'new linecode.zz nphases="2"\nnew line.x bus1=src.1.3 bus2=mg.1.3 linecode=zz\nopen line.x 1 1',
+			'new line.x phases=3 bus1=src bus2=mg\nopen line.x 01 02',
+		):
+			with self.subTest(block=block):
+				text = 'new circuit.test bus1=src\n' + block
+				engine = dss.NewContext()
+				engine.Text.Commands(text)
+				engine.Circuit.SetActiveElement('line.x')
+				poles = range(1, engine.CktElement.NumPhases() + 1)
+				before = [engine.CktElement.IsOpen(1, i) for i in poles]
+				opening, closing = _switch_actions(dssConvert.dssToTree(text, is_path=False), ['x'], {})
+				self.assertEqual(len(closing.splitlines()), before.count(False))
+				engine.Text.Commands(opening + closing)
+				self.assertEqual([engine.CktElement.IsOpen(1, i) for i in poles], before)

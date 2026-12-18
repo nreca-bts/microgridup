@@ -531,13 +531,18 @@ def _microgrids_by_load(MICROGRIDS):
 	return microgrids_by_load
 
 
+def _dss_position(value):
+	"""OpenDSS treats quoted and zero-padded terminal and conductor numbers as integers."""
+	return str(value).strip("'\"").lstrip('0') or '0'
+
+
 def _phase_poles(ob, linecodes, previous):
 	"""A later LineCode overrides Phases, including on Lehigh's line 632633."""
 	poles = previous or {'1', '2', '3'}
 	for key, value in ob.items():
 		if key in ('phases', 'linecode'):
-			phases = str(value) if key == 'phases' else linecodes.get(value)
-			poles = set('123'[:int(phases)]) if phases in ('1', '2', '3') else {'0'}
+			phases = _dss_position(value) if key == 'phases' else linecodes.get(str(value).strip("'\""))
+			poles = set('1234'[:int(phases)]) if phases in ('1', '2', '3', '4') else {'0'}
 		elif key in ('geometry', 'spacing'):
 			poles = {'0'}  # Unknown conductor count. Require a whole-terminal open.
 	return poles
@@ -618,7 +623,10 @@ def _switch_states(omd):
 	active_terminal = {}
 	for row, ob in omd.items():
 		if ob.get('object') == 'linecode':
-			linecodes[ob['name']] = str(ob.get('nphases', 3))
+			linecodes[ob['name']] = _dss_position(ob.get('nphases', 3))
+			continue
+		if ob.get('name') == 'edit' and ob.get('!TARGET', '').startswith('linecode.') and 'nphases' in ob:
+			linecodes[ob['!TARGET'].partition('.')[2]] = _dss_position(ob['nphases'])
 			continue
 		if ('from' in ob and 'to' in ob) or ob.get('object') == 'load':
 			branches[f"{ob.get('object')}.{ob.get('name')}"] = row
@@ -645,7 +653,7 @@ def _switch_states(omd):
 			disabled.discard(row)
 		elif cmd in ('open', 'close'):
 			# OpenDSS consumes terminal and conductor positionally, even with labels.
-			args = [str(v) for k, v in ob.items() if k not in ('object', 'name', '!TARGET')]
+			args = [_dss_position(v) for k, v in ob.items() if k not in ('object', 'name', '!TARGET')]
 			# An omitted terminal reuses this branch's most recently selected one.
 			term = args[0] if args else active_terminal.get(row, '1')
 			active_terminal[row] = term
