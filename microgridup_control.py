@@ -225,12 +225,16 @@ def _outage_balance_summary(result):
 _LINE_VOLTAGES = ('V1-2(PU)', 'V1-3(PU)', 'V2-3(PU)')
 
 
-def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, line_to_line=False):
-	"""Minimum measured voltage and contiguous losses, per phase or across live terminals."""
+def _outage_monitor_hours(outage_start, outage_length):
 	# OpenDSS increments before the first solve and continues past hour 8760
 	# when the 24-hour warm-up starts in December for a January outage.
 	first = (outage_start - 24) % 8760 + 25
-	hours = range(first, first + outage_length)
+	return range(first, first + outage_length)
+
+
+def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, line_to_line=False):
+	"""Minimum measured voltage and contiguous losses, per phase or across live terminals."""
+	hours = _outage_monitor_hours(outage_start, outage_length)
 	minimum = np.full(outage_length, np.inf)
 	for name, load in loads.items():
 		phases = int(load.get('phases', 3))
@@ -892,7 +896,7 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 	:type batt_kwh_ratings: dict
 	:param rengen_proportional_loadshapes: loadshapes for each rengen object organized by microgrid
 	:type rengen_proportional_loadshapes: dict
-	:return: total fossil output in kWh, diesel consumption in gallons during the outage (keyed by legend group), natural gas consumption in mmbtu during the outage (keyed by legend group), plotly Scatter objects representing fossil loading percent, number of battery cycles each battery experiences (keyed by battery name and phase), list of 3 traces (plotly Scatter objects) for gen/load/control
+	:return: total fossil output in kWh (None if unmeasured), diesel consumption in gallons during the outage (keyed by legend group), natural gas consumption in mmbtu during the outage (keyed by legend group), plotly Scatter objects representing fossil loading percent, number of battery cycles each battery experiences (keyed by battery name and phase), list of 3 traces (plotly Scatter objects) for gen/load/control
 	:rtype: int, dict, dict, list, dict, list
 	'''
 	diesel_dict, natural_gas_dict, fossil_traces = {}, {}, []
@@ -960,11 +964,28 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			events = frame.drop_duplicates('hour', keep='last').set_index('hour')['Tap(pu)']
 			frame = events.reindex(range(1, expected_len + 1)).ffill().fillna(1).to_frame()
 		manual = not is_switch and bool(rengen_mgs) and legend_group in rengen_mgs
+		channels = y_list
 		if generator_type in {'fossil', 'leadgen', 'battery'}:
-			# Fuel and battery throughput are whole-machine quantities.
-			output = frame.reindex(columns=y_list).apply(pd.to_numeric, errors='coerce').sum(axis=1).to_numpy(dtype=float)
+			# Fuel and battery throughput are whole-machine quantities. Where
+			# OMF cannot map every conductor, use the terminal monitor instead.
+			if generator_type == 'fossil' and 'Terminal(kW)' in frame and frame['Terminal(kW)'].notna().any():
+				channels = ['Terminal(kW)']
+			power = frame.reindex(columns=channels).apply(pd.to_numeric, errors='coerce').dropna(axis=1, how='all')
+			required = 0 if generator_type == 'battery' else max(1, power.shape[1])
+			output = power.sum(axis=1, min_count=required).to_numpy(dtype=float)
 			if monitor == 'mongenerator':
 				output = -output
+			if generator_type != 'battery':
+				duty = output[csv_outage_start:csv_outage_end]
+				wrong_hours = 'hour' in frame and not np.array_equal(
+					frame['hour'].iloc[csv_outage_start:csv_outage_end], _outage_monitor_hours(outage_start, outage_length))
+				if wrong_hours or len(duty) != outage_length or not np.isfinite(duty).all():
+					fossil_outage_kwh = None
+					diesel_dict[legend_group] = natural_gas_dict[legend_group] = None
+					if logger:
+						_warn_once(f'{legend_group} generator {name} is missing outage power readings. '
+							'Output, fuel and fuel storage totals are unavailable.', logger)
+					continue
 			output = np.pad(output[:expected_len], (0, max(0, expected_len - len(output))))
 		if generator_type == 'battery':
 			rating = float(batt_kwh_ratings.get(legend_group, {}).get(name_phases) or 0)
@@ -975,10 +996,10 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			elif logger:
 				logger.warning(f'Missing or zero kWh rating for {name}. Skipping cycle count.')
 		if generator_type in {'fossil', 'leadgen'}:
-			duty = output[csv_outage_start:csv_outage_end]
 			# A voltage source can absorb surplus. Count only generated energy.
 			generated = duty[duty > 1e-6]
-			fossil_outage_kwh += float(generated.sum())
+			if fossil_outage_kwh is not None:
+				fossil_outage_kwh += float(generated.sum())
 			ratings = fossil_kw_ratings if generator_type == 'fossil' else vsource_kw_ratings
 			rating = float(ratings.get(legend_group, {}).get(name) or 0)
 			if math.isfinite(rating) and rating > 0:
@@ -999,6 +1020,7 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 				fossil_traces.append(graph_objects.Scatter(
 					x=pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
 					y=output * 100 / rating, legendgroup=legend_group,
+					mode='lines+markers' if 'Terminal(kW)' in channels else None,
 					legendgrouptitle_text=legend_group, name=monitor_name_phases,
 					hoverlabel=dict(namelength=-1)))
 			else:
@@ -1010,8 +1032,8 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			natural_gas_dict[legend_group] = _sum_if_known((natural_gas_dict.get(legend_group, 0), gas))
 
 		# Manual dispatch is per device. Split it across the monitored phases.
-		phase_count = sum(col in frame and frame[col].notna().any() for col in y_list)
-		for y_name in y_list:
+		phase_count = sum(col in frame and frame[col].notna().any() for col in channels)
+		for y_name in channels:
 
 			# Defensive numeric conversion -> numpy array of expected_len
 			raw_series = frame[y_name] if y_name in frame.columns else pd.Series(dtype='float64')
@@ -1077,6 +1099,9 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			# Final sanitization for plotting
 			axis_hint = 'kW' if ('kW' in y_name or 'Gen' in y_name) else ('PU' if ('PU' in y_name or 'V' in y_name) else None)
 			y_axis_sanitized, diag = sanitize_series(y_axis, label=f'{csvName}:{monitor_name_phases}:{y_name}', logger=logger, axis_hint=axis_hint, expected_len=expected_len)
+			if y_name == 'Terminal(kW)':
+				# The supplemental monitor is exported just before restoration.
+				y_axis_sanitized = [-v if pd.notna(v) else None for v in numeric]
 			# Prepare legend group label for manual-balance
 			plot_legend_group = legend_group
 			if manual:
@@ -1093,6 +1118,7 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 				trace = graph_objects.Scatter(
 					x = pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
 					y = y_axis_sanitized,
+					mode = 'lines+markers' if y_name == 'Terminal(kW)' else None,
 					line_shape = 'hv' if is_switch else 'linear',
 					legendgroup = plot_legend_group,
 					legendgrouptitle_text = plot_legend_group,
@@ -1130,7 +1156,7 @@ def make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_
 	fossil_fig = graph_objects.Figure(fossil_traces, new_layout)
 	offline.plot(fossil_fig, filename=f'{csvName}_fossil_loading.plot.html', auto_open=False)
 	# Calculate total fossil genset consumption and make fossil fuel consumption chart. 
-	fossil_outage_kwh = "{:e}".format(fossil_outage_kwh)
+	fossil_outage_kwh = 'Unavailable' if fossil_outage_kwh is None else f'{fossil_outage_kwh:e}'
 	def fuel_total(amounts):
 		total = _sum_if_known(amounts.values())
 		return 'Unavailable' if total is None else f'{total:e}'
@@ -1568,6 +1594,35 @@ def _leadgen_objects(generator):
 	return switch, source
 
 
+def _read_terminal_monitor(name, monitor, rows, hours, outage_length):
+	# OpenDSS prefixes exports with the circuit name. A unique monitor
+	# name prevents a rerun from reusing an earlier terminal measurement.
+	files = list(Path.cwd().glob(f'*{monitor}*.csv'))
+	if len(files) != 1:
+		raise ValueError(f'Missing or ambiguous terminal monitor for {name}.')
+	frame = pd.read_csv(files[0]).iloc[24:24 + outage_length]
+	files[0].unlink()
+	if len(rows) != outage_length or not np.array_equal(hours.loc[rows], frame['hour']):
+		raise ValueError(f'Incomplete terminal monitor for {name}.')
+	return frame
+
+
+def _complete_fossil_monitors(prefix, monitors, outage_length):
+	"""Recover total kW for generators on conductors omitted from OMF's phase columns."""
+	if not monitors:
+		return
+	path = Path(f'{prefix}_gen.csv')
+	generators = pd.read_csv(path)
+	for name, monitor in monitors.items():
+		rows = generators.index[generators['Name'] == 'mongenerator-' + name][24:24 + outage_length]
+		frame = _read_terminal_monitor(name, monitor, rows, generators['hour'], outage_length)
+		power = frame.filter(regex=r'^P[0-9]+ \(kW\)$')
+		if power.empty or not np.isfinite(power).all().all():
+			raise ValueError(f'Invalid terminal kW readings for {name}.')
+		generators.loc[rows, 'Terminal(kW)'] = power.sum(axis=1).to_numpy()
+	generators.to_csv(path, index=False)
+
+
 def _complete_source_monitors(prefix, return_monitors, kva_ratings, outage_length, logger):
 	"""Include both live terminals in the lead generator's signed power."""
 	if not return_monitors and not kva_ratings:
@@ -1580,17 +1635,8 @@ def _complete_source_monitors(prefix, return_monitors, kva_ratings, outage_lengt
 		sources[f'Q{n}(kvar)'] = -sources[f'V{n}'] * sources[f'I{n}'] * np.sin(angle) / 1000
 	outage = slice(24, 24 + outage_length)
 	for name, monitor in return_monitors.items():
-		# OpenDSS prefixes monitor exports with the active circuit name.
-		# Each export has a unique name so reruns cannot reuse stale samples.
-		files = list(Path.cwd().glob(f'*{monitor}*.csv'))
-		if len(files) != 1:
-			raise ValueError(f'Missing or ambiguous return terminal monitor for {name}.')
-		second = pd.read_csv(files[0])
-		files[0].unlink()
 		rows = sources.index[sources['Name'] == 'monvsource-' + name][outage]
-		second = second.iloc[outage]
-		if len(rows) != outage_length or not np.array_equal(sources.loc[rows, 'hour'], second['hour']):
-			raise ValueError(f'Incomplete return terminal monitor for {name}.')
+		second = _read_terminal_monitor(name, monitor, rows, sources['hour'], outage_length)
 		# The lead switch is open outside the outage. Its return leg is node 2.
 		sources.loc[rows, 'P2(kW)'] = -second['P1 (kW)'].to_numpy()
 		sources.loc[rows, 'Q2(kvar)'] = -second['Q1 (kvar)'].to_numpy()
@@ -1839,6 +1885,18 @@ def play(data, outage_start, outage_length, logger):
 	for mg_name, mg in microgrids.items():
 		for device in _island_devices(mg, new_dss_tree):
 			element_to_mg[device['object'].partition('.')[2]] = mg_name
+	# OMF maps power to nodes 1–3. For other terminal nodes, capture
+	# the native DSS readings before their conductor channels are lost.
+	fossil_monitors = {}
+	for device in _enabled_devices(new_dss_tree):
+		if not device['object'].startswith('generator.fossil_'):
+			continue
+		if any(n not in ('0', '1', '2', '3') for n in device.get('bus1', '').split('.')[1:]):
+			monitor = 'mgu_fossil_' + uuid4().hex
+			fossil_monitors[device['object'].partition('.')[2]] = monitor
+			actions[1] += ''.join(dssConvert.dssLines([{'!CMD': 'new', 'object': 'monitor.' + monitor,
+				'element': device['object'], 'terminal': '1', 'mode': '1', 'ppolar': 'no'}]))
+			actions[actions_outage_end] = f'export monitors {monitor}\n' + actions[actions_outage_end]
 	# Run the simulation.  can hang, so wait at most 4 minutes for it to complete
 	FPREFIX = 'timezcontrol'
 	clear_optional_monitors(FPREFIX)
@@ -1852,6 +1910,7 @@ def play(data, outage_start, outage_length, logger):
 	)
 	normalize_monitors(FPREFIX, new_dss_tree)
 	_complete_source_monitors(FPREFIX, return_monitors, kva_ratings, outage_length, logger)
+	_complete_fossil_monitors(FPREFIX, fossil_monitors, outage_length)
 	if os.path.exists(f'{FPREFIX}_gen.csv') or os.path.exists(f'{FPREFIX}_source.csv'):
 		# Merge gen and source csvs for plotting fossil loading percentages
 		inputs = [name for name in (f'{FPREFIX}_gen.csv', f'{FPREFIX}_source.csv') if os.path.exists(name)]

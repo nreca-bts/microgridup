@@ -152,3 +152,31 @@ class FuelEstimateTests(unittest.TestCase):
 		for col in ('small', 'Total'):
 			self.assertAlmostEqual(land.loc['Diesel fuel storage land use (acres)', col] * 43560, 118 * 96 / 144, places=3)
 			self.assertAlmostEqual(land.loc['Natural gas fuel storage land use (acres)', col] * 43560, 84, places=3)
+
+	def test_incomplete_fossil_monitors_do_not_count_as_idle(self):
+		self.sources['small']['leadgen_1'] = 100
+		self.mgs['other'] = {'gen_bus': '2', 'loads': []}
+		self.sources['other'] = {'leadgen_2': 100}
+		for duty in ([None, None], [50, None]):
+			with self.subTest(duty=duty):
+				kwh, diesel, gas, traces = self.extract({'monvsource-leadgen_1': duty, 'monvsource-leadgen_2': [50, 0]})
+				self.assertIsNone(kwh)
+				self.assertEqual(diesel, {'small': None, 'other': 4.1})
+				self.assertIsNone(gas['small'])
+				self.assertEqual([trace.legendgroup for trace in traces], ['other'])
+				with patch.object(control.offline, 'plot') as plot:
+					control.make_fossil_loading_chart('gen.csv', traces, kwh, diesel, gas)
+				self.assertIn('Total Output in kWh = Unavailable', plot.call_args.args[0].layout.title.text)
+				self.assertIn('leadgen_1', Path('user_warnings.txt').read_text())
+
+	def test_january_fuel_requires_the_reading_after_midnight(self):
+		self.sources['small']['leadgen_1'] = 100
+		frame = pd.DataFrame({'Name': 'monvsource-leadgen_1', 'hour': range(8737, 8786),
+			'P1(kW)': [0]*24 + [50] + [0]*24})
+		for hour, expected in [(8761, 4.1), (8762, None)]:
+			with self.subTest(hour=hour):
+				frame.loc[24, 'hour'] = hour
+				frame.to_csv('gen.csv', index=False)
+				_, diesel, *_ = control.extract_charting_data('gen.csv', self.mgs, ['P1(kW)'], 0, 1,
+					{}, self.sources, 2017, {}, {}, {}, {}, logging.getLogger(__name__))
+				self.assertEqual(diesel['small'], expected)

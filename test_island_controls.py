@@ -236,3 +236,26 @@ class IslandControlsTests(unittest.TestCase):
 		self.assertNotIn('REopt sizing', report)
 		if Path('user_warnings.txt').is_file():
 			self.assertNotIn('sizing intervals', Path('user_warnings.txt').read_text())
+
+	def test_omitted_generator_node_does_not_lose_fuel_or_outage_kwh(self):
+		# OMF exports either no measured phases or a partial total on
+		# this 20 kW generator when one conductor maps to node 4.
+		for phases, service, device, kv in [(1, '1', '4', 2.4), (2, '1.2', '1.4', 4.16)]:
+			with self.subTest(phases=phases):
+				plots = self.run_island([70],
+					f'new line.svc bus1=pcc.{service} bus2=spur.{device} phases={phases} length=.1 units=kft\n'
+					'new generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n'
+					f'new generator.fossil_spur_existing bus1=spur.{device}.0 phases={phases} kv={kv} kw=20 pf=1\n',
+					['fossil_spur_existing'])
+				sizing = pd.read_html('timezcontrol_sizing_chart.html', index_col=1)[0]
+				# 4.1 gallons for the lead unit plus 1.6 for the other generator.
+				self.assertAlmostEqual(sizing.loc['Diesel fuel (gallons)', 'mg'], 5.7, delta=.01)
+				loading = plots['timezcontrol_source_and_gen.csv_fossil_loading.plot.html'].data
+				percent = {trace.name: trace.y[24] for trace in loading}
+				self.assertAlmostEqual(percent['monvsource-leadgen_pcc'], 50, delta=.01)
+				self.assertAlmostEqual(percent['mongenerator-fossil_spur_existing'], 100, delta=.01)
+				power = plots['timezcontrol_source_and_gen.csv.plot.html'].data
+				spur, = [trace for trace in power if 'fossil_spur' in trace.name]
+				self.assertAlmostEqual(spur.y[24], 20, delta=.01)
+				self.assertIsNone(spur.y[25])
+				self.assertFalse(list(Path.cwd().glob('*mgu_fossil_*.csv')))
