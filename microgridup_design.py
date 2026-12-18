@@ -299,7 +299,7 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 	with tempfile.TemporaryDirectory(dir='.') as staging:
 		fresh = str(Path(staging, 'inputs'))
 		microgridDesign.new(fresh)
-		load = microgridup_validation.read_meter_loads('loads.csv').sum(axis=1).clip(lower=0)
+		load = microgridup_validation.read_project_loads().sum(axis=1).clip(lower=0)
 		load.to_csv(Path(fresh, 'loadShape.csv'), header=False, index=False)
 		shutil.copyfile(Path(fresh, 'loadShape.csv'), Path(fresh, 'criticalLoadShape.csv'))
 		_set_allinputdata_user_parameters(fresh, dict(data['REOPT_INPUTS']), lat, lon)

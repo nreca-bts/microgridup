@@ -1,4 +1,5 @@
 import csv, json, math
+from pathlib import Path
 from types import MappingProxyType
 import networkx as nx
 import numpy as np
@@ -26,7 +27,7 @@ from omf.solvers.opendss import dssConvert
           microgrid's switch is open
         - A ValueError is raised if a microgrid has no "parameter_overrides" key. In the GUI that means Run was pressed without a partition preview
         - A ValueError is raised if an Outage Location isn't a line in the circuit
-        - A ValueError is raised if the load CSV can't be read, doesn't have exactly 8760 rows, or lacks a column for a microgrid load
+        - A ValueError is raised if the load CSV can't be read, doesn't have exactly 8760 rows, or lacks a column for a circuit load
         - A ValueError is raised if the specific load growth isn't a JSON object of load CSV columns and numeric percentages of at least -100
         - A ValueError is raised if the additional load shape's meter isn't a load CSV column, or the file isn't one column of numbers with one row
           per load CSV row
@@ -703,10 +704,11 @@ def _outage_locations_that_are_not_lines(faulted_lines, omd):
 # - The load CSV and the inputs that change it: the specific load growth and the additional load shape
 ######################################################################################################
 
-def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS):
+def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
 	'''
-	Raise a ValueError if the load CSV doesn't have one year of hourly data or has no column for one of the microgrid loads
+	Check the hourly table against both the selected microgrids and the full circuit.
 
+	:param circuit_loads: names of all the loads that need a profile in OpenDSS
 	:param load_csv_path: the path to the load CSV
 	:type load_csv_path: str
 	:param MICROGRIDS: the microgrid definitions keyed by microgrid name
@@ -719,21 +721,35 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS):
 	#   every REopt run would fail
 	if len(load_df) != 8760:
 		problems.append(f'It must have exactly 8760 rows of hourly data after its heading row, but it has {len(load_df)}.')
-	# pandas silently renames duplicate columns. Check the original header before matching OpenDSS names.
+	# pandas skips blank lines and renames empty and duplicate headings. Inspect
+	# the same header before accepting those generated names as extra meters.
 	with open(load_csv_path, encoding='utf-8-sig', newline='') as f:
-		headings = [name.strip().casefold() for name in next(csv.reader(f))]
+		header = next(csv.reader(line for line in f if line.strip()), [])
+	headings = [name.strip().casefold() for name in header]
 	if len(set(headings)) != len(headings):
 		problems.append('The load CSV headings must be unique, ignoring case.')
+	# read_meter_loads removes the optional leading index only for a complete
+	# 0- or 1-based sequence. A malformed one would otherwise add ~38 GWh.
+	assigned = {str(name).casefold() for mg in MICROGRIDS.values() for name in mg.get('loads', [])}
+	circuit = {str(name).casefold() for name in circuit_loads}
+	meters = headings[-len(load_df.columns):]
+	if '' in meters:
+		problems.append('Every meter needs a heading. Only a valid leading hour index may have an empty heading.')
+	if (set(meters) & {'hour', 'timeseries'}) - circuit - assigned:
+		problems.append('The hour index must be the first column and run from 0 to 8759 or 1 to 8760 in order, without gaps or duplicates.')
 	for name, values in load_df.items():
 		invalid = _invalid_measurements(values)
 		if invalid.any():
 			lines = _line_list(i + 2 for i in values.index[invalid])
 			problems.append(f'Column "{name}" needs finite numeric values on {lines}.')
-	# Normalize columns (case-insensitive matching)
-	load_columns_lower = [str(c).lower() for c in load_df.columns]
+	# OpenDSS attaches profiles to loads outside the selected islands too.
+	load_columns_lower = {str(c).casefold() for c in load_df.columns}
+	missing_outside = sorted(circuit - assigned - load_columns_lower)
+	if missing_outside:
+		problems.append(f'Missing profiles for circuit loads outside the microgrids: {_name_list(missing_outside)}.')
 	for mg_name, mg in MICROGRIDS.items():
 		# Validate that the loads required by this microgrid exist in the CSV.
-		missing = [load for load in mg.get('loads', []) if load and str(load).lower() not in load_columns_lower]
+		missing = [load for load in mg.get('loads', []) if load and str(load).casefold() not in load_columns_lower]
 		if missing:
 			problems.append(f'Loads CSV is missing required columns for microgrid "{mg_name}". Missing load columns: {list(missing)}. '
 				'The loads.csv header must contain load names that match the circuit (case-insensitive). '
@@ -818,6 +834,15 @@ def _invalid_measurements(values):
 	if pd.api.types.is_bool_dtype(values):
 		return pd.Series(True, index=values.index)
 	return ~np.isfinite(pd.to_numeric(values, errors='coerce'))
+
+
+def read_project_loads():
+	"""Read the working table after growth. Only legacy projects may still have an index."""
+	# New runs keep the original separately. apply_load_growth has already
+	# removed its optional index, even if a real meter now looks like one.
+	if Path('loads_original.csv').is_file():
+		return pd.read_csv('loads.csv')
+	return read_meter_loads('loads.csv')
 
 
 def read_meter_loads(load_csv_path):
@@ -1357,7 +1382,8 @@ def raise_for_invalid_run_inputs(data):
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
 	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	raise_for_invalid_outage_locations(data['FAULTED_LINES'], omd)
-	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'])
+	circuit_loads = [ob['name'] for ob in omd.values() if ob.get('object') == 'load']
+	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'], circuit_loads)
 	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'], data.get('LOAD_GROWTH_PERCENT', 0))
 	if data['ADDITIONAL_LOADSHAPE_CSV']:
 		raise_for_invalid_additional_loadshape(data['ADDITIONAL_LOADSHAPE_CSV'], data['ADDITIONAL_LOADSHAPE_METER'], data['LOAD_CSV'])
