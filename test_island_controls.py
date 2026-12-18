@@ -50,6 +50,34 @@ class IslandControlsTests(unittest.TestCase):
 			control.play(data, 24, len(load_kw), self.logger)
 		return {call.kwargs['filename']: call.args[0] for call in plot.call_args_list}
 
+	def test_manual_chart_matches_dispatch_for_devices_on_der_bus(self):
+		# A generator or storage unit on the DER bus participates even when
+		# its name is absent from the explicit remote equipment list.
+		plots = self.run_island([14],
+			'new object=generator.solar_pcc_backup_existing bus1=pcc phases=3 kv=4.16 kw=20 pf=1 yearly=sun\n'
+			'new object=storage.battery_pcc_backup_existing bus1=pcc phases=3 kv=4.16 kwrated=4 kwhrated=10 '
+			'kwhstored=10 %reserve=0 %effcharge=100 %effdischarge=100 %idlingkw=0 dispmode=follow yearly=store\n',
+			[], {'sun': [10], 'store': [0]})
+		traces = plots['timezcontrol_source_and_gen.csv.plot.html'].data
+		for device, expected in [('solar_pcc_backup_existing', 10), ('battery_pcc_backup_existing', 4)]:
+			with self.subTest(device=device):
+				matches = [t for t in traces if device in t.name]
+				self.assertAlmostEqual(sum(t.y[24] for t in matches), expected)
+				self.assertTrue(all(t.legendgroup.startswith('mg ') for t in matches))
+
+	def test_control_chart_groups_the_lead_switch_with_its_island(self):
+		plots = self.run_island([50], 'new object=generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n', [])
+		traces = plots['timezcontrol_control.csv.plot.html'].data
+		group = {trace.name: trace.legendgroup for trace in traces}
+		self.assertEqual(group['line.line_for_leadgen_pcc (1 = closed)'], 'mg')
+		self.assertEqual(group['line.island (1 = closed)'], 'mg')
+
+	def test_hyphenated_switch_name_keeps_its_island(self):
+		pd.DataFrame({'Name': 'line.sw-2', 'Type': 'Switch', 'hour': [25, 26], 'Tap(pu)': [0, 1]}).to_csv('switch.csv', index=False)
+		traces = control.extract_charting_data('switch.csv', {'mg': {'gen_bus': '2', 'switch': 'sw-2'}},
+			['Tap(pu)'], 24, 1, {}, {}, 2017, {}, {}, {}, {}, self.logger)[-1]
+		self.assertEqual(traces[0].legendgroup, 'mg')
+
 	def test_existing_generator_away_from_new_der_bus_can_form_an_island(self):
 		self.run_island([50], 'new object=generator.fossil_remote_existing bus1=remote.1.2.3 '
 			'phases=3 kv=4.16 kw=100 pf=1\n', ['fossil_remote_existing'], switch=['island', ''])
@@ -68,6 +96,21 @@ class IslandControlsTests(unittest.TestCase):
 		self.assertEqual(diesel, {'large': control.estimate_diesel_consumption(100, 1)})
 		self.assertEqual(traces[0].legendgroup, 'large')
 		self.assertIn('large generator leadgen_10', Path('user_warnings.txt').read_text())
+
+	def test_disabled_remote_generator_cannot_energize_an_island(self):
+		self.run_island([50], 'new object=generator.fossil_remote_existing bus1=remote '
+			'phases=3 kv=4.16 kw=100 pf=1 enabled=n\n', ['fossil_remote_existing'])
+		sources = pd.read_csv('timezcontrol_source.csv')
+		self.assertNotIn('monvsource-leadgen_remote', set(sources['Name']))
+		report = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+		self.assertEqual(report.loc[0, 'Island model'], 'Energy balance only')
+		self.assertEqual(report.loc[0, 'Renewable + storage shortfall (h)'], 1)
+
+	def test_island_devices_match_opendss_enabled_flags(self):
+		flags = ('no', 'n', 'off', 'f', 'false', '1', '0', 'Y', 'yes', 'T', 'true')
+		tree = [{'object': f'storage.battery_{flag}', 'bus1': 'pcc', 'enabled': flag} for flag in flags]
+		devices = control._island_devices({'gen_bus': 'pcc'}, tree)
+		self.assertEqual([ob['enabled'] for ob in devices], ['Y', 'yes', 'T', 'true'])
 
 	def test_manual_outage_charts_use_available_wind_solar_and_each_inverter_dispatch(self):
 		# First hour: wind serves 4 of 14 kW. The 1 kW / 100 kWh battery
@@ -119,6 +162,15 @@ class IslandControlsTests(unittest.TestCase):
 		peak = float(warnings.split('Peak apparent power was ')[1].split()[0])
 		self.assertAlmostEqual(peak, np.hypot(80, 80), delta=.05)
 		self.assertNotIn('kW rating', warnings)
+
+	def test_explicit_mva_and_kva_use_last_opendss_assignment(self):
+		for rating, exceeded in [('mva=0.1', True), ('kva=100 mva=0.2', False), ('mva=0.2 kva=100', True)]:
+			with self.subTest(rating=rating):
+				warnings = Path('user_warnings.txt')
+				warnings.unlink(missing_ok=True)
+				self.run_island([80], 'new object=generator.fossil_pcc bus1=pcc phases=3 '
+					f'kv=4.16 kw=100 pf=1 {rating}\n', [], kvar=80)
+				self.assertEqual('100 kVA' in (warnings.read_text() if warnings.exists() else ''), exceeded)
 
 	def test_two_phase_meter_uses_actual_nodes_for_voltage_summary(self):
 		load = {'phases': '2', 'bus1': 'remote.2.3'}

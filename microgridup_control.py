@@ -409,7 +409,8 @@ def _island_devices(mg, tree):
         kind, _, name = ob.get('object', '').partition('.')
         if ob.get('!CMD', 'new') != 'new' or kind not in ('generator', 'storage'):
             continue
-        if str(ob.get('enabled', 'yes')).casefold() in ('no', 'false', '0'):
+        # OpenDSS tests the first character for Yes or True. Even "1" is disabled.
+        if not str(ob.get('enabled', 'yes')).strip().casefold().startswith(('y', 't')):
             continue
         if name.casefold() in existing or ob.get('bus1', '').partition('.')[0].casefold() == bus:
             yield ob
@@ -947,6 +948,11 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			owners['mongenerator', device.casefold()] = mg
 		for kind in ('battery', 'wind', 'solar', 'fossil'):
 			owners['mongenerator', f"{kind}_{spec['gen_bus']}".casefold()] = mg
+		# Devices connected at the DER bus may use custom names absent from
+		# gen_obs_existing. Match the exact devices used by the balance.
+		for by_island in (rengen_proportional_loadshapes, storage_proportional_loadshapes, batt_kwh_ratings, fossil_kw_ratings):
+			for device in by_island.get(mg, {}):
+				owners['mongenerator', device.casefold()] = mg
 		for source in vsource_kw_ratings.get(mg, {}):
 			owners['monvsource', source.casefold()] = mg
 			owners['unknown', 'line.line_for_' + source.casefold()] = mg
@@ -956,13 +962,11 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 				owners['unknown', f'{kind}.{switch}'.casefold()] = mg
 	# Loop through objects in circuit by monitor
 	for monitor_name_phases in gen_data['Name'].unique(): # The 'Name' column in the csvs is usually something like 'monvsource-leadgen_634_air_control.1.2.3'. Break it up to clearly access parts at a time.
-        # Separate monitor label.
-		try:
-			monitor, name_phases = monitor_name_phases.split('-', 1) # E.g. monvsource, leadgen_634_air_control.1.2.3
-		except Exception:
-			# Fallback: whole string as name_phases
-			monitor = 'unknown'
-			name_phases = monitor_name_phases
+		# Switch rows use raw DSS names, including any hyphens in the ID.
+		if monitor_name_phases.startswith(('line.', 'transformer.')) or '-' not in monitor_name_phases:
+			monitor, name_phases = 'unknown', monitor_name_phases
+		else:
+			monitor, name_phases = monitor_name_phases.split('-', 1)
 		# Separate phases.
 		name = name_phases
 		if (monitor, name.casefold()) not in owners:
@@ -1737,8 +1741,10 @@ def play(data, outage_start, outage_length, logger):
 			line_name = switch['object']
 			name = source['object'].split('.', 1)[1]
 			vsource_kw_ratings[mg_name][name] = big_gen_ob.get("kw")
-			if 'kva' in big_gen_ob:
-				kva_ratings[name] = (mg_name, float(big_gen_ob['kva']))
+			# OpenDSS accepts either unit. The last explicit assignment wins.
+			for key, value in big_gen_ob.items():
+				if key in ('kva', 'mva'):
+					kva_ratings[name] = (mg_name, float(value) * (1000 if key == 'mva' else 1))
 			if 'bus2' in source:
 				# OMF monitors terminal 1. A single-phase line-to-line source
 				# has a live return, so measure terminal 2 before reclosing.
@@ -1852,7 +1858,7 @@ def play(data, outage_start, outage_length, logger):
 	if os.path.exists(f'{FPREFIX}_load.csv'):
 		make_chart_from_csv(f'{FPREFIX}_load.csv', ['V1(PU)','V2(PU)','V3(PU)'], year, microgrids, "Load Voltage", "PU", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, rengen_kw_ratings=rengen_kw_ratings, rengen_mgs=rengen_mgs)
 	if os.path.exists(f'{absolute_model_directory}/{FPREFIX}_control.csv'):
-		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position and Switching", "Tap (pu) or switch state", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger)
+		make_chart_from_csv(f'{FPREFIX}_control.csv', ['Tap(pu)'], year, microgrids, "Tap Position and Switching", "Tap (pu) or switch state", outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, vsource_kw_ratings=vsource_kw_ratings)
 	plot_inrush_data(new_dss_tree, microgrids, data['CRITICAL_LOADS'], f'{FPREFIX}_inrush_plot.html',
 		outage_start, outage_length, outage_balances, vsource_kw_ratings, f'{FPREFIX}_load.csv')
 	# Make land use chart.
