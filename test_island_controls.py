@@ -266,3 +266,16 @@ class IslandControlsTests(unittest.TestCase):
 		self.assertEqual(motors.loc[0, 'Base load (kW)'], 80)
 		self.assertEqual(motors.loc[0, 'Input load (kW)'], 10)
 		self.assertAlmostEqual(motors.loc[0, 'Nominal motor current (A)'], 40 / (np.sqrt(3) * 4.16), places=2)
+
+	def test_reclosed_critical_meter_keeps_its_profile_and_motor_rating(self):
+		self.run_island([50],
+			'open load.critical 1\nclose load.critical 1\n'
+			'new generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n', [])
+		summary, motors = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')
+		self.assertEqual(summary.loc[0, 'Peak demand (kW)'], 50)
+		self.assertAlmostEqual(summary.loc[0, 'Minimum phase voltage (pu)'], 1, places=2)
+		self.assertEqual(motors.loc[0, 'Base load (kW)'], 50)
+		self.assertAlmostEqual(motors.loc[0, 'Nominal motor current (A)'], 25 / (np.sqrt(3) * 4.16), places=2)
+		source = pd.read_csv('timezcontrol_source.csv')
+		lead = source[source.Name == 'monvsource-leadgen_pcc'].iloc[24]
+		self.assertAlmostEqual(sum(lead[f'P{i}(kW)'] for i in (1, 2, 3)), 50, delta=.02)

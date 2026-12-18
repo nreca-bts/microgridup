@@ -307,7 +307,8 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 		if {'hour', 'Name'}.issubset(frame.columns):
 			monitors = {name: group.set_index('hour')
 				for name, group in frame.groupby(frame['Name'].str.casefold())}
-	by_name = {ob['object'][5:].casefold(): ob for ob in tree if ob.get('object', '').startswith('load.')}
+	by_name = {ob['object'][5:].casefold(): ob for ob in tree
+		if ob.get('!CMD', 'new') == 'new' and ob.get('object', '').startswith('load.')}
 	shapes = {ob['object'][10:]: ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
 	critical = {name.casefold() for name in critical_loads}
 	outage_rows = []
@@ -441,9 +442,10 @@ def compute_manual_balance(outage_start, outage_end, mg_values, dssTree, logger)
         raise ValueError(msg)
     # Collect loads and their yearly shapes
     meter_names = {n.casefold() for n in mg_values.get('loads', ())}
+    # OPEN and CLOSE reference the same object but do not define another load.
     all_mg_loads = [
         ob for ob in dssTree
-        if ob.get('object') and ob.get('object').startswith('load.')
+        if ob.get('!CMD', 'new') == 'new' and ob.get('object', '').startswith('load.')
         and ob['object'].split('.', 1)[1].casefold() in meter_names
     ]
     if len(all_mg_loads) == 0:
