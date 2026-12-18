@@ -253,6 +253,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		Path(absolute_model_directory, '0crashed.txt').touch()
 		check_each_mg_for_reopt_error(immutable_data['MICROGRIDS'], logger)
 	finally:
+		_close_project_log()
 		os.chdir(curr_dir)
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
 
@@ -294,13 +295,25 @@ def _warn_user(warning, logger):
 		myfile.write(f'{warning}\n')
 
 
+def _close_project_log():
+	root = logging.getLogger()
+	for handler in root.handlers.copy():
+		if handler.name == 'microgridup-project':
+			root.removeHandler(handler)
+			handler.close()
+
+
 def setup_logging(log_file, mg_name=None):
+	# A worker can inherit the parent handler or handle multiple islands.
+	# Child loggers propagate to the root, so install one project file there.
+	_close_project_log()
 	logger = logging.getLogger(f'reopt_{mg_name}') if mg_name else logging.getLogger()
 	logger.setLevel(logging.WARNING)
-	formatter = logging.Formatter('%(asctime)s %(processName)-10s %(name)s %(message)s')
 	file_handler = logging.FileHandler(log_file)
-	file_handler.setFormatter(formatter)
-	logger.addHandler(file_handler)
+	file_handler.name = 'microgridup-project'
+	file_handler.setLevel(logging.WARNING)
+	file_handler.setFormatter(logging.Formatter('%(asctime)s %(processName)-10s %(name)s %(message)s'))
+	logging.getLogger().addHandler(file_handler)
 	return logger
 
 
