@@ -357,13 +357,27 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	return True
 
 
-def _solar_timeout(lines):
-	"""Identify REopt's solar HTTP timeouts, distinct from a solver time limit."""
-	if lines and lines[-1].strip().endswith('Killed'):
+def _solar_timeout(folder):
+	"""Look for a solar HTTP timeout during either REopt input construction."""
+	try:
+		if (folder / 'results.json').exists():
+			# run_reopt catches the second lookup failure. OMF's stderr may
+			# only mention a missing output field such as ElectricTariff.
+			results = json.loads((folder / 'results.json').read_text())
+			if results['status'] != 'error':
+				return None
+			# Only retry a single, explicit service error.
+			[(_source, [error])] = results['Messages']['errors']
+		else:
+			# The first lookup can abort Julia before it writes any results.
+			error = (folder / 'stderr.txt').read_text(errors='replace').rstrip()
+			if error.endswith('Killed'):
+				return None
+	except (OSError, ValueError, KeyError, TypeError):
 		return None
 	for service in ('PVWatts', 'Solar Dataset Query API'):
 		message = f'Error occurred when calling {service}: HTTP.Exceptions.TimeoutError('
-		if any(message in line for line in lines):
+		if isinstance(error, str) and message in error:
 			return service
 	return None
 
@@ -374,13 +388,9 @@ def _run_reopt_model(directory, logger):
 	# OMF records Julia failures in stderr.txt and resets it on each run.
 	__neoMetaModel__.runForeground(directory)
 	for delay in (2, 5):
-		if (folder / 'allOutputData.json').exists() or (folder / 'results.json').exists():
+		if (folder / 'allOutputData.json').exists():
 			return
-		try:
-			lines = (folder / 'stderr.txt').read_text(errors='replace').rstrip().splitlines()
-		except OSError:
-			return
-		service = _solar_timeout(lines)
+		service = _solar_timeout(folder)
 		if not service:
 			return
 		logger.warning('%s timed out in %s. Retrying in %s seconds.', service, directory, delay)
@@ -992,6 +1002,9 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
 			raise ReoptRunError(f'Unusable REopt result in {folder}: {exc}') from exc
 		return
+	service = _solar_timeout(Path(reopt_dirname))
+	if service:
+		raise ReoptRunError(f'{service} timed out while fetching solar data for {reopt_dirname}.')
 	# OMF can fail reading missing outputs after REopt has written a more specific error.
 	try:
 		with open(f'{reopt_dirname}/results.json') as f:
@@ -1010,9 +1023,6 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 		raise ReoptRunError(f'REopt stopped without writing {reopt_dirname}/allOutputData.json or {reopt_dirname}/stderr.txt.') from None
 	if lines and lines[-1].strip().endswith('Killed'):
 		raise ReoptRunError(f'The operating system stopped REopt ("Killed" at the end of {reopt_dirname}/stderr.txt), most likely because there wasn\'t enough memory.')
-	service = _solar_timeout(lines)
-	if service and not Path(reopt_dirname, 'results.json').exists():
-		raise ReoptRunError(f'{service} timed out while fetching solar data. See {reopt_dirname}/stderr.txt.')
 	# - When Julia fails, omf puts all of Julia's output in a Python error. Julia's own error starts at "ERROR: " and ends where its
 	#   "Stacktrace:" starts. Otherwise the last lines of the Python traceback show the error and where it happened
 	julia_error_start = next((i for i, line in enumerate(lines) if 'ERROR: ' in line), None)

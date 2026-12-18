@@ -102,6 +102,23 @@ class ReoptCacheTests(unittest.TestCase):
 		self.assertEqual(sleep.call_count, 2)
 
 	@patch('time.sleep')
+	def test_second_solar_lookup_can_fail_inside_results(self, sleep):
+		# REopt catches failures during the second input construction. OMF then
+		# reports a missing cost field instead of the original HTTP error.
+		def solve(directory):
+			if self.solver.call_count == 2:
+				return write_solved_profiles(directory)
+			error = 'Error occurred when calling Solar Dataset Query API: HTTP.Exceptions.TimeoutError(10)'
+			Path(directory, 'results.json').write_text(json.dumps({
+				'status': 'error', 'Messages': {'errors': [['core_utils.jl_453', [error]]]}}))
+			Path(directory, 'stderr.txt').write_text("KeyError: 'ElectricTariff'")
+
+		self.solver.side_effect = solve
+		self.run_island()
+		self.assertEqual(self.solver.call_count, 2)
+		sleep.assert_called_once_with(2)
+
+	@patch('time.sleep')
 	def test_persistent_timeout_names_the_service_and_stops(self, sleep):
 		def timeout(directory):
 			Path(directory, 'stderr.txt').write_text(
