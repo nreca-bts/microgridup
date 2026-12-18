@@ -255,6 +255,8 @@ def _outage_voltage_summary(loads, monitors, outage_start, outage_length, *, lin
 	for name, load in loads.items():
 		phases = device_phases(load)
 		nodes = load.get('bus1', '').split('.')[1:]
+		if phases == 1:
+			nodes = nodes[:2]
 		delta = load.get('conn', '').lower() in ('delta', 'd', 'll')
 		live_return = phases == 1 and len(nodes) == 2 and '0' not in nodes
 		if line_to_line and not (delta or live_return):
@@ -1601,6 +1603,10 @@ def _leadgen_objects(generator):
 	"""Replace a fossil generator with a switch and an island voltage source."""
 	bus, *nodes = generator['bus1'].split('.')
 	phases = device_phases(generator)
+	# Single-phase devices have two conductors, regardless of any
+	# surplus nodes listed in bus1. The return may be live or grounded.
+	if phases == 1:
+		nodes = nodes[:2]
 	# Mirror OpenDSS's default Generator rating when kv is omitted.
 	kv = float(generator.get('kv', 12.47))
 	if not math.isfinite(kv) or kv <= 0:

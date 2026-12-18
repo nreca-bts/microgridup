@@ -111,8 +111,11 @@ def _load_voltages(loads, tree):
 		kv = float(sample.get('kv', load.get('kv', 0)))
 		if not math.isfinite(kv) or kv <= 0:
 			continue
-		nodes = load.get('bus1', '').split('.')[1:] or ['1', '2', '3']
+		nodes = load.get('bus1', '').split('.')[1:]
 		phases = device_phases(load)
+		if phases == 1:
+			nodes = nodes[:2]
+		nodes = nodes or ['1', '2', '3']
 		line_to_line = load.get('conn', '').lower() in ('delta', 'd', 'll') or (
 			phases == 1 and len(nodes) == 2 and all(n in ('1', '2', '3') for n in nodes))
 		if line_to_line:

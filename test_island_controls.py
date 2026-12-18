@@ -356,3 +356,14 @@ class IslandControlsTests(unittest.TestCase):
 			[], connection='bus1=remote.2.3 ph=1')
 		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
 		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)
+
+	def test_single_phase_uses_first_two_explicit_terminals_only(self):
+		# OpenDSS ignores surplus bus nodes. A single-phase device with
+		# bus1=bus.1.2.3 connects to .1.2 even with the default wye setting.
+		self.run_island([60], 'new generator.fossil_pcc bus1=pcc.1.2.3 phases=1 kv=4.16 kw=100 pf=1\n',
+			[], connection='bus1=remote.1.2.3 phases=1')
+		source = pd.read_csv('timezcontrol_source.csv')
+		lead = source[source.Name == 'monvsource-leadgen_pcc'].iloc[24]
+		self.assertAlmostEqual(lead[['P1(kW)', 'P2(kW)']].sum(), 60, delta=.02)
+		summary = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[0]
+		self.assertAlmostEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], 1, places=2)
