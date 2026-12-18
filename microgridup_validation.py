@@ -1182,6 +1182,22 @@ def read_meter_loads(load_csv_path):
 # - The historical outages CSV, which the resilience step reads at the end of the run
 #####################################################################################
 
+def _outage_times(values):
+	"""Parse a historical column without substituting today's date for an event."""
+	clock = r'\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?\s*(?:am|pm)?\s*(?:[a-z]+|[+-]\d{2}(?::?\d{2})?)?'
+	unanchored = values.str.fullmatch(f'now|today|{clock}', case=False)
+	if unanchored.any():
+		raise ValueError(f'Include a calendar date on {_outage_line_list(values, unanchored)}')
+	try:
+		return pd.to_datetime(values)
+	except ValueError:
+		# Pandas can infer a single precision from the first row and reject
+		# a later ISO timestamp with seconds. Keep other date conventions strict.
+		if not values.str.fullmatch(r'\d{4}(?:-\d{1,2}-\d{1,2}|\d{4})(?:[Tt ].*)?').all():
+			raise
+		return pd.to_datetime(values, format='ISO8601')
+
+
 def raise_for_invalid_outages_csv(outages_csv_path):
 	'''
 	Raise a ValueError if the outages CSV would crash the resilience step or make its statistics meaningless: a date that pandas can't read or a
@@ -1196,7 +1212,7 @@ def raise_for_invalid_outages_csv(outages_csv_path):
 	times = {}
 	for column in ('Start', 'Finish'):
 		try:
-			times[column] = pd.to_datetime(outages[column])
+			times[column] = _outage_times(outages[column])
 		except (ValueError, TypeError) as e:
 			problems.append(f'The "{column}" column has a value that isn\'t a date and time ({e}).')
 			continue
@@ -1278,7 +1294,7 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	if duplicates.any():
 		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
 	for column in ('Start', 'Finish'):
-		outages[column] = pd.to_datetime(outages[column])
+		outages[column] = _outage_times(outages[column])
 	mismatched = _replay_minutes(outages) != outages['Duration_min']
 	if mismatched.any():
 		warnings.append(f'Outages CSV: "Duration_min" differs from "Start" to "Finish" by at least one second on '

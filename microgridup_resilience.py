@@ -225,7 +225,7 @@ def main(in_csv, data, in_dss, out_html):
 	no_microgrids_df['Meters Affected'] = no_microgrids_df['Meters Affected'].map(
 		lambda names: validation._unique_outage_meters(names, load_names))
 	for column in ('Start', 'Finish'):
-		no_microgrids_df[column] = pd.to_datetime(no_microgrids_df[column])
+		no_microgrids_df[column] = validation._outage_times(no_microgrids_df[column])
 	no_microgrids_df['Replay Duration_min'] = validation._replay_minutes(no_microgrids_df)
 	mismatch = (no_microgrids_df['Replay Duration_min'] != no_microgrids_df['Duration_min']).any()
 	# Keep meterless events in the raw history, but exclude them from the per-meter replay.
