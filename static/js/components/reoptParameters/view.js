@@ -412,40 +412,26 @@ function getInput(id, errorElement=null) {
             }
         });
         return select;
-    // - MACRS inputs get special treatment for some reason
+    // REopt implements only the five- and seven-year MACRS schedules for these technologies.
     } else if (name === 'macrs_option_years') {
         const select = document.createElement('select');
-        let ary;
-        if (['PV', 'ElectricStorage', 'Wind'].includes(parameterNamespace)) {
-            ary = [0, 5, 7];
-        } else {
-            ary = [0, 15, 20];
-        }
+        const years = [0, 5, 7];
         if (oldValue === null) {
-            const selectionOption = document.createElement('option');
-            selectionOption.label = '<Select value>';
-            selectionOption.value = ''
-            select.add(selectionOption);
-            selectionOption.selected = true;
+            select.add(new Option('<Select value>', ''));
+        } else if (!years.includes(oldValue)) {
+            // Display a saved unsupported value instead of silently changing it to zero.
+            select.add(new Option(`${oldValue} (unsupported)`, oldValue));
         }
-        for (const num of ary) {
-            const option = document.createElement('option');
-            option.label = num;
-            option.value = num;
-            if (oldValue === num) {
-                option.selected = true;
-            }
-            select.add(option);
+        for (const num of years) {
+            select.add(new Option(num, num, false, oldValue === num));
         }
         select.addEventListener('change', function() {
-            const value = this[this.selectedIndex].value;
-            if (['0', '5', '7', '15', '20'].includes(value)) {
-                // - Remove the initial starting option if it exists
-                const options = [...select.options];
-                if (options.length > 3) {
-                    select.remove(options.filter(op => op.value === '')[0].index);
+            const value = select.value;
+            if (value !== '' && years.includes(Number(value))) {
+                if (select.options.length > years.length) {
+                    select.remove(0);
                 }
-                that.controller.setParameterValue(id, +value);
+                that.controller.setParameterValue(id, Number(value));
             }
         });
         return select;

@@ -484,13 +484,13 @@ class CircuitModel {
         if (!(element instanceof CircuitElement)) {
             throw TypeError('The "element" argument must be instance of CircuitElement.');
         }
+        // Resolve parents before mutating the index. A rejected add must not leave a ghost node.
+        const parent = element.hasProperty('parent') ? this.#getKey(element.getProperty('parent')) : null;
         this.#addToNameToKey(this.#nextKey.toString(), element.fullName);
         this.#graph.addNode(this.#nextKey.toString(), element);
-        if (element.hasProperty('parent')) {
+        if (parent !== null) {
             // - Parent-child edges always go from parent to child
-            const sourceKey = this.#getKey(element.getProperty('parent'));
-            const targetKey = this.#getKey(element.fullName);
-            this.#graph.addEdge(sourceKey, targetKey)
+            this.#graph.addEdge(parent, this.#nextKey.toString());
         }
         this.#nextKey++;
         for (const ob of this.#graphObservers) {
@@ -614,7 +614,7 @@ class CircuitModel {
             const key = this.#getKey(element.fullName);
             // - Remove the element (and its children) from the graph before updating any displays
             this.#graph.dropNode(key);
-            const copy = Array.from(this.#elementObservers[key]);
+            const copy = Array.from(this.#elementObservers[key] ?? []);
             for (const ob of copy) {
                 // - Must notify each individual observer of an element about that element's removal. When an observer handles the removal, it also
                 //   updates its display. Therefore, the model must be updated (i.e. the element must be removed from the model) BEFORE
@@ -1112,7 +1112,8 @@ class CircuitUserControlsView {
             formData.append('longitude', longitudeInput.value.trim());
             const ary = [];
             for (const e of this.#controller.model.getElements(e => true)) {
-                const element = structuredClone(e.getProperties());
+                // The server needs the peak kW, not another 8,760 readings per meter.
+                const {loadProfile, ...element} = e.getProperties();
                 if (e.hasProperty('parent')) {
                     const parentName = e.getProperty('parent').split('.')[1];
                     element['parent'] = parentName;
@@ -1122,17 +1123,21 @@ class CircuitUserControlsView {
             formData.append('json', JSON.stringify(ary));
             // Recognize if we're on the edit flow. If we are not, backend should search data/projects for model_dir and return error if it already exists.
             formData.append('onEditFlow',window.onEditFlow);
-            const that = this;
+            const revision = window.circuitRevision;
             try {
                 const response = await fetch('/wizard_to_dss', {
                     method: 'POST',
                     body: formData
                 });
                 const responseJson = await response.json();
+                if (revision !== window.circuitRevision || modelNameInput.value !== formData.get('MODEL_DIR')) {
+                    return;
+                }
                 if (!response.ok) {
                     // - A ValueError raised on the server arrives as "message". The taken project name arrives as "error"
                     throw new Error(responseJson.message ?? responseJson.error);
                 }
+                window.circuitVersion = responseJson.circuit_version;
                 // Enable partition selector.
 				document.getElementById('previewPartitionsButton').disabled = false;
 				document.getElementById('partitionMethod').disabled = false;
@@ -1200,12 +1205,12 @@ class CircuitUserControlsView {
 				if (modelDirInput) {
 					modelDirInput.readOnly = true; // Make the directory input uneditable.
 				}
-                that.modal.setBanner('', ['hidden']);
+                this.modal.setBanner('', ['hidden']);
                 document.getElementById('partitionMethod').dispatchEvent(new Event('change')); // Manually trigger dropdown select menu change to potentially refresh partition method descriptions (manual partitioning description differs dependent on wizard vs upload).
             } catch (error) {
-                that.modal.setBanner(error.message, ['caution']);
+                this.modal.setBanner(error.message, ['caution']);
                 setTimeout(() => {
-                    that.modal.setBanner('', ['hidden']);
+                    this.modal.setBanner('', ['hidden']);
                 }, 5000)
                 alert(error);
             }

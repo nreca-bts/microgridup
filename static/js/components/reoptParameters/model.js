@@ -167,7 +167,7 @@ class REoptParameters extends Observable {
                                                 'Battery MACRS Years',
                                                 'ElectricStorage:macrs_option_years',
                                                 'batteryMacrsOptionYears',
-                                                'MACRS schedule for financial analysis. Possible inputs are 0, 5 and 7 years. Set to zero to disable accelerated depreciation accounting for solar.',
+                                                'MACRS schedule for financial analysis. Possible inputs are 0, 5 and 7 years. Set to zero to disable accelerated depreciation for the battery.',
                                                 100,
                                                 0),
                 max_kw:                     new REoptFloatParameter(
@@ -341,7 +341,7 @@ class REoptParameters extends Observable {
                                                         'Fossil MACRS Years',
                                                         'Generator:macrs_option_years',
                                                         'dieselMacrsOptionYears',
-                                                        'MACRS schedule for financial analysis. Possible inputs are 0, 15 and 20 years. Set to zero to disable accelerated depreciation accounting for solar.',
+                                                        'MACRS schedule for financial analysis. Possible inputs are 0, 5 and 7 years. Set to zero to disable accelerated depreciation for the generator.',
                                                         100,
                                                         0),
                 max_kw:                             new REoptFloatParameter(
@@ -456,7 +456,7 @@ class REoptParameters extends Observable {
                                             'Wind MACRS Years',
                                             'Wind:macrs_option_years',
                                             'windMacrsOptionYears',
-                                            'MACRS schedule for financial analysis. Possible inputs are 0, 5 and 7 years. Set to zero to disable accelerated depreciation accounting for solar.',
+                                            'MACRS schedule for financial analysis. Possible inputs are 0, 5 and 7 years. Set to zero to disable accelerated depreciation for wind.',
                                             100,
                                             0),
                 max_kw:                 new REoptFloatParameter(
