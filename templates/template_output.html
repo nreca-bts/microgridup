@@ -396,8 +396,8 @@
             </button>
             <div class="js-div--dropdownContainer">
                 {% for name, folder in mg_names_and_reopt_folders.items() %}
-                <button data-content="{{name}}">
-                    <span>{% if name == 'mgEconomic' and economic_available %}mgEconomic (no outage){% elif name == 'mgCentral' and central_available %}mgCentral (pooled outage){% else %}{{name}}{% endif %}</span>
+                <button data-content="island-{{loop.index}}" data-title="{{name|e}}">
+                    <span>{% if name == 'mgEconomic' and economic_available %}mgEconomic (no outage){% elif name == 'mgCentral' and central_available %}mgCentral (pooled outage){% else %}{{name|e}}{% endif %}</span>
                 </button>
                 {% endfor %}
             </div>
@@ -477,14 +477,14 @@
                 <iframe src="output_control.html"></iframe>
             </section>
             {% for name, folder in mg_names_and_reopt_folders.items() %}
-            <section class="loading" data-content="{{name}}">
-                <iframe src="{{folder}}/cleanMicrogridDesign.html"></iframe>
+            <section class="loading" data-content="island-{{loop.index}}">
+                <iframe src="{{folder|urlencode}}/cleanMicrogridDesign.html"></iframe>
             </section>
             {% endfor %}
             <section class="loading" data-content="Files">
                 <ul style="font-family:sans-serif; column-width: 400px; margin-right: 12px;">
                     {% for file_name in raw_files %}
-                    <li><a href='/rfile/{{model_name}}/{{file_name}}' target="_blank">{{file_name}}</a></li>
+                    <li><a href='/rfile/{{model_name}}/{{file_name|urlencode}}' target="_blank">{{file_name|e}}</a></li>
                     {% endfor %}
                 </ul>
             </section>
@@ -536,7 +536,7 @@
                     }
                 }
                 // - Change page title
-                const buttonText = btn.dataset.content;
+                const buttonText = btn.dataset.title ?? btn.dataset.content;
                 if (buttonText !== undefined) {
                     document.getElementsByClassName('js-nav--topNav')[0].getElementsByClassName('span--sectionTitle')[1].textContent = buttonText;
                 }

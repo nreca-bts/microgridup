@@ -83,7 +83,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		'REOPT_INPUTS': data['REOPT_INPUTS'],
 		'MICROGRIDS': data['MICROGRIDS'],
 		'FAULTED_LINES': data['FAULTED_LINES'],
-		'OUTAGE_CSV': None if data['OUTAGE_CSV'] is None else f'{absolute_model_directory}/outages.csv',
+		'OUTAGE_CSV': f'{absolute_model_directory}/outages.csv' if data['OUTAGE_CSV'] else None,
 		'CRITICAL_LOADS': data['CRITICAL_LOADS'],
 		'CREATION_DATE': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
 		'DESCRIPTION': data['DESCRIPTION'],
@@ -180,6 +180,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		outage_length = int(allInputData['outageDuration'])
 		# - Perform a control sim on circuit_plug_mgAll.dss. An empty list of outage locations means that the user chose "None (no outage simulation)",
 		#   so the sim is skipped and the Control tab says so
+		control_completed = False
 		if len(immutable_data['FAULTED_LINES']) == 0:
 			skipped_message = 'The control simulation was skipped because no outage location was chosen.'
 			print(skipped_message)
@@ -189,6 +190,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		else:
 			try:
 				microgridup_control.play(immutable_data, outage_start, outage_length, logger)
+				control_completed = True
 			except ValueError as e:
 				error_message = str(e)
 				print(error_message)
@@ -241,12 +243,12 @@ def main(data, invalidate_cache=True, open_results=False):
 		with open(f'{MGU_DIR}/templates/template_output.html') as file:
 			template = j2.Template(file.read())
 		out = template.render(
-			raw_files = _walkTree('.'),
+			raw_files = _report_files(immutable_data, names_and_folders, control_completed),
 			model_name =  data['MODEL_DIR'],
 			mg_names_and_reopt_folders = names_and_folders,
 			central_available=central_available,
 			economic_available=economic_available,
-			resilience_show = (data['OUTAGE_CSV'] is not None),
+			resilience_show = bool(immutable_data['OUTAGE_CSV']),
 			timeseries_gen_csv_plot_html_show = os.path.isfile('timeseries_gen.csv.plot.html'),
 			timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
 		with open('output_final.html','w') as outFile:
@@ -310,11 +312,37 @@ def setup_logging(log_file, mg_name=None):
 	return logger
 
 
-def _walkTree(dirName):
-	listOfFiles = []
-	for (dirpath, _, filenames) in os.walk(dirName):
-		listOfFiles += [os.path.join(dirpath, file) for file in filenames]
-	return listOfFiles
+def _report_files(data, folders, control_completed):
+	"""List this run's artifacts without deleting results from previous designs."""
+	islands = sorted(data['MICROGRIDS'])
+	# The last island always writes mgAll, regardless of its actual name.
+	circuits = {f'circuit_plus_{tag}.dss' for tag in islands[:-1] + ['mgAll']}
+	current = circuits | {f'ultimate_rep_{circuit}.csv' for circuit in circuits}
+	current.update(f'mg_add_cost_{name}.csv' for name in islands)
+	if control_completed:
+		current.update(f'{name}_gen_load_storage.plot.html' for name in islands)
+	excluded = {'0running.txt', 'output_final.html', 'production_factor_series.sha256'}
+	if not data['OUTAGE_CSV']:
+		excluded.update(('outages.csv', 'output_resilience.html'))
+	if not data['ADDITIONAL_LOADSHAPE_CSV']:
+		excluded.add('additional_loadshape.csv')
+	if not control_completed:
+		excluded.add('circuit_control.dss')
+	files = []
+	for directory, subdirs, filenames in os.walk('.'):
+		if directory == '.':
+			# A skipped or failed comparison may still have an old results folder.
+			subdirs[:] = [d for d in subdirs if not d.startswith('reopt_') or d in folders.values()]
+			for name in filenames:
+				if name in excluded or (not control_completed and name.startswith('timezcontrol_')):
+					continue
+				if name.startswith(('circuit_plus_', 'ultimate_rep_circuit_plus_', 'mg_add_cost_')) or name.endswith('_gen_load_storage.plot.html'):
+					if name not in current:
+						continue
+				files.append(name)
+		else:
+			files.extend(str(Path(directory, name)) for name in filenames)
+	return sorted(files)
 
 
 def _project_summary(names):
@@ -389,7 +417,7 @@ def summary_stats(reps):
 		reps[f'Average 1 hr {label} (kW)'].append(round(series.mean()))
 		reps[f'Average Daytime 1 hr {label} (kW)'].append(round(series.to_numpy().reshape(-1, 24)[:, 9:17].mean()))
 		reps[f'Maximum 1 hr {label} (kW)'].append(round(series.max()))
-	names.append('Summary')
+	names.append('Portfolio Summary' if 'Summary' in names else 'Summary')
 	reps['Generation Bus'].append('None')
 	reps['Existing Fossil Generation (kW)'].append(round(sum(reps['Existing Fossil Generation (kW)'])))
 	reps['New Fossil Generation (kW)'].append(round(sum(reps['New Fossil Generation (kW)'])))
@@ -482,7 +510,9 @@ def _central_comparison(names):
 
 
 def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
-	mg_names = [name for name in stats.get('Microgrid Name', []) if name != 'Summary']
+	# summary_stats appends exactly one aggregate. The name 'Summary' can
+	# belong to a real island, and dropping it shifts the other capital costs.
+	mg_names = stats.get('Microgrid Name', [])[:-1]
 	if not mg_names:
 		return ''
 	cost_series = {}
@@ -491,7 +521,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 			cost_series.setdefault(label, []).append(cost)
 	if not any(sum(values) > 0 for values in cost_series.values()):
 		return ''
-	labels = mg_names + ['Portfolio Total']
+	labels = mg_names + ['Portfolio Total (all islands)' if 'Portfolio Total' in mg_names else 'Portfolio Total']
 	cost_breakdown_fig = go.Figure()
 	for series_name, values in cost_series.items():
 		totalled_values = values + [sum(values)]
@@ -507,7 +537,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		legend=legend_spec,
 		barmode='stack',
 		yaxis={'tickprefix': "$"},
-		xaxis={},
+		xaxis={'type': 'category'},
 		font=dict(
 			family="sans-serif",
 			color="black"
@@ -551,6 +581,7 @@ def summary_charts(stats):
 		]
 	)
 	gen_load_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Microgrid Load and Generation',
 		legend = legend_spec,
 		yaxis = {'ticksuffix': " kW"},
@@ -603,6 +634,7 @@ def summary_charts(stats):
 		]
 	)
 	gen_mix_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Microgrid Generation Mix, Existing and New',
 		legend = legend_spec,
 		yaxis = {'ticksuffix': " kW/kWh"},
@@ -637,6 +669,7 @@ def summary_charts(stats):
 		]
 	)
 	money_summary_fig.update_layout(
+		xaxis={'type': 'category'},
 		title = 'Financial Summary',
 		legend = legend_spec,
 		yaxis = {'tickprefix': "$"},
@@ -668,18 +701,20 @@ def colorby_mgs(omd_path, mg_group_dictionary, critical_loads):
 	output_csv = 'bus,mg_color,crit_color\n'
 	all_mg_elements = microgridup_control.get_all_mg_elements(None, mg_group_dictionary, omdPath=omd_path)
 	all_colorable_elements = get_all_colorable_elements(None, omd_path)
+	critical = {name.lower() for name in critical_loads}
 	seen = set()
 	for mg_key in mg_group_dictionary:
 		all_items = list(all_mg_elements[mg_key])
 		for item in all_items:
-			critical_binary = 1 if item in critical_loads else 0
+			critical_binary = 1 if item.lower() in critical else 0
 			output_csv += item + ',' + str(mg_key) + ',' + str(critical_binary) + '\n'
-			seen.add(item)
-	# Color all circuit elements that aren't in an mg/critical as 0.
+			seen.add(item.lower())
+	# Reserve a distinct color for unassigned elements even for an island named 0.
+	outside = 'Outside microgrids' if '0' in mg_group_dictionary else '0'
 	for item in all_colorable_elements:
 		name = item.get('bus') if item['!CMD'] == 'setbusxy' else item.get('object').split('.')[1]
-		if name not in seen:
-			output_csv += name + ',' + str(0) + ',' + str(0) + '\n'
+		if name.lower() not in seen:
+			output_csv += name + ',' + outside + ',0\n'
 	attachments_keys['coloringFiles']['microgridColoring.csv']['csv'] = output_csv
 	return attachments_keys
 
