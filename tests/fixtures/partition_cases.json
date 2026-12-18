@@ -1,0 +1,741 @@
+{
+    "cases": [
+        {
+            "circuit": "lehigh",
+            "method": "branch",
+            "counts": [
+                3
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "632633",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "645",
+                    "gen_obs_existing": []
+                },
+                "mg2": {
+                    "loads": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "switch": "632670",
+                    "gen_bus": "670",
+                    "gen_obs_existing": [
+                        "solar_675_existing",
+                        "fossil_684_existing",
+                        "battery_684_existing"
+                    ]
+                }
+            }
+        },
+        {
+            "circuit": "lehigh",
+            "method": "bottomUp",
+            "num_mgs": 3,
+            "counts": [
+                5,
+                4,
+                3,
+                1
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "632633",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "645",
+                    "gen_obs_existing": []
+                },
+                "mg2": {
+                    "loads": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "switch": "632670",
+                    "gen_bus": "670",
+                    "gen_obs_existing": [
+                        "solar_675_existing",
+                        "fossil_684_existing",
+                        "battery_684_existing"
+                    ]
+                }
+            }
+        },
+        {
+            "circuit": "lehigh",
+            "method": "criticalLoads",
+            "num_mgs": 3,
+            "counts": [
+                3,
+                1
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "632633",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "645",
+                    "gen_obs_existing": []
+                },
+                "mg2": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "692675",
+                    "gen_bus": "675",
+                    "gen_obs_existing": [
+                        "solar_675_existing"
+                    ]
+                }
+            }
+        },
+        {
+            "circuit": "wizard",
+            "method": "branch",
+            "counts": [
+                4
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "switch": "regnone",
+                    "gen_bus": "regnone_end",
+                    "gen_obs_existing": []
+                },
+                "mg1": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "reg0",
+                    "gen_bus": "reg0_end",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "reg1",
+                    "gen_bus": "reg1_end",
+                    "gen_obs_existing": [
+                        "fossil_675_existing"
+                    ]
+                },
+                "mg3": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "reg2",
+                    "gen_bus": "reg2_end",
+                    "gen_obs_existing": []
+                }
+            }
+        },
+        {
+            "circuit": "wizard",
+            "method": "bottomUp",
+            "num_mgs": 4,
+            "counts": [
+                4
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "reg0",
+                    "gen_bus": "reg0_end",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "reg1",
+                    "gen_bus": "reg1_end",
+                    "gen_obs_existing": [
+                        "fossil_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "reg2",
+                    "gen_bus": "reg2_end",
+                    "gen_obs_existing": []
+                },
+                "mg3": {
+                    "loads": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "switch": "regnone",
+                    "gen_bus": "regnone_end",
+                    "gen_obs_existing": []
+                }
+            }
+        },
+        {
+            "circuit": "wizard",
+            "method": "criticalLoads",
+            "num_mgs": 3,
+            "counts": [
+                3
+            ],
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "reg0",
+                    "gen_bus": "reg0_end",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "reg1",
+                    "gen_bus": "reg1_end",
+                    "gen_obs_existing": [
+                        "fossil_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "reg2",
+                    "gen_bus": "reg2_end",
+                    "gen_obs_existing": []
+                }
+            }
+        },
+        {
+            "circuit": "wizard",
+            "method": "loadGrouping",
+            "input": "the test pairings",
+            "params": {
+                "pairings": {
+                    "None": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "mg0": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "mg1": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "mg2": [
+                        "645_hangar",
+                        "646_office"
+                    ]
+                },
+                "mg_name": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                }
+            },
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "reg0",
+                    "gen_bus": "reg0_end",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "reg1",
+                    "gen_bus": "reg1_end",
+                    "gen_obs_existing": [
+                        "fossil_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "reg2",
+                    "gen_bus": "reg2_end",
+                    "gen_obs_existing": []
+                }
+            },
+            "warnings": []
+        },
+        {
+            "circuit": "wizard",
+            "method": "manual",
+            "input": "the test pairings and generation",
+            "params": {
+                "pairings": {
+                    "None": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "mg0": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "mg1": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "mg2": [
+                        "645_hangar",
+                        "646_office"
+                    ]
+                },
+                "gen_obs_existing": {
+                    "mg0": "solar_634_existing,battery_634_existing",
+                    "mg1": "fossil_675_existing",
+                    "mg2": ""
+                },
+                "mg_name": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                }
+            },
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "reg0",
+                    "gen_bus": "reg0_end",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "reg1",
+                    "gen_bus": "reg1_end",
+                    "gen_obs_existing": [
+                        "fossil_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "reg2",
+                    "gen_bus": "reg2_end",
+                    "gen_obs_existing": []
+                }
+            },
+            "warnings": []
+        },
+        {
+            "circuit": "lehigh",
+            "method": "loadGrouping",
+            "input": "the test pairings with the typed switches and generation buses",
+            "params": {
+                "pairings": {
+                    "None": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "mg0": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "mg1": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "mg2": [
+                        "645_hangar",
+                        "646_office"
+                    ]
+                },
+                "switch": {
+                    "mg0": [
+                        "632633"
+                    ],
+                    "mg1": [
+                        "671692"
+                    ],
+                    "mg2": [
+                        "632645"
+                    ]
+                },
+                "gen_bus": {
+                    "mg0": "634",
+                    "mg1": "675",
+                    "mg2": "646"
+                },
+                "mg_name": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                }
+            },
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "632633",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "692_warehouse2",
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "671692",
+                    "gen_bus": "675",
+                    "gen_obs_existing": [
+                        "solar_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "646",
+                    "gen_obs_existing": []
+                }
+            },
+            "warnings": [
+                "Microgrid \"mg1\" holds the load \"692_warehouse2\" as well, which you didn't assign to it. It is behind its switch \"671692\", and Load Grouping makes every load behind the switch of a microgrid a member."
+            ]
+        },
+        {
+            "circuit": "lehigh",
+            "method": "loadGrouping",
+            "input": "the test pairings with the Switch and Gen Bus inputs empty",
+            "params": {
+                "pairings": {
+                    "None": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "mg0": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "mg1": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "mg2": [
+                        "645_hangar",
+                        "646_office"
+                    ]
+                },
+                "switch": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                },
+                "gen_bus": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                },
+                "mg_name": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                }
+            },
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "xfm1",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "692675",
+                    "gen_bus": "675",
+                    "gen_obs_existing": [
+                        "solar_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "645",
+                    "gen_obs_existing": []
+                }
+            },
+            "warnings": []
+        },
+        {
+            "circuit": "lehigh",
+            "method": "manual",
+            "input": "the corrected test input",
+            "params": {
+                "pairings": {
+                    "None": [
+                        "684_command_center",
+                        "692_warehouse2",
+                        "611_runway",
+                        "652_residential",
+                        "670a_residential2",
+                        "670b_residential2",
+                        "670c_residential2"
+                    ],
+                    "mg0": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "mg1": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "mg2": [
+                        "645_hangar",
+                        "646_office"
+                    ]
+                },
+                "gen_obs_existing": {
+                    "mg0": "solar_634_existing,battery_634_existing",
+                    "mg1": "solar_675_existing",
+                    "mg2": ""
+                },
+                "switch": {
+                    "mg0": [
+                        "632633"
+                    ],
+                    "mg1": [
+                        "692675"
+                    ],
+                    "mg2": [
+                        "632645"
+                    ]
+                },
+                "gen_bus": {
+                    "mg0": "634",
+                    "mg1": "675",
+                    "mg2": "646"
+                },
+                "mg_name": {
+                    "mg0": "",
+                    "mg1": "",
+                    "mg2": ""
+                }
+            },
+            "MICROGRIDS": {
+                "mg0": {
+                    "loads": [
+                        "634a_data_center",
+                        "634b_radar",
+                        "634c_atc_tower"
+                    ],
+                    "switch": "632633",
+                    "gen_bus": "634",
+                    "gen_obs_existing": [
+                        "solar_634_existing",
+                        "battery_634_existing"
+                    ]
+                },
+                "mg1": {
+                    "loads": [
+                        "675a_hospital",
+                        "675b_residential1",
+                        "675c_residential1"
+                    ],
+                    "switch": "692675",
+                    "gen_bus": "675",
+                    "gen_obs_existing": [
+                        "solar_675_existing"
+                    ]
+                },
+                "mg2": {
+                    "loads": [
+                        "645_hangar",
+                        "646_office"
+                    ],
+                    "switch": "632645",
+                    "gen_bus": "646",
+                    "gen_obs_existing": []
+                }
+            },
+            "warnings": []
+        }
+    ]
+}
