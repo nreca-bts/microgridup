@@ -1,10 +1,12 @@
 import csv, json, os, datetime, logging
+from html import escape
 from types import MappingProxyType
 from os import path
 import pandas as pd
 import numpy as np
 import plotly
 import plotly.graph_objects as go
+import opendssdirect as dss
 from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
 import omf.models
@@ -160,6 +162,59 @@ def get_microgrid_coordinates(microgrid):
 	raise Exception("Couldn't determine microgrid latitude and longitude.")
 
 
+def _hosting_baseline_warning(circuit):
+	"""Check OMF's converted snapshot before any trial generator is added."""
+	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
+	try:
+		opendss.runDSS(circuit, strict=True)
+		# Match OMF's overload export and extra line check. Transformer
+		# terminals cannot be compared against a single winding's amp rating.
+		lines = opendss.line_loading_percent()
+		overloads = []
+		for element, normal, emergency in zip(dss.PDElements.AllNames(),
+				dss.PDElements.AllPctNorm(AllNodes=False), dss.PDElements.AllPctEmerg(AllNodes=False)):
+			kind, _, name = element.lower().partition('.')
+			if kind == 'line':
+				normal = lines[name]
+			else:
+				dss.PDElements.Name(element)
+				if dss.PDElements.IsShunt():
+					continue
+			if normal > 100:
+				overloads.append((normal, element, 'normal'))
+			elif emergency > 100:
+				overloads.append((emergency, element, 'emergency'))
+		voltages = [(pu, node) for phase in (1, 2, 3)
+			for node, pu in zip(dss.Circuit.AllNodeNamesByPhase(phase), dss.Circuit.AllNodeVmagPUByPhase(phase))
+			if pu != 0]
+	finally:
+		try:
+			dss.Basic.DataPath(data_path)
+		finally:
+			os.chdir(cwd)
+	if not voltages or not all(np.isfinite(pu) for pu, _ in voltages):
+		raise ValueError('OpenDSS did not return usable phase voltages.')
+	issues = []
+	if overloads:
+		percent, element, rating = max(overloads)
+		plural = 's' if len(overloads) > 1 else ''
+		issues.append(f'{len(overloads)} element{plural} above thermal ratings ({element} at {percent:.1f}% of its {rating} rating)')
+	high, high_node = max(voltages)
+	low, low_node = min(voltages)
+	if high > 1.05:
+		issues.append(f'maximum voltage {high:.3f} pu at {high_node}')
+	if low < 0.95:
+		issues.append(f'minimum voltage {low:.3f} pu at {low_node}')
+	if not issues:
+		return ''
+	message = 'Before adding generation, the hosting capacity snapshot already shows ' + ', '.join(issues) + '.'
+	if overloads or high > 1.05:
+		message += ' Existing overloads or high voltage can limit hosting capacity at other buses.'
+	if low < 0.95:
+		message += ' Check low voltage against the hourly load voltage plots.'
+	return message
+
+
 def run_hosting_capacity():
 	'''
 	Run the traditional algorithm in omf.models.hostingCapacity() on the initial dss file
@@ -193,6 +248,20 @@ def run_hosting_capacity():
 		data = json.load(f)
 	# - Organize graph data
 	kw_capacity_per_bus = data['modelBasedHCResults']
+	logger = logging.getLogger(__name__)
+	try:
+		baseline = _hosting_baseline_warning('hosting_capacity/circuit.dss')
+	except Exception:
+		# A failed diagnostic must not discard completed hosting trials.
+		logger.debug('Could not evaluate the hosting capacity snapshot', exc_info=True)
+		baseline = 'The hosting capacity snapshot could not be verified before adding generation.'
+	warnings = [baseline] if baseline else []
+	failed = data.get('modelBasedFailedBuses')
+	if failed:
+		warnings.append('Hosting capacity results are unavailable for ' + ', '.join(failed) + '.')
+	for warning in warnings:
+		microgridup._warn_user(warning, logger)
+	notes = ''.join(f'<p>{escape(warning)}</p>' for warning in warnings)
 	tree, _ = _dispatch_tree('circuit.dss')
 	kw_load_and_gen_per_bus = {}
 	for d in tree:
@@ -220,9 +289,9 @@ def run_hosting_capacity():
 		go.Bar(name='Bus Existing kW Load', x=df['bus'], y=df['load_kw'], marker_color='purple', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Load: %{y}'])),
 		go.Bar(name='Bus Existing kW Generation', x=df['bus'], y=df['generation_kw'], marker_color='blue', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Generation: %{y}'])),
 		go.Bar(name='No violation at tested limit (kW)', x=non_violation_rows['bus'], y=non_violation_rows['max_kw'], marker_color='green', hovertemplate='<br>'.join(['bus: %{x}', 'No violation through %{y} kW'])),
-		go.Bar(name='Bus Voltage Violation kW', x=voltage_limited_rows['bus'], y=voltage_limited_rows['max_kw'], marker_color='yellow', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Voltage Violation kW: %{y}'])),
-		go.Bar(name='Bus Thermal Violation kW', x=thermally_limited_rows['bus'], y=thermally_limited_rows['max_kw'], marker_color='orange', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Thermal Violation kW: %{y}'])),
-		go.Bar(name='Bus Voltage and Thermal Violation kW', x=duel_violation_rows['bus'], y=duel_violation_rows['max_kw'], marker_color='red', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Voltage and Thermal Violation kW: %{y}']))])
+		go.Bar(name='Voltage-limited capacity (kW)', x=voltage_limited_rows['bus'], y=voltage_limited_rows['max_kw'], marker_color='yellow', hovertemplate='bus: %{x}<br>Voltage-limited capacity: %{y} kW'),
+		go.Bar(name='Thermally limited capacity (kW)', x=thermally_limited_rows['bus'], y=thermally_limited_rows['max_kw'], marker_color='orange', hovertemplate='bus: %{x}<br>Thermally limited capacity: %{y} kW'),
+		go.Bar(name='Capacity limited by voltage and thermal ratings (kW)', x=duel_violation_rows['bus'], y=duel_violation_rows['max_kw'], marker_color='red', hovertemplate='bus: %{x}<br>Hosting capacity: %{y} kW')])
 	fig.update_layout(
 		title='Traditional Hosting Capacity By Bus',
 		font=dict(family="sans-serif",
@@ -238,6 +307,7 @@ def run_hosting_capacity():
                 '<link rel="stylesheet" href="/static/microgridup.css">'
             '</head>'
             '<body>'
+                f'{notes}'
                 '<div class="tableDiv">'
                 f'{df.to_html(index=False, border=0)}'
                 '</div>'
