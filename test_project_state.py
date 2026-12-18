@@ -1,4 +1,5 @@
 """A failed project or a save in progress must not interrupt other projects."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,3 +82,20 @@ class ProjectStateTests(unittest.TestCase):
 	def test_orphaned_inputs_do_not_claim_to_be_running(self):
 		self.assertEqual(self.client.get('/check_status/west').get_json()['status'], 'incomplete')
 		self.assertEqual(self.client.get('/check_status/unknown').status_code, 404)
+
+	def test_partial_json_cannot_break_edit_or_publish_an_unusable_copy(self):
+		(self.project / 'output_final.html').write_text('report')
+		for fields in ({}, {'MICROGRIDS': None}, {'MICROGRIDS': {'mg': None}},
+				{'MICROGRIDS': {}, 'REOPT_INPUTS': []}, {'MICROGRIDS': {}, 'LOAD_CSV': 42},
+				{'MICROGRIDS': {}, 'FAULTED_LINES': [None]}, {'MICROGRIDS': {}, 'jsCircuitModel': '[{}]'}):
+			with self.subTest(fields=fields):
+				saved = json.dumps(dict(fields, MODEL_DIR='west', DESCRIPTION='West feeder'))
+				self.saved.write_text(saved)
+				self.assertEqual(self.client.get('/edit/west').status_code, 409)
+				copy = self.client.post('/duplicate', json={'project': 'west', 'new_name': 'copy'})
+				self.assertEqual(copy.status_code, 409)
+				self.assertIn('incomplete', copy.get_json()['message'])
+				self.assertEqual(self.saved.read_text(), saved)
+				self.assertEqual(self.client.get('/load/west').status_code, 302)
+				self.assertIn(b'West feeder', self.client.get('/').data)
+				self.assertEqual({p.name for p in self.project.parent.iterdir()}, {'east', 'west'})

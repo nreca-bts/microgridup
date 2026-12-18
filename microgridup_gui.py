@@ -188,6 +188,34 @@ def _saved_inputs(directory):
 	return data if isinstance(data, dict) else {}
 
 
+def _saved_form(directory, target=None):
+	"""Read both the stored JSON and its form representation for edit or copy.
+
+	A partially saved object can still describe a project on the home page,
+	but the editor needs the partitions and usable input paths.
+	"""
+	inputs = _saved_inputs(directory)
+	if not isinstance(inputs.get('MICROGRIDS'), dict):
+		return {}, {}
+	lines = inputs.get('FAULTED_LINES', [])
+	if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+		return {}, {}
+	for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+		if inputs.get(field) is not None and not isinstance(inputs[field], str):
+			return {}, {}
+		if target is not None and inputs.get(field):
+			inputs[field] = str(target / Path(inputs[field]).name)
+	if target is not None:
+		inputs['MODEL_DIR'] = target.name
+	try:
+		form = microgridup._form_inputs(inputs, directory)
+	except (AttributeError, TypeError, ValueError):
+		# An incomplete nested island, REopt settings or encoded wizard
+		# cannot be decoded. Do not write the editor defaults to the copy.
+		return {}, {}
+	return inputs, form
+
+
 def list_projects():
 	projects, project_timestamps, project_descriptions = [], {}, {}
 	for folder in Path(microgridup.PROJ_DIR).iterdir():
@@ -262,7 +290,7 @@ def edit(project):
 	project_dir = Path(microgridup.PROJ_DIR, project)
 	if not (project_dir / 'allInputData.json').is_file():
 		return 'No saved project inputs were found.', 404
-	in_data = _saved_inputs(project_dir)
+	_, in_data = _saved_form(project_dir)
 	if not in_data:
 		return 'The saved project inputs are incomplete or unreadable.', 409
 	if not (project_dir / 'loads_original.csv').is_file() and (
@@ -272,7 +300,7 @@ def edit(project):
 		in_data['legacy_adjusted_loads'] = True
 		in_data['LOAD_GROWTH_PERCENT'] = 0
 		in_data['LOAD_GROWTH_SPECIFIC'] = {}
-	return render_template('template_new.html', in_data=microgridup._form_inputs(in_data, project_dir), iframe_mode=False, editing=True)
+	return render_template('template_new.html', in_data=in_data, iframe_mode=False, editing=True)
 
 
 @app.route('/delete/<project>')
@@ -312,13 +340,9 @@ def duplicate():
 		if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
 			return jsonify(message='The project started running during duplication. Try again later.'), 409
 		input_file = staged / 'allInputData.json'
-		inputs = _saved_inputs(staged)
+		inputs, form = _saved_form(staged, target)
 		if not inputs:
 			return jsonify(message='The saved project inputs are incomplete or unreadable.'), 409
-		inputs['MODEL_DIR'] = new_name
-		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
-			if inputs.get(field):
-				inputs[field] = str(target / Path(inputs[field]).name)
 		input_file.write_text(json.dumps(inputs, indent=4))
 		# A failed run may have saved inputs but no reports yet.
 		report = staged / 'output_final.html'
@@ -331,7 +355,7 @@ def duplicate():
 			report.write_text(html, encoding='utf-8')
 			# The project name may also be a meter, a technology or an island.
 			# Re-render the inputs instead of renaming every matching string.
-			view = render_template('template_new.html', in_data=microgridup._form_inputs(inputs, staged), iframe_mode=True)
+			view = render_template('template_new.html', in_data=form, iframe_mode=True)
 			(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
 		elif not (staged / '0crashed.txt').exists():
 			return jsonify(message='The project has no completed run to duplicate.'), 409
