@@ -112,6 +112,46 @@ class TransformerSwitchTests(unittest.TestCase):
 			partition.get_edge_name('bus', 'meter', devices)
 
 
+class AutomaticBoundaryTests(unittest.TestCase):
+	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
+		path = str(FIXTURES / 'wizard_base_3mg.dss')
+		tree = dssConvert.dssToTree(path)
+		critical = [row['object'].split('.', 1)[1] for row in tree
+			if row.get('!CMD') == 'new' and row.get('object', '').startswith('load.')]
+		feeders = {row['object'].split('.', 1)[1] for row in tree
+			if row.get('object', '').startswith('line.') and row['bus1'].split('.')[0] == 'sub_bus'}
+		self.assertGreater(len(feeders), 1)
+		for method in ('bottomUp', 'criticalLoads'):
+			with self.subTest(method=method):
+				groups = _get_microgrids(critical, method, 1, path, '{}', is_wizard_circuit=True)
+				self.assertEqual({mg['switch'] for mg in groups.values()}, feeders)
+				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
+
+	def test_bare_spur_cannot_create_an_empty_island_or_hide_a_valid_trunk(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'spare.dss')
+			path.write_text("""clear
+new circuit.example bus1=src basekv=12.47
+new line.trunk bus1=src bus2=main
+new line.a bus1=main bus2=east
+new line.b bus1=main bus2=west
+new line.c bus1=main bus2=spare
+new load.school bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.clinic bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=src x=-71 y=42
+setbusxy bus=main x=-71.001 y=42.001
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+setbusxy bus=spare x=-71.004 y=42.004
+""")
+			for count, expected in [(1, {'trunk'}), (2, {'a', 'b'})]:
+				with self.subTest(count=count):
+					groups = _get_microgrids(['clinic', 'school'], 'bottomUp', count, str(path), '{}')
+					self.assertEqual({mg['switch'] for mg in groups.values()}, expected)
+					self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], ['clinic', 'school'])
+
+
 class InactiveBranchTests(unittest.TestCase):
 	def test_partition_and_outage_suggestions_use_the_energized_feeder(self):
 		from microgridup_validation import get_suggested_outage_locations

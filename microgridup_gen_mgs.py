@@ -291,7 +291,9 @@ def nx_bottom_up_branch(G, num_mgs=3, large_or_small='large', omd={}, cannot_be_
 		mgs = loop_avoider(G, mgs)
 		mgs = relatable_siblings(G, mgs, bus_nodes)
 		mgs = only_child(G, mgs)
-		if len(mgs) < num_mgs:
+		# Combining sibling feeders through their source removes the
+		# last available switch. Keep the preceding partition instead.
+		if len(mgs) < num_mgs or any(G.in_degree(node) == 0 for node in mgs):
 			break
 		for key in sorted(mgs): 
 			parts[counter].append([key])
@@ -299,7 +301,13 @@ def nx_bottom_up_branch(G, num_mgs=3, large_or_small='large', omd={}, cannot_be_
 		counter += 1
 		if len(mgs) == num_mgs and large_or_small == 'small':
 			break
-	return parts[len(parts)-1]
+	# Bare line ends take part in merging but cannot be islands on
+	# their own. Count only populated groups against the requested minimum.
+	for level in reversed(parts):
+		groups = [group for group in parts[level] if not bus_nodes.issuperset(group)]
+		if level == 0 or len(groups) >= num_mgs:
+			return groups
+	return []
 
 def merge_mgs(G, mgs):
 	'''
@@ -370,7 +378,9 @@ def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large')
 		mgs = loop_avoider(G, mgs)
 		mgs = merge_mgs(G, mgs)
 		mgs = only_child(G, mgs)
-		if len(mgs) < num_mgs:
+		# Combining sibling feeders through their source removes the
+		# last available switch. Keep the preceding partition instead.
+		if len(mgs) < num_mgs or any(G.in_degree(node) == 0 for node in mgs):
 			break
 		for key in mgs:
 			parts[counter].append([key])
