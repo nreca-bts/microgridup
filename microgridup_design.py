@@ -727,6 +727,43 @@ def _validate_financials(results, outputs):
 		raise ValueError('Net present value differs from the change in lifecycle cost.')
 
 
+def _validate_solver_prices(folder, inputs, scenario):
+	"""Check the prices sent to REopt even when its results and the OMF report agree."""
+	# The raw OMF request preserves the custom tariff and pre-curve PV price.
+	# Older saved runs may have only the serialized Julia inputs.
+	rate = microgridup_validation._custom_rate_text(inputs)
+	custom = json.loads(rate) if rate.strip() else None
+	path = folder / 'Scenario_test_POST.json'
+	if path.is_file():
+		request = json.loads(path.read_text())
+		expected = {'wholesale_rate': float(inputs['wholesaleCost'])}
+		if custom is not None:
+			expected['urdb_response'] = custom
+		elif inputs.get('urdbLabelSwitch'):
+			expected['urdb_label'] = str(inputs['urdbLabel'])
+		else:
+			expected.update(blended_annual_energy_rate=float(inputs['energyCost']),
+				blended_annual_demand_rate=float(inputs['demandCost']))
+		if request['ElectricTariff'] != expected:
+			raise ValueError('Submitted electricity tariff differs from the requested rates.')
+		if 'PV' in request and request['PV']['installed_cost_per_kw'] != float(inputs['solarCost']):
+			raise ValueError('Submitted PV price differs from the requested solarCost.')
+
+	# A flat rate must still be flat in the model. Custom rate schedules
+	# replace both blended rates. REopt represents wholesale sales as credits.
+	tariff = scenario.get('electric_tariff', {})
+	def check_rate(rates, key, setting, count, sign=1):
+		if key in rates:
+			series = np.asarray(rates[key])
+			if series.size != count or not np.all(series == sign * float(inputs[setting])):
+				raise ValueError(f'REopt tariff differs from the requested {setting}.')
+
+	if custom is None and not inputs.get('urdbLabelSwitch'):
+		check_rate(tariff, 'energy_rates', 'energyCost', 8760)
+		check_rate(tariff, 'monthly_demand_rates', 'demandCost', 12)
+	check_rate(tariff.get('export_rates', {}), 'WHL', 'wholesaleCost', 8760, sign=-1)
+
+
 def _validate_solver_inputs(model, inputs, results, start, duration):
 	"""Check the actual REopt time index, equipment controls and resource profiles."""
 	if model.get('hours_per_time_step', 1) != 1 or ('time_steps' in model and model['time_steps'] != list(range(1, 8761))):
@@ -752,12 +789,16 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 		'can_wholesale': 'solarCanExport', 'can_export_beyond_nem_limit': 'solarCanExport'}
 	if scenario.get('pvs'):
 		# OMF supplies a single array of pooled PV, with limits on additions.
-		check_settings('PV', scenario['pvs'][0], {
+		pv = scenario['pvs'][0]
+		if not isinstance(pv.get('installed_cost_per_kw'), list):
+			check_settings('PV', pv, {'installed_cost_per_kw': 'solarCost'})
+		check_settings('PV', pv, {
 			**renewable, 'min_kw': 'solarMin', 'max_kw': 'solarMax', 'existing_kw': 'solarExisting',
-			'federal_itc_fraction': 'solarItcPercent'})
+			'federal_itc_fraction': 'solarItcPercent', 'macrs_option_years': 'solarMacrsOptionYears'})
 	wind = scenario.get('wind', {})
 	check_settings('Wind', wind, {**renewable, 'min_kw': 'windMin',
-		'installed_cost_per_kw': 'windCost', 'federal_itc_fraction': 'windItcPercent'})
+		'installed_cost_per_kw': 'windCost', 'federal_itc_fraction': 'windItcPercent',
+		'macrs_option_years': 'windMacrsOptionYears'})
 	if 'max_kw' in wind and float(wind['max_kw']) != float(inputs['windMax']) + float(inputs['windExisting']):
 		raise ValueError('Wind max_kw differs from the total of windMax and windExisting.')
 	check_settings('Generator', scenario.get('generator', {}), {
@@ -765,7 +806,7 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 		'fuel_avail_gal': 'fuelAvailable', 'min_turn_down_fraction': 'minGenLoading',
 		'installed_cost_per_kw': 'dieselGenCost', 'fuel_cost_per_gallon': 'dieselFuelCostGal',
 		'om_cost_per_kw': 'dieselOMCostKw', 'om_cost_per_kwh': 'dieselOMCostKwh',
-		'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
+		'macrs_option_years': 'dieselMacrsOptionYears', 'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
 	storage = scenario.get('storage', {}).get('attr', {}).get('ElectricStorage', {})
 	check_settings('Battery', storage, {
 		'min_kw': 'batteryPowerMin', 'max_kw': 'batteryPowerMax', 'min_kwh': 'batteryCapacityMin',
@@ -773,7 +814,7 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 		'installed_cost_per_kw': 'batteryPowerCost', 'installed_cost_per_kwh': 'batteryCapacityCost',
 		'replace_cost_per_kw': 'batteryPowerCostReplace', 'replace_cost_per_kwh': 'batteryCapacityCostReplace',
 		'inverter_replacement_year': 'batteryPowerReplaceYear', 'battery_replacement_year': 'batteryCapacityReplaceYear',
-		'total_itc_fraction': 'batteryItcPercent'})
+		'total_itc_fraction': 'batteryItcPercent', 'macrs_option_years': 'batteryMacrsOptionYears'})
 	# REopt serializes the production factors in techs.all order, one row per hour.
 	if 'production_factor' in model:
 		techs = model['techs']['all']
@@ -802,6 +843,7 @@ def _check_solution(folder, inputs):
 		raise ValueError('Invalid numeric row in the requested load profile.') from None
 	model = json.loads((folder / 'REoptInputs.json').read_text())
 	scenario = model['s']
+	_validate_solver_prices(folder, inputs, scenario)
 	demand = results['ElectricLoad']
 	profiles = [(load, demand['load_series_kw']), (critical, demand['critical_load_series_kw']), (load, outputs['load1'])]
 	if 'electric_load' in scenario:

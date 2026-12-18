@@ -136,6 +136,73 @@ class SolveConsistencyTests(unittest.TestCase):
 		self.scenario['wind']['max_kw'] = 3
 		self.verify('Wind')
 
+	def test_flat_tariff_must_match_the_solver_even_without_a_saved_request(self):
+		self.inputs.update(energyCost=.12, demandCost=20, wholesaleCost=.034)
+		tariff = self.scenario['electric_tariff'] = dict(energy_rates=[[.12] * 8760],
+			monthly_demand_rates=[[20] * 12], export_rates={'WHL': [-.034] * 8760})
+		self.verify()
+		for key, series in (('energyCost', tariff['energy_rates'][0]),
+				('demandCost', tariff['monthly_demand_rates'][0]), ('wholesaleCost', tariff['export_rates']['WHL'])):
+			with self.subTest(key=key):
+				series[-1] *= 2
+				self.verify(key)
+				series[-1] /= 2
+
+	def test_solver_cannot_supply_partial_flat_rate_calendars(self):
+		self.inputs.update(energyCost=.12, demandCost=20, wholesaleCost=.034)
+		for field, data in [('energyCost', dict(energy_rates=[[.12] * 8759])),
+				('demandCost', dict(monthly_demand_rates=[])),
+				('wholesaleCost', dict(export_rates={'WHL': [-.034] * 24}))]:
+			with self.subTest(field=field):
+				self.scenario['electric_tariff'] = data
+				self.verify(field)
+
+	def test_submitted_tariff_uses_the_active_price_schedule(self):
+		self.inputs.update(energyCost=.12, demandCost=20, wholesaleCost=.034)
+		path = self.folder / 'Scenario_test_POST.json'
+		rate = dict(energyratestructure=[[{'rate': .41}]], energyweekdayschedule=[[0] * 24] * 12,
+			energyweekendschedule=[[0] * 24] * 12)
+		self.inputs['urdbResponse'] = json.dumps(rate, indent=2)
+		self.scenario['electric_tariff'] = dict(energy_rates=[[.41] * 8760])
+		path.write_text(json.dumps({'ElectricTariff': dict(wholesale_rate=.034, urdb_response=rate)}))
+		self.verify()
+		self.inputs['wholesaleCost'] = .01
+		self.verify('tariff')
+		self.inputs['wholesaleCost'] = .034
+		rate['energyratestructure'][0][0]['rate'] = .19
+		self.inputs['urdbResponse'] = json.dumps(rate)
+		self.verify('tariff')
+		del self.inputs['urdbResponse']
+		self.verify('tariff')
+
+	def test_pv_price_checked_before_any_solver_cost_curve_conversion(self):
+		self.inputs.update(solarCost=1300, energyCost=.12, demandCost=20, wholesaleCost=0)
+		self.scenario['pvs'] = [dict(installed_cost_per_kw=[1600, 1200], tech_sizes_for_cost_curve=[1, 100])]
+		tariff = dict(wholesale_rate=0, blended_annual_energy_rate=.12, blended_annual_demand_rate=20)
+		path = self.folder / 'Scenario_test_POST.json'
+		for price in (1300, 900):
+			path.write_text(json.dumps({'ElectricTariff': tariff, 'PV': dict(installed_cost_per_kw=price)}))
+			self.verify(None if price == 1300 else 'solarCost')
+
+	def test_same_size_and_cost_report_cannot_hide_different_pv_prices_or_depreciation(self):
+		self.inputs.update(solarCost=1200, solarMacrsOptionYears=5, windMacrsOptionYears=5,
+			batteryMacrsOptionYears=5, dieselMacrsOptionYears=5)
+		pv = dict(installed_cost_per_kw=1200, macrs_option_years=5)
+		battery = dict(macrs_option_years=5)
+		self.scenario.update(pvs=[pv], wind=dict(macrs_option_years=5),
+			storage={'attr': {'ElectricStorage': battery}})
+		self.scenario['generator']['macrs_option_years'] = 5
+		self.verify()
+		pv['installed_cost_per_kw'] = 900
+		self.verify('solarCost')
+		pv['installed_cost_per_kw'] = 1200
+		for label, settings in [('PV', pv), ('Wind', self.scenario['wind']),
+				('Generator', self.scenario['generator']), ('Battery', battery)]:
+			with self.subTest(label=label):
+				settings['macrs_option_years'] = 7
+				self.verify(label + ' macrs_option_years')
+				settings['macrs_option_years'] = 5
+
 	def test_cannot_reuse_another_projects_cost_assumptions(self):
 		self.inputs.update(analysisYears=25, discountRate=.08, dieselFuelCostGal=3,
 			batteryPowerCost=900, batteryCapacityCostReplace=125)
