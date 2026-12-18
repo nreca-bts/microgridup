@@ -82,3 +82,27 @@ class WizardPowerFlowTests(unittest.TestCase):
 				with self.assertRaises(ValueError):
 					self.build()
 				self.assertEqual(path.read_bytes(), saved)
+
+	def test_substation_named_source_round_trips_through_hosting(self):
+		# OpenDSS creates Vsource.source with the circuit. A second "new"
+		# is a duplicate definition, which strict hosting trials reject.
+		self.elements[0].update(name='SOURCE', basekv=12.47)
+		self.elements[1]['parent'] = 'SOURCE'
+		path = self.build()
+		gui.dssConvert.dssToOmd(str(path), 'model.omd')
+		gui.dssConvert.treeToDss(gui.dssConvert.omdToTree('model.omd'), 'roundtrip.dss')
+		dss.Text.Command(f'redirect "{Path("roundtrip.dss").resolve()}"')
+		dss.Solution.Solve()
+		self.assertTrue(dss.Solution.Converged())
+		dss.Loads.Name('hospital')
+		self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), 200, delta=.1)
+		self.assertEqual(gui.microgridup_validation.get_suggested_outage_locations('roundtrip.dss'), ['main'])
+
+	def test_ambiguous_parent_names_do_not_replace_a_saved_circuit(self):
+		path = self.build()
+		saved = path.read_bytes()
+		for duplicate in [{'type': 'substation', 'name': 'NORTH', 'basekv': 12.47},
+				{'type': 'feeder', 'name': 'MAIN', 'parent': 'north'}]:
+			with self.subTest(duplicate=duplicate), self.assertRaisesRegex(ValueError, 'duplicate'):
+				gui.wizard_to_dss('example', 42, -71, self.elements + [duplicate], True, 'true')
+			self.assertEqual(path.read_bytes(), saved)

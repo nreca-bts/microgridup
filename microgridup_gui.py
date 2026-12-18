@@ -322,7 +322,9 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			if kv is None:
 				raise ValueError(f'Element "{obName}" must connect to a feeder in this circuit.')
 		if obType == 'substation':
-			dssString += f'new object=vsource.{obName} basekv={stations[obName.lower()]} bus1={obName}_bus.1.2.3 pu=1.00 r1=0 x1=0.0001 r0=0 x0=0.0001 \n'
+			# Creating a DSS circuit also creates Vsource.source.
+			command = 'edit' if obName.lower() == 'source' else 'new'
+			dssString += f'{command} object=vsource.{obName} basekv={stations[obName.lower()]} bus1={obName}_bus.1.2.3 pu=1.00 r1=0 x1=0.0001 r0=0 x0=0.0001 \n'
 			busList.append(f'{obName}_bus')
 		elif obType == 'feeder':
 			# Default line impedance is per 1,000 ft. Keep the physical length at 1,333 ft.
@@ -388,6 +390,8 @@ def _wizard_voltages(elements):
 				kv = None
 			if kv is None or not 0 < kv < float('inf'):
 				raise ValueError(f'Substation "{ob["name"]}" must have a finite, positive base voltage in kV.')
+			if ob['name'].lower() in stations:
+				raise ValueError(f'The circuit contains a duplicate substation name "{ob["name"]}". OpenDSS ignores case.')
 			stations[ob['name'].lower()] = kv
 
 	feeders = {}
@@ -396,6 +400,8 @@ def _wizard_voltages(elements):
 			parent = str(ob.get('parent', '')).lower()
 			if parent not in stations:
 				raise ValueError(f'Feeder "{ob["name"]}" must connect to a substation in this circuit.')
+			if ob['name'].lower() in feeders:
+				raise ValueError(f'The circuit contains a duplicate feeder name "{ob["name"]}". OpenDSS ignores case.')
 			feeders[ob['name'].lower()] = stations[parent]
 	return stations, feeders
 
