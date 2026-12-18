@@ -62,9 +62,11 @@ def main(data, invalidate_cache=True, open_results=False):
 	assert 'LOAD_GROWTH_SPECIFIC' in data and isinstance(data['LOAD_GROWTH_SPECIFIC'], dict)
 	assert 'ADDITIONAL_LOADSHAPE_CSV' in data
 	assert 'ADDITIONAL_LOADSHAPE_METER' in data and isinstance(data['ADDITIONAL_LOADSHAPE_METER'], str)
-	# Wizard projects may also specify the center used to lay out the circuit.
-	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION'}) == 16
+	# Wizard projects may also specify the center used to lay out the circuit. An uploaded circuit may have the latitude and longitude that the
+	# upload form gave for it
+	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION', 'UPLOAD_LOCATION'}) == 16
 	assert 'WIZARD_LOCATION' not in data or 'jsCircuitModel' in data
+	assert 'UPLOAD_LOCATION' not in data or ('jsCircuitModel' not in data and set(data['UPLOAD_LOCATION']) == {'latitude', 'longitude'})
 	assert isinstance(invalidate_cache, bool)
 	assert isinstance(open_results, bool)
 	# Quick check to ensure MODEL_DIR contains only lowercase alphanumeric and dashes. No spaces or underscores.
@@ -100,6 +102,9 @@ def main(data, invalidate_cache=True, open_results=False):
 		inputs['jsCircuitModel'] = data['jsCircuitModel']
 		if 'WIZARD_LOCATION' in data:
 			inputs['WIZARD_LOCATION'] = data['WIZARD_LOCATION']
+	elif 'UPLOAD_LOCATION' in data:
+		# - The Edit page shows them again in the Latitude and Longitude of the upload form, so that an upload of the circuit again uses them
+		inputs['UPLOAD_LOCATION'] = data['UPLOAD_LOCATION']
 	inputs['circuitSource'] = 'wizard' if 'jsCircuitModel' in data else 'uploaded'
 	# - Set up the model directory and environment
 	# Create initial files.
@@ -255,9 +260,42 @@ def main(data, invalidate_cache=True, open_results=False):
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
 
 
+# - The name of MicrogridUP's copy of an upload's notes in a project folder, and after the project's name beside the staged circuit in uploads/.
+#   The name is MicrogridUP's own. It equals the name of the file that omf's import writes beside its clean file, which only the upload reads, so
+#   a run, the Edit page, the read-only page, a copy and a circuit built on the page work with an omf that has no import
+IMPORT_WARNING_FILE = 'importWarning.txt'
+
+
+def read_import_notes(log_path):
+	'''
+	Read importWarning.txt of an uploaded circuit for the page. A sentence of the import that says it placed buses gets the mark of an estimate,
+	since those places are the import's guesses. The import writes "the import placed" in both of its sentences on filled coordinates, and in no
+	other sentence
+
+	:param log_path: importWarning.txt of an upload or of a project, which may not exist
+	:type log_path: pathlib.Path
+	:return: each line, as {"text": the sentence, "estimate": whether it names buses that the import placed}
+	:rtype: list
+	'''
+	if not log_path.is_file():
+		return []
+	return [{'text': line, 'estimate': 'the import placed' in line.lower()} for line in log_path.read_text().splitlines() if line.strip()]
+
+
 def _form_inputs(in_data, project_dir):
-	'''Decode the wizard and supply form defaults without changing stored inputs.'''
+	'''
+	Decode the wizard and supply form defaults without changing stored inputs. The lines of the project's importWarning.txt go in as import_notes,
+	for the box under the upload form of the Edit page and the read-only page
+
+	:param in_data: the saved inputs of a project, as allInputData.json holds them
+	:type in_data: dict
+	:param project_dir: the project folder
+	:type project_dir: pathlib.Path
+	:return: the inputs for template_new.html
+	:rtype: dict
+	'''
 	in_data = copy.deepcopy(dict(in_data))
+	in_data['import_notes'] = read_import_notes(Path(project_dir, IMPORT_WARNING_FILE))
 	if 'jsCircuitModel' in in_data:
 		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
 		# Older wizards saved only the placed buses. Use their first coordinate
