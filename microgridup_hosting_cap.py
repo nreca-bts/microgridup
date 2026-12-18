@@ -738,6 +738,12 @@ def _make_full_dss(microgrid, gen_obs, input_dss_filename, output_dss_filename, 
 		}
 		qmult = None
 		if kind == 'load':
+			# Fixed ignores even a UseActual profile and draws its peak at
+			# every step. Exempt follows the supplied meter kW while keeping
+			# the load independent of system-wide scaling.
+			status = next((k for k in reversed(ob) if k and 'status'.startswith(k)), None)
+			if status and ob[status].strip("'\"").lower().startswith('f'):
+				ob[status] = 'exempt'
 			qmult = load_kvar_profile(ob, values)
 		elif kind == 'generator' and ob.get('model', '1') == '1':
 			# UseActual without Qmult would erase an explicit generator PF or

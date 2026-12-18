@@ -128,3 +128,30 @@ class MeterProfileTests(unittest.TestCase):
 		dss.Text.Command(f'redirect "{Path("built.dss").resolve()}"')
 		dss.Text.Command('set mode=yearly stepsize=1h number=1')
 		self.check_power(ratio)
+
+	def test_metered_fixed_load_uses_hourly_demand_and_sheds_only_during_outage(self):
+		for status in ('status=fixed', 'st="fixed"', 's=f', 'status=fixed\nedit load.clinic stat=variable\nedit load.clinic status=fixed'):
+			with self.subTest(status=status):
+				self.build(edit=f'edit load.clinic {status}\n')
+				self.assertIn(status, Path('base.dss').read_text())
+				dss.Text.Command('set loadmult=2')
+				self.check_power(.75)
+				tree = dssConvert.dssToTree('second.dss')
+				_shed_loads(tree, ['clinic'], [], 1, 2)
+				dssConvert.treeToDss(tree, 'outage.dss')
+				dss.Text.Command(f'redirect "{Path("outage.dss").resolve()}"')
+				dss.Text.Command('set mode=yearly stepsize=1h number=1')
+				for kw in (40, 0, 20):
+					dss.Solution.Solve()
+					self.assertTrue(dss.Solution.Converged())
+					dss.Loads.Name('clinic')
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), kw * .75, delta=.01)
+
+	def test_meter_profiles_keep_explicit_nonfixed_load_status(self):
+		for status in ('variable', 'exempt'):
+			with self.subTest(status=status):
+				self.build(edit=f'edit load.clinic status=fixed\nedit load.clinic s=fixed\nedit load.clinic status={status}\n')
+				self.check_power(.75)
+				load = next(row for row in dssConvert.dssToTree('second.dss') if row.get('object') == 'load.clinic')
+				self.assertEqual(load['status'], status)

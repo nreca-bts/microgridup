@@ -95,13 +95,13 @@ def device_delta(device):
 
 
 def apply_load_edit(load, edit):
-	"""Keep the order of terminal settings across abbreviated DSS edits."""
+	"""Keep the order of phase, connection and status settings across DSS edits."""
 	for key, value in edit.items():
 		if key in ('!CMD', 'object'):
 			continue
 		# If phases=3 is followed by ph=2 then phases=1, a plain
 		# dict.update leaves the last phases setting before ph=2.
-		if key and ('phases'.startswith(key) or 'conn'.startswith(key)):
+		if key and ('phases'.startswith(key) or 'conn'.startswith(key) or 'status'.startswith(key)):
 			load.pop(key, None)
 		load[key] = value
 
