@@ -145,6 +145,36 @@ class AutomaticBoundaryTests(unittest.TestCase):
 				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
 				self.assertTrue(validation.get_microgrid_count_warnings(groups, 'criticalLoads', len(critical)))
 
+	def test_load_and_bus_names_are_distinct_even_on_different_feeders(self):
+		with TemporaryDirectory() as tmp:
+			path = Path(tmp, 'overlap.dss')
+			for left, right in (('east', 'west'), ('west', 'east')):
+				path.write_text(f'''clear
+new circuit.example bus1=src basekv=12.47
+new line.trunk bus1=src bus2=main
+new line.a bus1=main bus2=east
+new line.b bus1=main bus2=west
+new load.{left} bus1=east phases=3 kv=12.47 kw=90 pf=1
+new load.{right} bus1=west phases=3 kv=12.47 kw=60 pf=1
+makebuslist
+setbusxy bus=src x=-71 y=42
+setbusxy bus=main x=-71.001 y=42.001
+setbusxy bus=east x=-71.002 y=42.002
+setbusxy bus=west x=-71.003 y=42.003
+''')
+				for method in ('bottomUp', 'criticalLoads', 'loadGrouping'):
+					with self.subTest(method=method, left=left):
+						params = {'pairings': {'mg0': [left], 'mg1': [right]}} if method == 'loadGrouping' else {}
+						groups = _get_microgrids([left, right], method, 2, str(path), json.dumps(params))
+						self.assertCountEqual([(mg['switch'], mg['gen_bus'], mg['loads']) for mg in groups.values()],
+							[('a', 'east', [left]), ('b', 'west', [right])])
+
+	def test_critical_method_recognizes_case_variants_of_dss_names(self):
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		loads = ['634a_data_center', '611_runway']
+		groups = _get_microgrids([name.upper() for name in loads], 'criticalLoads', 2, path, '{}')
+		self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], loads)
+
 	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
 		path = str(FIXTURES / 'wizard_base_3mg.dss')
 		tree = dssConvert.dssToTree(path)

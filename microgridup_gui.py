@@ -10,7 +10,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, Request, g, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
 from omf import geo
 from omf.solvers.opendss import dssConvert
-from microgridup_gen_mgs import nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
+from microgridup_gen_mgs import partition_omd, nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
 # from microgridup_gen_mgs import new_nx_group_branch # Add to above imports when transitioning to new_nx_group_branch().
 import microgridup_validation
 import microgridup
@@ -652,7 +652,8 @@ def previewPartitions():
 	omd_path = os.path.join(output_dir, 'preview_partitions_omd.omd')
 	omd = dssConvert.dssToOmd(CIRC_FILE, omd_path, RADIUS=0.0004, write_out=True)
 	# Convert omd to NetworkX graph because omd has full coordinates.
-	omd = microgridup_validation.connected_omd(omd)
+	circuit = microgridup_validation.connected_omd(omd)
+	omd = partition_omd(circuit)
 	G = dssConvert.dss_to_networkx(CIRC_FILE, omd=omd)
 	# Check to see if omd contains coordinates for each important node.
 	if has_full_coords(omd):
@@ -688,10 +689,10 @@ def previewPartitions():
 	except Exception:
 		return jsonify('Invalid partitioning method')
 	MICROGRIDS = form_microgrids(G, MG_GROUPS, omd)
-	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, omd, METHOD)
+	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, circuit, METHOD)
 	microgridup_validation.raise_for_unassigned_critical_loads(MICROGRIDS, CRITICAL_LOADS)
 	# - The warnings are shown under the map
-	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, omd)
+	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, circuit)
 		+ microgridup_validation.get_no_critical_load_warnings(MICROGRIDS, CRITICAL_LOADS)
 		+ microgridup_validation.get_microgrid_count_warnings(MICROGRIDS, METHOD, MGQUANT))
 	# Embed the map. 
@@ -719,7 +720,7 @@ def has_cycles():
 	else:
 		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
 	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0, write_out=False)
-	G = dssConvert.dss_to_networkx(dss_path, omd=microgridup_validation.connected_omd(omd))
+	G = dssConvert.dss_to_networkx(dss_path, omd=partition_omd(microgridup_validation.connected_omd(omd)))
 	try:
 		list(topological_sort(G))
 		return jsonify(result=False)
@@ -965,7 +966,8 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	assert isinstance(dss_path, str)
 	assert isinstance(partition_params_json, str)
 	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0.0004, write_out=False)
-	omd = microgridup_validation.connected_omd(omd)
+	circuit = microgridup_validation.connected_omd(omd)
+	omd = partition_omd(circuit)
 	G = dssConvert.dss_to_networkx(dss_path, omd=omd)
 	if partition_method == 'lukes':
 		mg_groups = form_mg_groups(G, critical_loads, 'lukes', json.loads(partition_params_json))
@@ -994,7 +996,7 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 		microgrids = form_microgrids(G, mg_groups, omd, switch_dict=algo_params.get('switch', None), gen_bus_dict=algo_params.get('gen_bus', None), mg_name_dict=algo_params.get('mg_name', None))
 	elif partition_method == '':
 		microgrids = json.loads(partition_params_json)
-	microgridup_validation.raise_for_invalid_microgrids(microgrids, omd, partition_method)
+	microgridup_validation.raise_for_invalid_microgrids(microgrids, circuit, partition_method)
 	# Validate that intended microgrids (from PARTITION_PARAMS.mg_name) actually exist in data['MICROGRIDS']
 	microgridup_validation.raise_for_missing_intended_microgrids(microgrids, partition_params_json)
 	return microgrids

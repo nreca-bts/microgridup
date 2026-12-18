@@ -70,6 +70,37 @@ def remove_loops(G):
 			# G.remove_edge(parents[0],node)
 	return H
 
+def partition_omd(omd):
+	"""Separate buses from same-named devices for OMF's bare-name graph only."""
+	buses = {ob['name'] for ob in omd.values() if ob.get('object') == 'bus'}
+	devices = {ob['name'] for ob in omd.values()
+		if 'parent' in ob and ob.get('object') not in ('circuit', 'vsource') and 'name' in ob}
+	overlap = buses & devices
+	if not overlap:
+		return omd
+	# Keep device names unchanged for user pairings. Restore real bus names
+	# when inferring the generation bus, before electrical validation.
+	used = {ob.get('name') for ob in omd.values()}
+	aliases = {}
+	for name in sorted(overlap):
+		alias = '__bus_' + name
+		while alias in used:
+			alias = '_' + alias
+		used.add(alias)
+		aliases[name] = alias
+	result = {}
+	for key, ob in omd.items():
+		row = dict(ob)
+		if ob.get('object') == 'bus' and ob['name'] in aliases:
+			row['!BUS_NAME'] = ob['name']
+			row['name'] = aliases[ob['name']]
+		for field in ob:
+			if field in ('from', 'to', 'parent') or (field.startswith('to') and field[2:].isdigit()):
+				row[field] = aliases.get(ob[field], ob[field])
+		result[key] = row
+	return result
+
+
 def get_object_type_from_omd(node_name, omd):
 	'''Get object type from omd given name. Helper to branch and bottom up algorithms.'''
 	for key in omd:
@@ -349,7 +380,8 @@ def merge_mgs(G, mgs):
 def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large'):
 	'''Form all microgrid combinations prioritizing only critical loads and single points of connection.'''
 	# Find all critical loads. They get a microgrid each. Output.
-	critical_nodes = [[x] for x in G.nodes() if x in criticalLoads]
+	critical = {str(load).casefold() for load in criticalLoads}
+	critical_nodes = [[x] for x in G.nodes() if str(x).casefold() in critical]
 	try:
 		top_down = list(topological_sort(G))
 	except CycleDetectedError:
@@ -524,6 +556,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 	Optional parameters switch and gen_bus may be supplied when loadGrouping or manual partitioning is used.
 	'''
 	omd_list = list(omd.values())
+	bus_names = {ob['name']: ob['!BUS_NAME'] for ob in omd_list if '!BUS_NAME' in ob}
 	all_mgs = [
 		(M_ID, MG_GROUP, MG_GROUP[0], nx_out_edges(G, MG_GROUP))
 		for (M_ID, MG_GROUP) in enumerate([list(x) for x in MG_GROUPS])
@@ -569,6 +602,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 			else:
 				# Fallback to TREE_ROOT (sometimes problematic).
 				this_gen_bus = TREE_ROOT
+			this_gen_bus = bus_names.get(this_gen_bus, this_gen_bus)
 		# MICROGRIDS[f'mg{M_ID}'] = {
 		MICROGRIDS[mg_name] = {
 			'loads': [ob.get('name') for ob in omd_list if ob.get('name') in MG_GROUP and ob.get('object') == 'load'],
