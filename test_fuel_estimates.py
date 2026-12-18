@@ -119,3 +119,28 @@ class FuelEstimateTests(unittest.TestCase):
 		self.assertIsNone(gas['small'])
 		self.assertFalse(traces)
 		self.assertIn('no valid kW rating', Path('user_warnings.txt').read_text())
+
+	def test_hourly_rates_do_not_round_up_an_exact_tank_to_two(self):
+		# A 1,500 kW unit at 100% for 12 hours and 75% for 25 burns
+		# 12 * 106.5 + 25 * 77.8 = 3,223 gallons, one small tank.
+		self.sources['small']['leadgen_1'] = 1500
+		_, diesel, _, _ = self.extract({'monvsource-leadgen_1': [1500]*12 + [1125]*25})
+		report = control.estimate_fuel_land_use(diesel, {})
+		self.assertAlmostEqual(report['diesel_storage']['small'] * 43560, 118 * 96 / 144)
+		# Similarly, 21 * 510 + 30 * 771 = 33,840 cubic feet, one CNG tank.
+		self.sources['small']['leadgen_1'] = 100
+		_, _, gas, _ = self.extract({'monvsource-leadgen_1': [25]*21 + [50]*30})
+		report = control.estimate_fuel_land_use({}, gas)
+		self.assertAlmostEqual(report['natural_gas_storage']['small'] * 43560, 84)
+		# Actual excess demand still requires another tank.
+		self.assertAlmostEqual(control.calculate_land_for_diesel_storage_optimized(3223.001), 2 * 118 * 96 / 144)
+		self.assertEqual(control.calculate_land_for_natural_gas_storage(33840.001), 168)
+
+	def test_full_year_diesel_storage_respects_the_same_tank_options(self):
+		# 1,398,096 gal. Fewer than 77 large tanks would leave at least
+		# 16,796 gal, more than even two medium tanks can cover.
+		gallons = 8760 * control.estimate_diesel_consumption(2250, 1)
+		self.assertAlmostEqual(control.calculate_land_for_diesel_storage_optimized(gallons), 77 * 320)
+		# A partially filled medium tank suffices for the last 7,000 gallons.
+		self.assertAlmostEqual(control.calculate_land_for_diesel_storage_optimized(76 * 18175 + 7000),
+			76 * 320 + 239 * 96 / 144)

@@ -743,12 +743,10 @@ def estimate_natural_gas_consumption(generator_size, load_fraction):
 
 def _sum_if_known(values):
 	"""A missing fuel or storage estimate makes the dependent total unavailable."""
-	total = 0.0
-	for value in values:
-		if value is None:
-			return None
-		total += value
-	return total
+	# A few ulps of accumulated error can require a second tank when
+	# hourly consumption adds up to exactly one tank.
+	values = list(values)
+	return None if None in values else math.fsum(values)
 
 def remove_trailing_numbers(s):
 	'''
@@ -1220,19 +1218,35 @@ def calculate_land_for_diesel_storage(diesel_gal):
 	return area_square_feet
 
 def dp(volume, tank_volumes, tank_areas, memo=None):
-	'''
-	Dynamic programming helper function used by calculate_land_for_diesel_storage_optimized. Top-down (recursive) dynamic programming with memoization.
-	'''
+	"""Minimum storage area allowing a partially filled final tank."""
 	if volume <= 0:
 		return 0
 	if memo is None:
 		memo = {}
-	# A partially filled larger tank can require less land than several
-	# smaller tanks. Only reuse solutions computed for this set of tanks.
-	if volume not in memo:
-		memo[volume] = min(area + dp(volume - size, tank_volumes, tank_areas, memo)
-			for size, area in zip(tank_volumes, tank_areas))
-	return memo[volume]
+	# Recurse once per tank type. Recursing once per tank exhausts
+	# Python's call stack for long outages and large generator fleets.
+	tanks = tuple(sorted(zip(tank_volumes, tank_areas), key=lambda tank: tank[1] / tank[0]))
+
+	def minimum(remaining, index):
+		key = (tanks[index:], remaining)
+		if key in memo:
+			return memo[key]
+		size, area = tanks[index]
+		count = math.ceil(remaining / size)
+		best = count * area
+		if index + 1 < len(tanks):
+			next_size, next_area = tanks[index + 1]
+			for n in range(count - 1, -1, -1):
+				rest = remaining - n * size
+				# Even a fractional next tank cannot improve this solution.
+				# Its area per gallon is the lowest among the remaining types.
+				if n * area + rest * next_area / next_size >= best:
+					break
+				best = min(best, n * area + minimum(rest, index + 1))
+		memo[key] = best
+		return best
+
+	return minimum(volume, 0)
 
 def calculate_land_for_diesel_storage_optimized(diesel_gal):
 	'''
@@ -1243,7 +1257,6 @@ def calculate_land_for_diesel_storage_optimized(diesel_gal):
 	:type: float
 	'''
 	tank_volumes = [3223, 8189, 18175]
-	tank_volumes.sort() # Other tank volumes can be substituted and the volumes will need to be in ascending order
 	tank_areas = [118 * 96 / 144, 239 * 96 / 144, 480 * 96 / 144] # [78.66666667, 159.33333333, 320]
 	area_square_feet = dp(diesel_gal, tank_volumes, tank_areas)
 	return area_square_feet
