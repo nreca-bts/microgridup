@@ -390,8 +390,10 @@ class ComparisonTests(unittest.TestCase):
 		saved = Path('reopt_loadshapes', 'results.json')
 		saved.parent.mkdir()
 		saved.write_text('{}')
+		# The only island holds solar_634_existing, so solar_675_existing lies outside every microgrid and the failed solve stops the run.
 		with patch.object(design, '_maybe_inject_wind_speed_fallback'), \
-				patch.object(design.__neoMetaModel__, 'runForeground'):
+				patch.object(design.__neoMetaModel__, 'runForeground'), \
+				self.assertRaises(design.ReoptRunError):
 			design._create_production_factor_series_csv(microgridup.get_immutable_dict(self.data), self.logger, True)
 		self.assertEqual(saved.read_text(), '{}')
 
