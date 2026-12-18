@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plan for a 48-hour outage | MicrogridUP walkthrough</title>
+  <meta name="description" content="Use MicrogridUP to compare the cost and reliability of one central microgrid and four local microgrids at a fictional air base.">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f7f8f5; color: #122939; font: 1rem/1.5 Arial, sans-serif; }
+    main { max-width: 1480px; margin: auto; padding: clamp(16px, 3vw, 44px); }
+    header, .links { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+    header { justify-content: space-between; margin-bottom: 24px; }
+    header a { font-size: 1.3rem; text-decoration: none; font-weight: bold; color: inherit; }
+    h1 { font-size: clamp(1.85rem, 3.3vw, 3.1rem); line-height: 1.1; letter-spacing: -.03em; margin: 0; }
+    h2 { font-size: 1.15rem; margin: 0 0 8px; }
+    p { margin: 10px 0 22px; }
+    a, b, button span { color: #00675f; }
+    a { text-underline-offset: .18em; }
+    :focus-visible { outline: 3px solid #00776c; outline-offset: 2px; }
+    .player { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; align-content: start; }
+    .notes { grid-column: 1; }
+    video { display: block; width: 100%; height: auto; background: #122939; }
+    .links { margin: 14px 0 24px; }
+    .example { background: #075e57; color: white; padding: 9px 14px; border-radius: 4px; text-decoration: none; }
+    .example:hover { background: #063e3a; }
+    nav { grid-column: 2; grid-row: 1 / 3; width: 326px; }
+    button {
+      display: flex; gap: 12px; width: 100%; padding: 9px 8px; cursor: pointer;
+      background: transparent; border: 0; border-top: 1px solid #cbd7d3;
+      text-align: left; font: .94rem/1.3 Arial, sans-serif; color: inherit;
+    }
+    button span { font-variant-numeric: tabular-nums; }
+    button:hover, [aria-current] { background: #deefea; }
+    [aria-current] { box-shadow: inset 3px 0 #00675f; }
+    footer { border-top: 1px solid #cbd7d3; padding-top: 16px; margin-top: 24px; font-size: .9rem; color: #455965; }
+    @media (max-width: 960px) {
+      .player { display: block; }
+      nav { width: auto; margin-bottom: 24px; }
+      header { font-size: .9rem; margin-bottom: 18px; }
+      button { min-height: 44px; align-items: center; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <a href="https://microgridup.org/">Microgrid<b>UP</b></a>
+    <span>NRECA Research</span>
+  </header>
+  <h1>Plan for a 48-hour outage</h1>
+  <p>Compare two ways to keep the hospital and nine other critical loads running at the fictional Lehigh Air Force Base.</p>
+  <div class="player">
+    <div>
+      <video controls playsinline preload="metadata" width="1920" height="1080"
+             aria-label="MicrogridUP walkthrough for Lehigh Air Force Base" poster="MicrogridUP-Poster.jpg">
+        <source src="MicrogridUP.mp4" type="video/mp4">
+        <track kind="captions" src="MicrogridUP.vtt" srclang="en" label="English">
+        <track kind="chapters" src="MicrogridUP-Chapters.vtt" srclang="en" label="Chapters" default>
+        <a href="MicrogridUP.mp4">Watch the walkthrough (5:20)</a>
+      </video>
+      <div class="links">
+        <a class="example" href="Lehigh-Example.zip" download>Download the Lehigh example</a>
+        <a href="MicrogridUP-Transcript.txt">Transcript and study notes</a>
+        <a href="MicrogridUP.mp4" download>MP4 (84 MB)</a>
+      </div>
+    </div>
+    <nav aria-label="Video chapters" hidden>
+      <h2>Chapters · 5:20</h2>
+    </nav>
+    <div class="notes">
+      <h2>Follow along</h2>
+      <p><a href="https://github.com/nreca-bts/microgridup#installation">Install MicrogridUP</a>,
+        unzip the example and open <strong>Start-here.txt</strong>. Use the wizard to sketch a simple
+        circuit or upload the supplied circuit to follow the full study.</p>
+      <p>The video uses <a href="https://github.com/nreca-bts/microgridup/tree/d28c9240d314d182e7c897682720ba9ba7727a13">revision d28c924</a>.
+        Its standby generators run only during outages. The bundled projects allow grid-connected operation,
+        so their costs and fuel use can differ. See the
+        <a href="https://github.com/nreca-bts/microgridup/blob/main/docs/microgridup-playbook/README.md#using-microgridup">user guide</a>
+        for step-by-step instructions.</p>
+    </div>
+  </div>
+  <footer>
+    NRECA Research · Supported by DoD ESTCP, award EW20-5055.<br>
+    The software screens show the Lehigh study. The outages are simulated. Site imagery and narration are synthetic.
+  </footer>
+</main>
+<script>
+  const video = document.querySelector('video');
+  const chapters = document.querySelector('track[kind="chapters"]');
+  const nav = document.querySelector('nav');
+
+  // The playbook links to specific steps. Leave playback under the viewer's control.
+  function seekToStep() {
+    const match = /^#t=(\d+(?:\.\d+)?)$/.exec(location.hash);
+    if (match && Number(match[1]) < video.duration) video.currentTime = Number(match[1]);
+  }
+  video.addEventListener('loadedmetadata', seekToStep);
+  if (video.readyState >= 1) seekToStep();
+  window.addEventListener('hashchange', seekToStep);
+
+  // The chapter track supplies both the native player menu and the visible list.
+  function showChapters() {
+    const cues = Array.from(chapters.track.cues);
+    const buttons = new Map();
+    for (const cue of cues) {
+      const time = Math.floor(cue.startTime);
+      const stamp = document.createElement('span');
+      stamp.textContent = Math.floor(time / 60) + ':' + String(time % 60).padStart(2, '0');
+      const button = document.createElement('button');
+      button.append(stamp, cue.text);
+      button.addEventListener('click', () => {
+        video.currentTime = cue.startTime;
+        video.play().catch(() => video.focus());
+        if (window.matchMedia('(max-width: 960px)').matches) video.scrollIntoView({block: 'nearest'});
+      });
+      nav.append(button);
+      buttons.set(cue, button);
+    }
+    function highlight() {
+      const time = video.currentTime;
+      const cue = cues.find(c => c.startTime <= time && time < c.endTime);
+      const current = nav.querySelector('[aria-current]');
+      if (current === buttons.get(cue)) return;
+      current?.removeAttribute('aria-current');
+      buttons.get(cue)?.setAttribute('aria-current', 'step');
+    }
+    video.addEventListener('seeking', highlight);
+    video.addEventListener('timeupdate', highlight);
+    highlight();
+    nav.hidden = !buttons.size;
+  }
+  if (chapters.readyState === 2) showChapters();
+  else chapters.addEventListener('load', showChapters, {once: true});
+  chapters.track.mode = 'hidden';
+</script>
+</body>
+</html>

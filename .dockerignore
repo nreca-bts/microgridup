@@ -121,6 +121,9 @@ instance/
 # Scrapy stuff:
 .scrapy
 
+# The public video and practice files are served by GitHub Pages.
+docs/walkthrough/
+
 # Sphinx documentation
 docs/_build/
 
