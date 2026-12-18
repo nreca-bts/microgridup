@@ -20,6 +20,10 @@ How would you keep a hospital and nine other critical loads running through a 48
 1. The web app will then be running at http://127.0.0.1:5001
 1. You can stop/start the app via `docker stop mgucont`/`docker start mgucont`
 
+## Shared host deployment
+
+Maintainers can [check, deploy or roll back MicrogridUP](docs/deployment.md) from GitHub Actions. Deployment is manual and uses the tested image digest for the current main commit.
+
 ## Testing
 
 See [tests/README.md](tests/README.md) for the parallel regression suite, solver scenarios and browser tests.

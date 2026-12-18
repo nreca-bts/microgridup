@@ -1,0 +1,42 @@
+name: Test MicrogridUP
+description: Build and exercise the local mguim image before release.
+runs:
+  using: composite
+  steps:
+    - name: JavaScript regression tests
+      shell: bash
+      run: node --test tests/js/*.test.js
+    - name: Build Docker image
+      shell: bash
+      run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t mguim .
+    - name: Python regression tests
+      shell: bash
+      run: docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests -j 4
+    - name: Partition, GUI, resilience and control checks
+      shell: bash
+      run: docker run --rm mguim -m tests.smoke gen_mgs gui resilience control
+    # Keep separate writable copies of the sample projects for these runs.
+    - name: Hosting capacity checks
+      shell: bash
+      run: docker run --rm mguim -m tests.smoke hosting_cap
+    - name: REopt design checks
+      shell: bash
+      run: docker run --rm mguim -m tests.smoke design
+    - name: Full backend scenarios
+      shell: bash
+      run: docker run --rm mguim -m tests.backend_full
+    - name: Wait for a successful response from the GUI
+      shell: bash
+      run: |
+        docker run --rm -d -p 127.0.0.1:5000:5000 --name mgucont mguim
+        trap 'docker stop mgucont' EXIT
+        for i in {1..40}; do
+          if curl -fsS --max-time 3 http://127.0.0.1:5000/ -o /dev/null; then
+            if curl -fsS --max-time 3 http://127.0.0.1:5000/healthcheck | jq -e '.status == "running"'; then
+              exit 0
+            fi
+          fi
+          sleep 1
+        done
+        docker logs mgucont
+        exit 1

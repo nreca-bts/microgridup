@@ -6,36 +6,48 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build_and_test:
+    if: github.event_name != 'push' || github.repository != 'nreca-bts/microgridup'
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
-      - uses: actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5
-      - name: JavaScript regression tests
-        run: node --test tests/js/*.test.js
-      - name: Build Docker image
-        run: docker build -t mguim .
-      - name: Python regression tests
-        run: docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests -j 4
-      - name: Partition, GUI, resilience and control checks
-        run: docker run --rm mguim -m tests.smoke gen_mgs gui resilience control
-      # Keep separate writable copies of the sample projects for these runs.
-      - name: Hosting capacity checks
-        run: docker run --rm mguim -m tests.smoke hosting_cap
-      - name: REopt design checks
-        run: docker run --rm mguim -m tests.smoke design
-      - name: Full backend scenarios
-        run: docker run --rm mguim -m tests.backend_full
-      - name: Wait for a successful response from the GUI
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-image
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'nreca-bts/microgridup'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-image
+      - name: Publish the tested image without changing the desktop tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker run --rm -d -p 127.0.0.1:5000:5000 --name mgucont mguim
-          trap 'docker stop mgucont' EXIT
-          for i in {1..40}; do
-            if curl -fsS --max-time 3 http://127.0.0.1:5000/ -o /dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs mgucont
-          exit 1
+          image="ghcr.io/$GITHUB_REPOSITORY:sha-$GITHUB_SHA"
+          docker tag mguim "$image"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$image" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$GITHUB_SHA $digest" > "$RUNNER_TEMP/release.txt"
+          echo "Tested ghcr.io/$GITHUB_REPOSITORY@$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: microgridup-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.txt
+          if-no-files-found: error
