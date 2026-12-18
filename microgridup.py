@@ -485,12 +485,21 @@ def summary_stats(reps):
 	return reps
 
 
-def _get_mg_upgrade_cost(mg_name):
+def _upgrade_costs(mg_name):
+	"""Keep design and controls separate from switches, meters and relays."""
+	items = dict.fromkeys(('Microgrid Design', 'Microgrid Controls', 'Distribution Upgrades', 'Other project costs'), 0.0)
 	try:
-		mg_add_cost_df = pd.read_csv(f'mg_add_cost_{mg_name}.csv')
-		return _to_float(mg_add_cost_df['Cost Estimate ($)'].sum(), 0.0)
+		rows = pd.read_csv(f'mg_add_cost_{mg_name}.csv')
+		costs = rows['Cost Estimate ($)']
 	except (FileNotFoundError, KeyError, pd.errors.EmptyDataError):
-		return 0.0
+		return items
+	if 'Recommended Upgrade' not in rows:
+		items['Other project costs'] = costs.sum()
+		return items
+	for label in ('Microgrid Design', 'Microgrid Controls'):
+		items[label] = costs[rows['Recommended Upgrade'] == label].sum()
+	items['Distribution Upgrades'] = costs.sum() - sum(items.values())
+	return items
 
 
 def _capital_breakdown(mg_name, reported_capital):
@@ -514,7 +523,7 @@ def _capital_breakdown(mg_name, reported_capital):
 		'Battery Power': new_kw * rate('batteryPowerCost'),
 		'Battery Energy': new_kwh * rate('batteryCapacityCost'),
 		'Genset': sizes['fossil_size_new'] * rate('dieselGenCost'),
-		'Distribution Upgrades': _get_mg_upgrade_cost(mg_name),
+		**_upgrade_costs(mg_name),
 	}
 	# REopt can include fixed costs such as storage installation. Unit
 	# rates also cannot exactly recover the model's unrounded quantities.

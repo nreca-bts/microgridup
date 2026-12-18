@@ -844,12 +844,14 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 	MG_CONTROL_COST = 100000
 	MG_DESIGN_COST = 100000
 	mg_loads = data['MICROGRIDS'][mg_name]['loads']
-	switch_name = data['MICROGRIDS'][mg_name]['switch']
+	switch_name = microgridup_validation._microgrid_switch(data['MICROGRIDS'][mg_name])
 	overrides = data['MICROGRIDS'][mg_name]['parameter_overrides']
 	single_cost = float(overrides.get('singlePhaseRelayCost', data['singlePhaseRelayCost']))
 	three_cost = float(overrides.get('threePhaseRelayCost', data['threePhaseRelayCost']))
-	tree = dssConvert.dssToTree(dss_filename)
-	load_map = {ob.get('object', '').lower(): ob for ob in tree}
+	# Match the circuit used for dispatch. A partial edit or an enable
+	# command does not reset the load's phase count or service connection.
+	tree, _ = _dispatch_tree(dss_filename)
+	load_map = {ob.get('object', '').lower(): ob for ob in tree if ob.get('!CMD', 'new') == 'new'}
 	composites = {}
 	if 'jsCircuitModel' in data:
 		for encoded in json.loads(data['jsCircuitModel']):
@@ -863,7 +865,6 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 		writer.writerow(['Microgrid','Location', 'Recommended Upgrade', 'Component Count', 'Cost Estimate ($)'])
 		writer.writerow([mg_name, mg_name, 'Microgrid Design', '1', MG_DESIGN_COST])
 		writer.writerow([mg_name, mg_name, 'Microgrid Controls', '1', MG_CONTROL_COST])
-		# for switch in switch_name: # TO DO: iterate through all disconnect points for the mg by going through the DSS file
 		writer.writerow([mg_name, switch_name, 'SCADA disconnect switch', '1', SCADA_COST])
 		for load in mg_loads:
 			composite = composites.get(load.lower())
