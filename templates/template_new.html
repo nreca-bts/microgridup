@@ -327,6 +327,10 @@
                     </div>
                 </div>
                 <h5>Load Profile</h5>
+                {% if in_data.get('legacy_adjusted_loads') %}
+                <p>This project only saved the adjusted load data. Growth has been reset to zero to avoid applying it twice.
+                   Upload the original readings to model a different growth rate.</p>
+                {% endif %}
                 <div class="chunk">
                     {% if in_data.get('LOAD_CSV') %}
                         <label class="tooltip" for="LOAD_CSV_NAME">Load Data (.csv)<span class="classic">Please upload a .csv file representing the hourly load shape. See Appendix A in the help for formatting details.</span></label>
@@ -347,6 +351,10 @@
                         <div id="LOAD_GROWTH_SPECIFIC"></div>
                         <div class="chunk">
                             <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Upload a CSV file with a single column of values to add to a specific meter's load profile. Must have the same number of rows as your load data (typically 8760 for one year of hourly data).</span></label>
+                            {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}
+                            <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv" checked>
+                                Reuse additional_loadshape.csv unless replaced</label>
+                            {% endif %}
                             <input type="file" name="ADDITIONAL_LOADSHAPE" accept=".csv">
                         </div>
                         <div class="chunk">
@@ -1743,7 +1751,8 @@
 			// Load the existing loads.csv into the wizard's CSV parser so the "add load" dropdown is populated,
 			// whether the circuit was originally built with the wizard or uploaded (e.g. if the user later
 			// removes an uploaded circuit and switches to "Build circuit manually").
-			fetch(`/rfile/${MODEL_DIR}/loads.csv`)
+			const loadFile = inData.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
+			fetch(`/rfile/${MODEL_DIR}/${loadFile}`)
 				.then(response => response.blob())
 				.then(blob => window.csvLoadParser.parseCsv(new File([blob], 'loads.csv', { type: 'text/csv' })))
 				.catch(error => alert(error));
@@ -2021,9 +2030,9 @@
 			'Interconn. Time Steps (hours)',
 			'MicrogridUp:QSTS_STEPS',
 			'QSTS_STEPS',
-			'Defines the length of the interconnection analysis in hours.',
+			'Enter 1 to 480 hourly time steps for the interconnection analysis.',
 			480,
-			0));
+			1));
 	validationMg.addReoptParameter(
 		'MicrogridUp:latitude',
 		// - REopt does have a Site:latitude property, but we treat latitude as separate from other REopt inputs from a input perspective
@@ -2165,6 +2174,7 @@
 			console.error('additionalLoadshapeMeterSelect not found');
 			return;
 		}
+		const selected = select.value || in_data.ADDITIONAL_LOADSHAPE_METER;
 		// Clear existing options except the first
 		while (select.options.length > 1) {
 			select.remove(1);
@@ -2173,6 +2183,7 @@
 			const option = document.createElement('option');
 			option.value = name;
 			option.textContent = name;
+			option.selected = name === selected;
 			select.appendChild(option);
 		});
 	}

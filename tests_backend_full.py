@@ -3,7 +3,8 @@ Test file with 1 microgrid for all loads and with multiple existing gens of all 
 '''
 
 
-import os, sys
+import os, sys, unittest
+from pathlib import Path
 from omf.solvers.opendss import dssConvert
 import microgridup_gen_mgs as gmg
 import microgridup
@@ -1033,7 +1034,16 @@ def test_mackelroy():
 	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
 		sys.exit(1)
 
+def run_regressions():
+	# The Docker image runs in /. Limit discovery to the application modules.
+	modules = sorted(p.stem for p in Path(__file__).resolve().parent.glob('test_*.py'))
+	suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
+	if not suite.countTestCases() or not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+		sys.exit(1)
+
+
 if __name__ == '__main__':
+	run_regressions()
 	test_1mg()
 	test_2mg()
 	test_3mg()

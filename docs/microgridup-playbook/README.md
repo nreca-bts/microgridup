@@ -703,6 +703,16 @@ Interconnection, Control, Microgrids, Files, and Inputs—and most output
 tabs include graphs or images. Where relevant, tabular outputs are also
 included for easy export to other tools such as Microsoft Excel.
 
+### Rerunning a design
+
+MicrogridUP preserves uploaded readings in `loads_original.csv`. Each run
+starts with that file, applies global and meter-specific growth, then adds
+the optional profile to its selected meter. The adjusted `loads.csv` feeds
+the simulations. In Edit, clear the reuse checkbox to remove a saved
+additional profile or upload a replacement. Older projects with only
+adjusted readings open with growth reset to zero. Upload original readings
+to change the growth assumption on those projects.
+
 ### Overview
 
 The Overview tab provides results of the full design with the following
@@ -714,6 +724,11 @@ outputs:
   adds capital costs and calculates coincident peaks from the hourly profiles.
   It omits a portfolio NPV for multiple islands. Evaluating one shared utility
   bill requires a joint dispatch to value peak shaving correctly.
+
+- Average outage survival for multiple islands uses the first island to
+  lose critical service for each of 8,760 common outage starts. The summary
+  averages those durations. It leaves this value blank if hourly survival
+  results are unavailable. This average is not a guarantee of service.
 
 - Microgrid Load and Generation—breakdown of existing generation and
   loads.
@@ -783,9 +798,9 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 - Load Voltage—maximum voltage of critical loads.
 
-- Tap Position—tap setting on voltage regulators on the circuit. This
-  can be used to verify new generation does not lead to excessive tap
-  changer operation.
+- Tap Position and Switching shows regulator taps and switch commands.
+  The switch trace holds each commanded state until the next change.
+  A value of 1 means closed and 0 means open.
 
 - Battery Cycles During Analysis Period—number of battery cycles during
   the critical outage.
@@ -793,10 +808,9 @@ Control tab says so instead. The Control tab includes graphics depicting:
 - Fossil Genset Loading Percentage—fossil generator loading during the
   critical outage.
 
-  - Note: If battery cycles or generator loading exceed the limits of
-    the hardware during a critical outage, MicrogridUP modifies the
-    generator design to modify expected battery lifetime or increase
-    minimum generator size.
+  - Check the simulated loading against equipment ratings. The control
+    simulation flags generator overload and reverse power. Revise the
+    equipment or dispatch assumptions and rerun the design as needed.
 
 - Diesel and Natural Gas Equivalent Consumption During Outage by
   Microgrid—fuel requirements for the fossil generators on the
@@ -804,15 +818,31 @@ Control tab says so instead. The Control tab includes graphics depicting:
   needed, which impacts price as well as land required to develop the
   microgrid.
 
-- Inrush Current Report— predicted inrush current required to black
-  start each microgrid. In the case of a renewable-only microgrid,
-  inrush cannot be supplied by generators or economically via storage,
-  so MicrogridUP calculates a capacitor bank size and adds it to the
-  total cost of the microgrid. Inrush calculations use circuit
-  information from the user inputs.
+- The control report lists the minimum monitored voltage on critical
+  loads and the hours when renewables and storage alone fall short.
+  The simultaneous control outage uses the first island's sizing
+  window. An ideal source can absorb excess output or supply more than its
+  rating. Check the Overview warnings for these hours before accepting
+  a design. A renewable-only manual power balance cannot verify voltage.
+
+- The motor current table estimates nominal line current in amperes,
+  assuming 50% motor load and unity power factor. Hourly power flow
+  cannot determine black-start inrush or size a capacitor bank. Those
+  estimates require starting currents, start sequencing and transient
+  voltage limits.
 
 <img src="./media/image14.png"/>
 <caption><p>Figure 4. Screenshot of sample graphs from Control tab</p></caption>
+
+### Historical outage replay
+
+The replay assumes noncritical meters are shed. For an external fault it
+credits each assigned critical meter with the island's simulated survival
+at the fault's starting month, day and hour. February 29 uses February 28.
+A fault inside an island receives no local generation credit. Older runs
+without an hourly survival series use their reported mean and the report
+identifies those cases. Check unknown component warnings before relying
+on the comparison.
 
 ### Microgrids
 
@@ -825,12 +855,18 @@ Two optional comparisons are separate from the island results.
   time. This sizing run excludes switching design, distribution upgrades and
   power flow. Evaluate those by creating an explicit single-island project.
 - **mgEconomic** uses the full site, including unassigned meters, without
-  an outage requirement. It estimates economic potential only.
+  an outage requirement. It uses the project-wide technology choices and
+  equipment limits. It estimates economic potential only.
 
 REopt treats storage as new. The Overview credits existing storage only up
 to the selected power and energy ratings. This accounting adjustment does
 not model existing storage as a free asset in the optimization. Rerun saved
 projects to regenerate outputs from the corrected inputs.
+
+MicrogridUP passes the configured PV, wind and generator capacity limits
+to REopt. The outage peak alone cannot determine these limits. For example,
+a 10 kW load needs at least 50 kW of PV at a 20% production factor if no
+other resource can serve it.
 
 The Microgrids tab includes detailed annual results for the generation
 additions and annual energy consumption and generation. Because outages
@@ -1225,9 +1261,12 @@ href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">
 <tr class="odd">
 <td><strong>Maximum REopt Run-time (seconds)</strong></td>
 <td>240</td>
-<td>Please enter a number 30-86400. A greater maximum REopt run-time
-could result in more precise REopt results. A maximum REopt run-time
-that is too short could result in an error.</td>
+<td>Enter 30 to 86,400 seconds. If REopt reaches the time limit with
+a solution, MicrogridUP checks its hourly load balance, outage dispatch,
+generator and battery limits, and fuel use. The Overview and individual
+report flag a time-limited result. A longer run may find a lower cost.
+If no usable solution exists, check the outage and technology limits
+before increasing the run time.</td>
 </tr>
 <tr class="even">
 <td><strong>Value of Lost Load ($/kWh)</strong></td>

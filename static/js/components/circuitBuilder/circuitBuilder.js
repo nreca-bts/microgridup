@@ -194,9 +194,7 @@ class CircuitElement {
 
 /**
  * - CSV formatting:
- *  - If rows 1 - 8760 of a column are sequential integers starting at 1 and ending at 8760, then that column represents hours and is not parsed as a
- *    load
- *      - It doesn't matter if the timesteps start at 1 or 0 because they aren't directly passed to OpenDSS
+ *  - An optional first column may number the hours from 0 through 8759 or 1 through 8760.
  *  - CSVs are required to have a header row
  */
 class CsvLoadParser {
@@ -277,7 +275,8 @@ class CsvLoadParser {
                 complete: function(results, file) {
                     resolve(results);
                 },
-                dynamicTyping: true,
+                // Meter IDs are text, even when they look like numbers (e.g. "004").
+                dynamicTyping: false,
                 error: function(error, file) {
                     reject(error.message);
                 },
@@ -293,24 +292,22 @@ class CsvLoadParser {
         if (new Set(lowercaseHeadings).size !== lowercaseHeadings.length) {
             throw Error('Please ensure that load profile CSV headings are case-insensitive unique.');
         }
-        // - Use triangular number formula instead of comparing array contents
-        const timeseriesSignature1 = ((8760 ** 2 ) + 8760) / 2;
-        const timeseriesSignature2 = ((8759 ** 2 ) + 8759) / 2;
-        if (new Set(data.data[0]).size !== data.data[0].length) {
-            throw Error('Please ensure the load profile CSV headings are all unique.');
+        if (data.data.some(row => row.length !== lowercaseHeadings.length)) {
+            throw Error('Every load profile CSV row must have the same number of fields as the heading row.');
         }
         for (let i = 0; i < data.data[0].length; i++) {
             const loadProfile = [];
             for (let j = 1; j < data.data.length; j++) {
                 const kw = data.data[j][i];
                 const numKw = +kw;
-                if (isNaN(numKw) || kw === null) {
+                if (!Number.isFinite(numKw) || kw.trim() === '') {
                     throw Error(`CSV parsing failed. Could not parse the value "${kw}" in row "${j}" of column named "${data.data[0][i]}" in file "${file.name}" into a number.`); 
                 }
                 loadProfile.push(numKw); 
             }
-            const sum = loadProfile.reduce((acc, cur) => acc + cur);
-            if (sum !== timeseriesSignature1 && sum !== timeseriesSignature2) {
+            const isHourIndex = i === 0 && lowercaseHeadings.length > 1 && [0, 1].includes(loadProfile[0])
+                && loadProfile.every((value, hour) => value === hour + loadProfile[0]);
+            if (!isHourIndex) {
                 const element = new CircuitElement({
                     name: data.data[0][i].toString(),
                     namespace: 'element',

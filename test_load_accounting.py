@@ -11,6 +11,7 @@ import pandas as pd
 
 import microgridup as mgu
 import microgridup_design as design
+import microgridup_hosting_cap as hosting
 
 
 EXAMPLE = Path(__file__).resolve().parent / 'data' / 'projects' / 'lehigh4mgs'
@@ -58,9 +59,33 @@ class LoadAccountingTests(unittest.TestCase):
 		self.assertIsNone(summary['Average Outage Survived (h)'][-1])
 		self.assertIsNone(summary['Emissions Reduction (Yr 1 % CO2)'][-1])
 
+	def test_outage_survival_uses_same_start_hour(self):
+		rows = self.prepare(['mg_a', 'mg_b'])
+		for name, profile in [('mg_a', [2, 20]), ('mg_b', [12, 4])]:
+			Path('reopt_' + name, 'resultsResilience.json').write_text(
+				json.dumps({'resilience_by_time_step': profile * 4380}))
+		self.assertEqual(mgu.summary_stats(rows)['Average Outage Survived (h)'][-1], 3)
+		Path('reopt_mg_b/resultsResilience.json').write_text('{"resilience_by_time_step":[1]}')
+		self.assertIsNone(mgu._portfolio_survival(['mg_a', 'mg_b']))
+
 	def test_one_island_retains_its_npv(self):
 		summary = mgu.summary_stats(self.prepare(['mg_a']))
 		self.assertEqual(summary['Net Present Value ($)'], [42, 42])
+
+	def test_hosting_limit_reaches_omf_without_counting_the_hour_column(self):
+		# OMF accepts an integer kW ceiling. Round the sum of meter peaks up.
+		pd.DataFrame({'hour': range(24), 'a': [3.1, 1] * 12, 'b': [2, 5] * 12}).to_csv('loads.csv', index=False)
+		folder = Path('hosting_capacity')
+		folder.mkdir()
+		(folder / 'default.omd').touch()
+		inputs = folder / 'allInputData.json'
+		inputs.write_text(json.dumps({'feederName1': 'default', 'modelBasedHCMaxTestKw': 50000}))
+		with patch.object(hosting.omf.models.hostingCapacity, 'new'), \
+				patch.object(hosting.dssConvert, 'dssToOmd'), \
+				patch.object(hosting.omf.models.__neoMetaModel__, 'runForeground', side_effect=StopIteration):
+			with self.assertRaises(StopIteration):
+				hosting.run_hosting_capacity()
+		self.assertEqual(json.loads(inputs.read_text())['modelBasedHCMaxTestKw'], 33)
 
 	def test_diagnostic_includes_first_hour(self):
 		self.prepare(['mg_a'])

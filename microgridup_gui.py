@@ -186,11 +186,19 @@ def check_status(project):
 
 @app.route('/edit/<project>')
 def edit(project):
+	project_dir = Path(microgridup.PROJ_DIR, project)
 	try:
-		with open(f'{microgridup.PROJ_DIR}/{project}/allInputData.json') as in_data_file:
+		with (project_dir / 'allInputData.json').open() as in_data_file:
 			in_data = json.load(in_data_file)
-	except:
-		in_data = None
+	except FileNotFoundError:
+		return 'No saved project inputs were found.', 404
+	if not (project_dir / 'loads_original.csv').is_file() and (
+		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC')
+	):
+		# Legacy projects saved only the adjusted profile. It cannot be reliably inverted.
+		in_data['legacy_adjusted_loads'] = True
+		in_data['LOAD_GROWTH_PERCENT'] = 0
+		in_data['LOAD_GROWTH_SPECIFIC'] = {}
 	# - Encode the circuit model properly
 	if 'jsCircuitModel' in in_data:
 		jsCircuitModel = []
@@ -231,11 +239,10 @@ def duplicate():
 		shutil.copytree(f'{microgridup.PROJ_DIR}/{model_name}', f'{microgridup.PROJ_DIR}/{new_name}')
 		with open(f'{microgridup.PROJ_DIR}/{new_name}/allInputData.json') as file:
 			inputs = json.load(file)
-		inputs['MODEL_DIR'] = inputs['MODEL_DIR'].replace(model_name, new_name)
-		inputs['BASE_DSS'] = inputs['BASE_DSS'].replace(model_name, new_name)
-		inputs['LOAD_CSV'] = inputs['LOAD_CSV'].replace(model_name, new_name)
-		if inputs.get('OUTAGE_CSV'):
-			inputs['OUTAGE_CSV'] = inputs['OUTAGE_CSV'].replace(model_name, new_name)
+		inputs['MODEL_DIR'] = new_name
+		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+			if inputs.get(field):
+				inputs[field] = str(Path(microgridup.PROJ_DIR, new_name, Path(inputs[field]).name))
 		with open(f'{microgridup.PROJ_DIR}/{new_name}/allInputData.json', 'w') as file:
 			json.dump(inputs, file, indent=4)
 		# - Update output_final.html
@@ -528,6 +535,7 @@ def previewPartitions():
 		return jsonify('Invalid partitioning method')
 	MICROGRIDS = form_microgrids(G, MG_GROUPS, omd)
 	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, omd, METHOD)
+	microgridup_validation.raise_for_unassigned_critical_loads(MICROGRIDS, CRITICAL_LOADS)
 	# - The warnings are shown under the map
 	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, omd)
 		+ microgridup_validation.get_no_critical_load_warnings(MICROGRIDS, CRITICAL_LOADS)
@@ -574,13 +582,12 @@ def run():
 	data = {**request.form}
 	# - Save uploaded files and get paths to files
 	data['OUTAGE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'outages.csv', f'{microgridup.MGU_DIR}/uploads/HISTORICAL_OUTAGES_{model_name}', request, 'HISTORICAL_OUTAGES', 'OUTAGES_PATH')
-	data['LOAD_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'loads.csv', f'{microgridup.MGU_DIR}/uploads/LOAD_CSV_{model_name}', request, 'LOAD_CSV', 'LOAD_CSV_NAME')
+	load_file = 'loads_original.csv' if Path(absolute_model_directory, 'loads_original.csv').is_file() else 'loads.csv'
+	data['LOAD_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, load_file, f'{microgridup.MGU_DIR}/uploads/LOAD_CSV_{model_name}', request, 'LOAD_CSV', 'LOAD_CSV_NAME')
 	data['BASE_DSS'] = _get_uploaded_file_filepath(absolute_model_directory, 'circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}', request, None, 'DSS_PATH')
-	data['ADDITIONAL_LOADSHAPE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'additional_loadshape.csv', f'{microgridup.MGU_DIR}/uploads/ADDITIONAL_LOADSHAPE_{model_name}', request, 'ADDITIONAL_LOADSHAPE', 'ADDITIONAL_LOADSHAPE_NAME')
-	data['ADDITIONAL_LOADSHAPE_METER'] = request.form.get('ADDITIONAL_LOADSHAPE_METER', '')  # Meter name from form
-	# Clean up like LOAD_CSV
-	if 'ADDITIONAL_LOADSHAPE_NAME' in data:
-		del data['ADDITIONAL_LOADSHAPE_NAME']
+	data['ADDITIONAL_LOADSHAPE_CSV'] = _additional_profile(absolute_model_directory, model_name, request)
+	data['ADDITIONAL_LOADSHAPE_METER'] = request.form.get('ADDITIONAL_LOADSHAPE_METER', '') if data['ADDITIONAL_LOADSHAPE_CSV'] else ''
+	data.pop('ADDITIONAL_LOADSHAPE_NAME', None)
 	# - Delete form keys that are not currently used past this point
 	del data['DSS_PATH']
 	del data['OUTAGES_PATH']
@@ -623,6 +630,21 @@ def run():
 	# Redirect to home after waiting a little for the file creation to happen.
 	time.sleep(5)
 	return redirect(f'/load/{model_name}')
+
+def _additional_profile(directory, model_name, request):
+	'''A new upload supersedes a saved profile. Only reuse it if the edit form requests it.'''
+	upload = request.files.get('ADDITIONAL_LOADSHAPE')
+	if upload and upload.filename:
+		path = f'{microgridup.MGU_DIR}/uploads/ADDITIONAL_LOADSHAPE_{model_name}'
+		upload.save(path)
+		return path
+	if request.form.get('ADDITIONAL_LOADSHAPE_NAME'):
+		path = Path(directory, 'additional_loadshape.csv')
+		if not path.is_file():
+			raise ValueError('Saved additional load shape is missing. Upload it again or clear the reuse option.')
+		return str(path)
+	return None
+
 
 def _get_uploaded_file_filepath(absolute_model_directory, filename, save_path, request, files_key, form_key):
 	'''
