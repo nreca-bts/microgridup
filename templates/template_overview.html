@@ -45,6 +45,8 @@
         <div class="tableDiv">
             <h3>Overview of Microgrid Results</h3>
             <p>Each island uses its assigned meters. Summary peaks use the combined hourly profiles.
+                The renewable share includes grid and on-site renewables, weighted by annual electricity use.
+                Emissions are in metric tonnes of CO₂.
                 {% if summary['Microgrid Name']|length > 2 %}Each island has a separate bill in the model.
                 The shared-meter portfolio NPV requires a joint dispatch and is omitted. For each possible outage start, the summary uses the time
                 until the first island loses critical service, then averages over the year.{% endif %}</p>
