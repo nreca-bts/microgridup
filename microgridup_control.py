@@ -737,34 +737,43 @@ def form_storage_proportional_loadshapes(rengen_mgs, batt_kwh_ratings, microgrid
 def get_diesel_interpolator():
 	'''Get interpolator once using lazy-initialized singleton pattern.'''
 	if not hasattr(get_diesel_interpolator, '_interpolator'):
-		get_diesel_interpolator._interpolator = RegularGridInterpolator((DIESEL_GENERATOR_SIZES, LOAD_LEVELS), DIESEL_CONSUMPTION_GAL_PER_HOUR, bounds_error=False, fill_value=None)
+		get_diesel_interpolator._interpolator = RegularGridInterpolator((DIESEL_GENERATOR_SIZES, LOAD_LEVELS), DIESEL_CONSUMPTION_GAL_PER_HOUR)
 	return get_diesel_interpolator._interpolator
 
+def _fuel_rate(interpolator, generator_size, load_fraction):
+	"""Clamp only active loading to the table endpoints. Return None for unsupported ratings."""
+	if not math.isfinite(load_fraction):
+		return None
+	if load_fraction <= 0:
+		return 0.0
+	sizes, levels = interpolator.grid
+	if not sizes[0] <= generator_size <= sizes[-1]:
+		return None
+	fraction = min(max(load_fraction, levels[0]), levels[-1])
+	return float(interpolator((generator_size, fraction)))
+
 def estimate_diesel_consumption(generator_size, load_fraction):
-    '''
-    Estimate diesel fuel consumption for a given generator size and load fraction using interpolation/extrapolation.
-    :param generator_size: Size of the generator in kW.
-    :param load_fraction: Load as a decimal fraction (0.0 to 1.0).
-    :return: Estimated fuel consumption in gallons per hour.
-    '''
-    interpolator = get_diesel_interpolator()
-    return float(interpolator((generator_size, load_fraction)))
+	"""Return gallons/hour, or None if the generator's kW rating is unsupported."""
+	return _fuel_rate(get_diesel_interpolator(), generator_size, load_fraction)
 
 def get_natural_gas_interpolator():
 	'''Get interpolator once using lazy-initialized singleton pattern.'''
 	if not hasattr(get_natural_gas_interpolator, '_interpolator'):
-		get_natural_gas_interpolator._interpolator = RegularGridInterpolator((NATURAL_GAS_GENERATOR_SIZES, LOAD_LEVELS), NATURAL_GAS_CONSUMPTION_MMBTU, bounds_error=False, fill_value=None)
+		get_natural_gas_interpolator._interpolator = RegularGridInterpolator((NATURAL_GAS_GENERATOR_SIZES, LOAD_LEVELS), NATURAL_GAS_CONSUMPTION_MMBTU)
 	return get_natural_gas_interpolator._interpolator
 
 def estimate_natural_gas_consumption(generator_size, load_fraction):
-    '''
-    Estimate natural gas fuel consumption for a given generator size and load fraction using interpolation/extrapolation.
-    :param generator_size: Size of the generator in kW.
-    :param load_fraction: Load as a decimal fraction (0.0 to 1.0).
-    :return: Estimated fuel consumption in mmbtu/hour.
-    '''
-    interpolator = get_natural_gas_interpolator()
-    return float(interpolator((generator_size, load_fraction)))
+	"""Return MMBtu/hour, or None if the generator's kW rating is unsupported."""
+	return _fuel_rate(get_natural_gas_interpolator(), generator_size, load_fraction)
+
+def _sum_if_known(values):
+	"""A missing fuel or storage estimate makes the dependent total unavailable."""
+	total = 0.0
+	for value in values:
+		if value is None:
+			return None
+		total += value
+	return total
 
 def remove_trailing_numbers(s):
 	'''
@@ -959,24 +968,34 @@ def extract_charting_data(csvName, microgrids, y_list, outage_start, outage_leng
 			generated = duty[duty > 1e-6]
 			fossil_outage_kwh += float(generated.sum())
 			ratings = fossil_kw_ratings if generator_type == 'fossil' else vsource_kw_ratings
-			rating = float(ratings.get(legend_group, {}).get(name, 0))
-			if rating > 0:
+			rating = float(ratings.get(legend_group, {}).get(name) or 0)
+			if math.isfinite(rating) and rating > 0:
 				_warn_generator_limits(legend_group, name, duty, rating, logger)
-				# Keep the table's 25–100% range for fuel estimates only.
-				# An idle machine is off, and overloads remain visible on the chart.
-				fractions = np.clip(generated / rating, 0.25, 1.0)
-				diesel = sum(estimate_diesel_consumption(rating, f) for f in fractions)
-				gas = sum(estimate_natural_gas_consumption(rating, f) for f in fractions)
-				diesel_dict[legend_group] = diesel_dict.get(legend_group, 0.0) + diesel
-				natural_gas_dict[legend_group] = natural_gas_dict.get(legend_group, 0.0) + gas
+				# Only fuel rates use the table's 25–100% loading limits.
+				fractions = generated / rating
+				diesel = _sum_if_known(estimate_diesel_consumption(rating, f) for f in fractions)
+				gas = _sum_if_known(estimate_natural_gas_consumption(rating, f) for f in fractions)
+				if logger and (diesel is None or gas is None):
+					missing = []
+					if diesel is None:
+						missing.append(f'diesel ({DIESEL_GENERATOR_SIZES[0]}–{DIESEL_GENERATOR_SIZES[-1]} kW)')
+					if gas is None:
+						missing.append(f'natural gas ({NATURAL_GAS_GENERATOR_SIZES[0]}–{NATURAL_GAS_GENERATOR_SIZES[-1]} kW)')
+					microgridup._warn_user(f'{legend_group} generator {name} ({rating:g} kW) is outside the fuel tables for '
+						+ ' and '.join(missing) + '. Affected fuel and storage estimates are unavailable.', logger)
 				graph_start_time = pd.Timestamp(f'{year}-01-01') + pd.Timedelta(hours=outage_start-24)
 				fossil_traces.append(graph_objects.Scatter(
 					x=pd.to_datetime(range(expected_len), unit='h', origin=graph_start_time),
 					y=output * 100 / rating, legendgroup=legend_group,
 					legendgrouptitle_text=legend_group, name=monitor_name_phases,
 					hoverlabel=dict(namelength=-1)))
-			elif logger:
-				logger.warning(f'Missing kW rating for {name}. Skipping fuel and loading estimates.')
+			else:
+				diesel = gas = None if generated.size else 0.0
+				if logger:
+					microgridup._warn_user(f'{legend_group} generator {name} has no valid kW rating. '
+						'Loading and any fuel and storage estimates for this generator are unavailable.', logger)
+			diesel_dict[legend_group] = _sum_if_known((diesel_dict.get(legend_group, 0), diesel))
+			natural_gas_dict[legend_group] = _sum_if_known((natural_gas_dict.get(legend_group, 0), gas))
 
 		# Manual dispatch is per device. Split it across the monitored phases.
 		phase_count = sum(col in frame and frame[col].notna().any() for col in y_list)
@@ -1085,7 +1104,7 @@ def make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_
 	:type fossil_traces: list
 	:param diesel_dict: stores diesel consumption in gallons during the outage, keyed by legend group
 	:type diesel_dict: dict
-	:param natural_gas_dict: stores diesel consumption in mmbtu during the outage, keyed by legend group
+	:param natural_gas_dict: stores natural gas consumption in mmbtu during the outage, keyed by legend group
 	:type natural_gas_dict: dict
 	:return: don't return anything. Instead, plot figure to file.
 	:rtype: None 
@@ -1100,16 +1119,33 @@ def make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_
 	offline.plot(fossil_fig, filename=f'{csvName}_fossil_loading.plot.html', auto_open=False)
 	# Calculate total fossil genset consumption and make fossil fuel consumption chart. 
 	fossil_outage_kwh = "{:e}".format(fossil_outage_kwh)
-	total_gal_diesel = "{:e}".format(sum(diesel_dict.values()))
-	total_mmbtu_gas = "{:e}".format(sum(natural_gas_dict.values()))
+	def fuel_total(amounts):
+		total = _sum_if_known(amounts.values())
+		return 'Unavailable' if total is None else f'{total:e}'
+	total_gal_diesel = fuel_total(diesel_dict)
+	total_mmbtu_gas = fuel_total(natural_gas_dict)
 	# Make fossil fuel consumption chart. 
 	diesel_dict = dict(sorted(diesel_dict.items()))
 	natural_gas_dict = dict(sorted(natural_gas_dict.items()))
-	# Construct plot.
+	# Distinct offset groups keep the secondary-axis bars from hiding the diesel bars.
 	fig = subplots.make_subplots(shared_xaxes=True, specs=[[{"secondary_y": True}]])
-	fig.add_trace(graph_objects.Bar(x = list(diesel_dict.keys()), y = list(diesel_dict.values()), name="Diesel"), secondary_y=False)
-	fig.add_trace(graph_objects.Bar(x = list(natural_gas_dict.keys()), y = list(natural_gas_dict.values()), name="Gas"), secondary_y=True)
+	fig.add_trace(graph_objects.Bar(x=list(diesel_dict), y=list(diesel_dict.values()),
+		name="Diesel", offsetgroup='diesel'), secondary_y=False)
+	fig.add_trace(graph_objects.Bar(x=list(natural_gas_dict), y=list(natural_gas_dict.values()),
+		name="Gas", offsetgroup='gas'), secondary_y=True)
+	# A missing bar must be distinguishable from zero consumption.
+	labels = []
+	for mg, gallons in diesel_dict.items():
+		missing = []
+		if gallons is None:
+			missing.append('diesel')
+		if natural_gas_dict.get(mg) is None:
+			missing.append('gas')
+		labels.append(f'{mg}<br>{" and ".join(missing)} unavailable' if missing else mg)
+	fig.update_xaxes(type='category', tickvals=list(diesel_dict), ticktext=labels)
+	fig.update_yaxes(rangemode='nonnegative')
 	fig.update_layout(
+		barmode='group',
 		title_text = f"Diesel and Natural Gas Equivalent Consumption During Outage By Microgrid<br><sup>Total Consumption in Gallons of Diesel = {total_gal_diesel} || Total Consumption in MMBTU Natural Gas = {total_mmbtu_gas} || Total Output in kWh = {fossil_outage_kwh}</sup>",
 		font = dict(family="sans-serif", color="black"),
 		legend=dict(orientation='h'))
@@ -1250,12 +1286,11 @@ def estimate_fuel_land_use(diesel_dict, natural_gas_dict):
 	"""Convert tank footprints in square feet to the acreage used in the report."""
 	sqft_per_acre = 43560
 	diesel_totals = {}
-	for mg in diesel_dict:
-		diesel_totals[mg] = calculate_land_for_diesel_storage_optimized(diesel_dict[mg]) / sqft_per_acre
+	for mg, gallons in diesel_dict.items():
+		diesel_totals[mg] = None if gallons is None else calculate_land_for_diesel_storage_optimized(gallons) / sqft_per_acre
 	natural_gas_totals = {}
-	for mg in natural_gas_dict:
-		volume = natural_gas_dict[mg] / CUBIC_FT_TO_MMBTU
-		natural_gas_totals[mg] = calculate_land_for_natural_gas_storage(volume) / sqft_per_acre
+	for mg, mmbtu in natural_gas_dict.items():
+		natural_gas_totals[mg] = None if mmbtu is None else calculate_land_for_natural_gas_storage(mmbtu / CUBIC_FT_TO_MMBTU) / sqft_per_acre
 	return {
 		'diesel_storage': diesel_totals,
 		'natural_gas_storage': natural_gas_totals
@@ -1392,10 +1427,10 @@ def make_sizing_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rating
 			battery_totals.get(mg, 0)
 		]
 	# Add totals to final column
-	df['Total'] = df.sum(axis=1)
+	df['Total'] = df.sum(axis=1, skipna=False)
 	df = df.round(2)
 	df = df.rename_axis('Microgrid ID').reset_index()
-	table_html = '<h1>Generation Sizes and Fuel Amounts</h1>' + df.to_html(justify='left').replace('border="1"','border="0"')
+	table_html = '<h1>Generation Sizes and Fuel Amounts</h1>' + df.to_html(justify='left', na_rep='Unavailable').replace('border="1"','border="0"')
 	with open(out_html,'w') as outFile:
 		outFile.write('<style>* {font-family:sans-serif}</style>' + '\n' + table_html)
 
@@ -1438,7 +1473,7 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 		wind_land_use = generation_land_use_acres.get('wind', {}).get(mg, 0)
 		battery_land_use = generation_land_use_acres.get('battery', {}).get(mg, 0)
 		# Total land use for diesel
-		total_with_diesel = sum([
+		total_with_diesel = _sum_if_known([
 			diesel_gen_land_use,
 			diesel_storage_land_use,
 			solar_land_use,
@@ -1446,7 +1481,7 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 			battery_land_use
 		])
 		# Total land use for natural gas
-		total_with_natural_gas = sum([
+		total_with_natural_gas = _sum_if_known([
 			natural_gas_gen_land_use,
 			natural_gas_storage_land_use,
 			solar_land_use,
@@ -1465,10 +1500,10 @@ def make_land_use_chart(microgrids, out_html, fossil_kw_ratings, vsource_kw_rati
 			total_with_natural_gas
 		]
 	# Add totals to final column
-	df['Total'] = df.sum(axis=1)
+	df['Total'] = df.sum(axis=1, skipna=False)
 	df = df.round(2)
 	df = df.rename_axis('Microgrid ID').reset_index()
-	table_html = '<h1>Land Use for Generation and Storage</h1>' + df.to_html(justify='left').replace('border="1"','border="0"')
+	table_html = '<h1>Land Use for Generation and Storage</h1>' + df.to_html(justify='left', na_rep='Unavailable').replace('border="1"','border="0"')
 	with open(out_html,'w') as outFile:
 		outFile.write('<style>* {font-family:sans-serif}</style>' + '\n' + table_html)
 
