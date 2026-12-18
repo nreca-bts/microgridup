@@ -380,66 +380,51 @@ def nx_critical_load_branch(G, criticalLoads, num_mgs=3, large_or_small='large')
 			break
 	return parts[len(parts)-1]
 
-def check_if_loads_in_tree(G, pairs):
-	'''Identify between pairings in current tree (of forest) and pairs outside of current tree. Helper to load grouping algorithm.'''
-	nodes_list = list(G.nodes())
-	loads_in_tree = []
-	nodes_not_in_tree = []
-	for node in pairs:
-		if node in nodes_list:
-			loads_in_tree.append(node)
-		else:
-			nodes_not_in_tree.append(node)
-	return loads_in_tree, nodes_not_in_tree
+def _ordered_pairings(pairings):
+	"""Groups are positional downstream. A gap would shift names, switches and overrides."""
+	mg_ids = set(pairings) - {'None'}
+	for i in range(len(mg_ids)):
+		mg_id = f'mg{i}'
+		loads = pairings.get(mg_id)
+		if not loads:
+			raise ValueError(f'Microgrid "{mg_id}" has no loads assigned. Assign loads to every microgrid.')
+		yield mg_id, loads
+
 
 def load_grouping(G, pairings):
-	'''Accepts loads paired to each microgrid and uses networkx to infer other existing objects in that subtree of the circuit.
-	Graph G cannot contain loops.'''
-	# Create reference dict of lcas for each pair of two nodes.
-	tree_root = list(topological_sort(G))[0]
-	lcas = nx.tree_all_pairs_lowest_common_ancestor(G, root=tree_root)
-	lcas = dict(lcas)
-	# Iterate through each MG's loads, comparing LCAs each time to find new overall LCA.
-	mgs = {}
-	pairings.pop('None', None)
-	for mg in pairings:
-		pairs = pairings[mg]
-		loads_in_tree, nodes_not_in_tree = check_if_loads_in_tree(G, pairs)
-		if not loads_in_tree:
-			print(f'None of the pairs are in the current tree. Skipping.')
-			continue
-		if nodes_not_in_tree:
-			print(f'Error: the following nodes are not in current tree: {nodes_not_in_tree}.')
-		if len(pairs) > 1:
-			cur_lca = lcas.get((pairs[0],pairs[1]),lcas.get((pairs[1],pairs[0])))
-		elif len(pairs) == 1: # If there is only one load in a mg, use its parent as LCA. TO DO: Verify this assumption.
-			cur_lca = list(G.predecessors(pairs[0]))[0]
-		else:
-			print('Error: Amount of loads in each microgrid must be greater than 0.')
-		for idx in range(2,len(pairs)):
-			cur_lca = lcas.get((cur_lca,pairs[idx]),lcas.get((pairs[idx],cur_lca)))
-		mgs[mg] = list(nx.nodes(nx.dfs_tree(G, cur_lca)))
-	# Only return the contents of each MG but do so in order specified by the user.
+	"""Expand each group to its common bus and descendants, in user order across the whole forest."""
+	try:
+		order = {node: i for i, node in enumerate(nx.topological_sort(G))}
+	except nx.NetworkXUnfeasible as exc:
+		raise CycleDetectedError('Load Grouping requires a circuit without cycles.') from exc
+	if any(degree > 1 for _, degree in G.in_degree()):
+		raise ValueError('Load Grouping requires a radial circuit. Use Manual for a circuit with multiple paths.')
 	parts = []
-	counter = 0
-	while mgs:
-		key = f'mg{counter}'
-		if mgs.get(key):
-			parts.append(mgs[key])
-			del mgs[key]
-		counter += 1
+	for mg_id, loads in _ordered_pairings(pairings):
+		missing = [load for load in loads if load not in G]
+		if missing:
+			raise ValueError(f'Microgrid "{mg_id}" contains unknown loads: {missing}.')
+		# In a rooted tree each load has one path upstream. The last common
+		# ancestor is the nearest shared bus, including for a single load.
+		# Avoid materializing all node pairs on large distribution feeders.
+		common = nx.ancestors(G, loads[0])
+		for load in loads[1:]:
+			common.intersection_update(nx.ancestors(G, load))
+		if not common:
+			raise ValueError(f'Microgrid "{mg_id}" has no common upstream bus. Check for loads on different substations.')
+		bus = max(common, key=order.get)
+		parts.append(list(nx.dfs_preorder_nodes(G, bus)))
 	return parts
 
+
 def manual(pairings, gen_obs_existing):
-	'''Partitioning without networkx. Accepts dict of loads paired by mg and dict of gen_obs_existing paired by mg from user input.'''
-	pairings.pop('None', None)
+	"""Use the specified loads and existing DERs without adding other objects on the same feeder."""
 	parts = []
-	sorted_mg_ids = sorted(pairings.keys(), key=lambda mg: int(mg[2:]))
-	for mg_id in sorted_mg_ids:
-		loads = pairings[mg_id]
-		mg_gen_obs_existing = gen_obs_existing[mg_id].split(',')
-		parts.append(loads + mg_gen_obs_existing)
+	for mg_id, loads in _ordered_pairings(pairings):
+		devices = gen_obs_existing.get(mg_id, '').split(',')
+		parts.append(list(loads) + [name.strip() for name in devices if name.strip()])
 	return parts
+
 
 def get_all_trees(F):
 	'''A function to get all trees in a forest. Used when forming mg_groups.'''
@@ -456,6 +441,8 @@ def form_mg_groups(G, CRITICAL_LOADS, algo, algo_params={}):
 	MG_GROUPS = []
 	if algo == 'manual': # Manual partitioning bypasses networkx completely.
 		MG_GROUPS = manual(algo_params['pairings'], algo_params['gen_obs_existing'])
+	elif algo == 'loadGrouping':
+		MG_GROUPS = load_grouping(G, algo_params['pairings'])
 	else:
 		all_trees = get_all_trees(G)
 		all_trees_pruned = [tree for tree in all_trees if len(tree.nodes()) > 1]
@@ -470,8 +457,6 @@ def form_mg_groups(G, CRITICAL_LOADS, algo, algo_params={}):
 				MG_GROUPS.extend(nx_bottom_up_branch(tree, num_mgs=algo_params.get('num_mgs',3)/num_trees_pruned, large_or_small='large', omd=algo_params.get('omd',{}), cannot_be_mg=algo_params.get('cannot_be_mg',[])))
 			elif algo == 'criticalLoads':
 				MG_GROUPS.extend(nx_critical_load_branch(tree, CRITICAL_LOADS, num_mgs=algo_params.get('num_mgs',3)/num_trees_pruned, large_or_small='large'))
-			elif algo == 'loadGrouping':
-				MG_GROUPS.extend(load_grouping(tree, algo_params['pairings']))
 			else:
 				print('Invalid algorithm. algo must be "branch", "lukes", "bottomUp", "criticalLoads", "loadGrouping", or "manual". No mgs generated.')
 				return {}
@@ -494,29 +479,16 @@ def get_edge_name(fr, to, omd_list):
 	edges = [ob.get('name') for ob in omd_list if ob.get('from') == fr and ob.get('to') == to]
 	if len(edges) > 0:
 		return edges[0]
-	# If no explicit edge between fr->to (common when loads/gens live on bus), try to find a line (or transformer) that feeds the bus 'fr' (i.e., line with to == fr).
-	feeders = [ob.get('name') for ob in omd_list if ob.get('object','').startswith('line') and ob.get('to') == fr]
-	if len(feeders) > 0:
-		# If more than one feeder found, prefer the first.
-		return feeders[0]
-	# Try transformers feeding the bus.
-	transformers = []
+	# When the group starts with a load or DER, the graph edge to the
+	# object is not a device. Find the line or transformer feeding its bus.
 	for ob in omd_list:
-		if 'transformer' in ob.get('object',''):
-			buses_field = ob.get('buses') or ob.get('bus') or ob.get('bus2')
-			if buses_field:
-				# Handle different formats: '[bus1,bus2]' or 'bus1,bus2' or list.
-				buses_str = buses_field if isinstance(buses_field, str) else ','.join(buses_field)
-				parts = _parse_bus_field(buses_field)
-				if len(parts) >= 2:
-					buses_str = parts[1]
-				elif len(parts) == 1:
-					buses_str = parts[0]
-				# Naive contains check; more parsing could be added if needed.
-				if fr in buses_str:
-					transformers.append(ob.get('name') or ob.get('object').split('.')[1])
-	if len(transformers) > 0:
-		return transformers[0]
+		kind, _, name = ob.get('object', '').partition('.')
+		if kind not in ('line', 'transformer'):
+			continue
+		# OMD uses from/to. DSS uses bus2 or the second winding in buses.
+		buses = _parse_bus_field(ob.get('to') or ob.get('bus2') or ob.get('buses') or ob.get('bus'))
+		if buses and fr == (buses[1] if len(buses) > 1 else buses[0]):
+			return ob.get('name') or name
 	# If still not found, raise error.
 	raise SwitchNotFoundError(f'Selected partitioning method produced invalid results. No valid switch found between {fr} and {to}. Please change partitioning parameter(s).')
 
@@ -533,7 +505,9 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 	MICROGRIDS = {}
 	for idx in range(len(all_mgs)):
 		M_ID, MG_GROUP, TREE_ROOT, BORDERS = all_mgs[idx]
-		mg_name = mg_name_dict[f'mg{M_ID}'] if mg_name_dict and mg_name_dict[f'mg{M_ID}'] else f'mg{M_ID}'
+		mg_name = (mg_name_dict or {}).get(f'mg{M_ID}') or f'mg{M_ID}'
+		if mg_name in MICROGRIDS:
+			raise ValueError(f'Duplicate microgrid name "{mg_name}". Choose unique names, including default names.')
 		# Determine the switch(s) for borders, but be tolerant if get_edge_name raises
 		if switch_dict and switch_dict.get(f'mg{M_ID}') not in (None, [''], ''):
 			this_switch = switch_dict[f'mg{M_ID}']
