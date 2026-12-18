@@ -328,8 +328,9 @@
                 </div>
                 <h5>Load Profile</h5>
                 {% if in_data.get('legacy_adjusted_loads') %}
-                <p>This project only saved the adjusted load data. Growth has been reset to zero to avoid applying it twice.
-                   Upload the original readings to model a different growth rate.</p>
+                <p>This project only saved the adjusted load data. Growth has been reset to zero.
+                   {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}Reuse of the additional profile is off to avoid adding it twice.{% endif %}
+                   Upload the original readings to change the previous adjustments.</p>
                 {% endif %}
                 <div class="chunk">
                     {% if in_data.get('LOAD_CSV') %}
@@ -352,7 +353,7 @@
                         <div class="chunk">
                             <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Upload a CSV file with a single column of values to add to a specific meter's load profile. Must have the same number of rows as your load data (typically 8760 for one year of hourly data).</span></label>
                             {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}
-                            <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv" checked>
+                            <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv"{% if not in_data.get('legacy_adjusted_loads') %} checked{% endif %}>
                                 Reuse additional_loadshape.csv unless replaced</label>
                             {% endif %}
                             <input type="file" name="ADDITIONAL_LOADSHAPE" accept=".csv">

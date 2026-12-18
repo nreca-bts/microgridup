@@ -294,7 +294,7 @@ def edit(project):
 	if not in_data:
 		return 'The saved project inputs are incomplete or unreadable.', 409
 	if not (project_dir / 'loads_original.csv').is_file() and (
-		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC')
+		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC') or in_data.get('ADDITIONAL_LOADSHAPE_CSV')
 	):
 		# Legacy projects saved only the adjusted profile. It cannot be reliably inverted.
 		in_data['legacy_adjusted_loads'] = True

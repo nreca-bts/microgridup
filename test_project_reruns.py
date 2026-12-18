@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,6 +68,30 @@ class RerunTests(unittest.TestCase):
 		self.assertEqual(form['LOAD_GROWTH_PERCENT'], 0)
 		self.assertEqual(form['LOAD_GROWTH_SPECIFIC'], {})
 		self.assertEqual(json.loads(Path('allInputData.json').read_text())['LOAD_GROWTH_PERCENT'], 10)
+
+	def test_additional_profile_defaults_to_reuse_only_with_original_readings(self):
+		for original, growth in ((False, 0), (False, 10), (True, 0), (True, 10)):
+			with self.subTest(original=original, growth=growth):
+				Path('loads_original.csv').unlink(missing_ok=True)
+				source = self.folder / ('loads_original.csv' if original else 'loads.csv')
+				expected = 100 + growth + 5
+				source.write_text('634a_data_center\n' + f'{100 if original else expected}\n' * 8760)
+				self.data.update(LOAD_CSV=str(source), LOAD_GROWTH_PERCENT=growth)
+				Path('allInputData.json').write_text(json.dumps(self.data))
+				with patch.object(gui, 'render_template', wraps=gui.render_template) as render:
+					page = self.client.get('/edit/load').get_data(as_text=True)
+				form = render.call_args.kwargs['in_data']
+				checkbox = re.search(r'<input[^>]+name="ADDITIONAL_LOADSHAPE_NAME"[^>]*>', page)
+				self.assertIsNotNone(checkbox)
+				checked = 'checked' in checkbox.group()
+				post = {'ADDITIONAL_LOADSHAPE_NAME': 'additional_loadshape.csv'} if checked else {}
+				with gui.app.test_request_context('/run', method='POST', data=post):
+					profile = gui._additional_profile(str(self.folder), 'load', request)
+				mgu._prepare_load_files(str(source), str(self.folder), self.logger)
+				design.apply_load_growth(dict(form, ADDITIONAL_LOADSHAPE_CSV=profile), self.logger)
+				self.assertAlmostEqual(pd.read_csv('loads.csv').iloc[0, 0], expected)
+				self.assertEqual(checked, original)
+				self.assertEqual(json.loads(Path('allInputData.json').read_text()), self.data)
 
 	def test_optional_profile_reuse_clear_and_replace(self):
 		def profile(data):

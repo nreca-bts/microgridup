@@ -722,8 +722,9 @@ starts with that file, applies global and meter-specific growth, then adds
 the optional profile to its selected meter. The adjusted `loads.csv` feeds
 the simulations. In Edit, clear the reuse checkbox to remove a saved
 additional profile or upload a replacement. Older projects with only
-adjusted readings open with growth reset to zero. Upload original readings
-to change the growth assumption on those projects.
+adjusted readings open with growth reset to zero and profile reuse off.
+To change those adjustments, upload the original readings. Select reuse
+to add the saved profile to those readings.
 
 ### Overview
 
