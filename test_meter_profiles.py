@@ -221,3 +221,27 @@ class MeterProfileTests(unittest.TestCase):
 		self.build(edit='edit load.clinic model=6\ndisable load.clinic\n')
 		tree = dssConvert.dssToTree('second.dss')
 		self.assertEqual(_shed_loads(tree, ['clinic'], [], 1, 2), [])
+
+	def test_power_edits_follow_native_kw_and_pf_selection(self):
+		for settings in (
+				'kw=100 kvar=75\nedit load.clinic kw=50\nedit load.clinic pf=-.88',
+				'kw=100 kvar=75\nedit load.clinic kw=0\nedit load.clinic kw=50',
+				'kw=0 kvar=0\nedit load.clinic kw=100',
+				'kw=100 kvar=0 pf=-.9'):
+			self.check_native_load_rating(settings)
+
+	def test_fixed_reactive_models_keep_the_sign_of_edited_pf(self):
+		for model in (6, 7):
+			with self.subTest(model=model):
+				self.build(edit=f'edit load.clinic model={model} kw=50\nedit load.clinic pf=-.8\n')
+				for kw in (40, 80, 20):
+					dss.Solution.Solve()
+					self.assertTrue(dss.Solution.Converged())
+					dss.Loads.Name('clinic')
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), kw, delta=.01)
+					self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), -37.5, delta=.02)
+
+	def test_obsolete_kvar_does_not_mask_an_invalid_pf_edit(self):
+		for pf in (0, 1.2, -1.2):
+			with self.subTest(pf=pf), self.assertRaisesRegex(ValueError, 'Invalid power factor'):
+				self.build(edit=f'edit load.clinic kw=50\nedit load.clinic pf={pf}\n')

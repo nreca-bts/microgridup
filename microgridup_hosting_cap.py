@@ -455,7 +455,12 @@ def _dispatch_tree(filename):
 	# edits that depend on the previous command's effective kW and kvar.
 	for i, (obj, load) in enumerate(loads.items()):
 		implicit = 'pf' not in load and 'kvar' not in load
-		replay = 'kva' in load or ('kw' not in load_power[obj][0] and 'kvar' in load)
+		# A kW edit reselects the previous PF even through zero demand.
+		# A later PF can then override the original kvar, including its sign.
+		# Preserve command boundaries when resolving mixed or edited ratings.
+		power_rows = load_power[obj]
+		replay = ('kva' in load or any(power_rows[1:])
+			or ('kvar' in load and ('kw' not in power_rows[0] or 'pf' in load)))
 		if 'kw' in load and not replay and not implicit:
 			continue
 		if any(k in load for k in ('like', 'xfkva', 'kwh')):
@@ -473,7 +478,7 @@ def _dispatch_tree(filename):
 		quotes = "'\""
 		try:
 			settings = [' '.join(f'{k}={float(v.strip(quotes))}' for k, v in fields.items())
-				for fields in load_power[obj]]
+				for fields in power_rows]
 		except ValueError:
 			continue
 		for j, power in enumerate(settings):
