@@ -103,3 +103,17 @@ class InrushReportTests(unittest.TestCase):
 				self.assertEqual(summary.loc[0, 'Zero-voltage episodes'], 0)
 				self.assertEqual(summary.loc[0, 'Minimum line-to-line voltage (pu)'], '—' if missing else 0)
 				self.assertEqual(summary.loc[0, 'Zero line-to-line voltage episodes'], '—' if missing else 1)
+
+	def test_signed_peak_and_assignment_order_match_dss_motor_base(self):
+		shape = {'object': 'loadshape.hospital', 'useactual': 'yes', 'mult': '[-100,100,40]'}
+		for actual, kw_last, expected in [('yes', False, -100), ('yes', True, 400), ('no', False, 400)]:
+			with self.subTest(actual=actual, kw_last=kw_last):
+				load = self.critical.copy()
+				if kw_last:
+					load['kw'] = load.pop('kw')
+				control.plot_inrush_data([dict(shape, useactual=actual), load], {'mg': self.mg},
+					['hospital'], self.report, 24, 1, {'mg': (40, 1)}, {}, self.csv)
+				motors = pd.read_html(self.report, encoding='utf-8')[1]
+				self.assertEqual(motors.loc[0, 'Base load (kW)'], expected)
+				if expected < 0:
+					self.assertEqual(motors.loc[0, 'Nominal motor current (A)'], '—')

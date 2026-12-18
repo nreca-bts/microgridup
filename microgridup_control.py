@@ -195,6 +195,22 @@ def convert_to_json(all_mg_elements):
 		json[key] = list(all_mg_elements[key])
 	return json
 
+def _motor_base_kw(load, shapes):
+	"""Resolve the base kW assigned by the generated annual meter profile."""
+	name = load.get('yearly')
+	shape = shapes.get(name)
+	if not shape or not str(shape.get('useactual', 'no')).lower().startswith(('y', 't')):
+		return load.get('kw')
+	# A later explicit kW assignment overrides the shape's base value.
+	if 'kw' in load and list(load).index('kw') > list(load).index('yearly'):
+		return load['kw']
+	values = _parse_mult_field([shape], name)
+	if values is None or not values.size or not np.isfinite(values).all():
+		return None
+	# DSS retains the sign of the first sample of greatest absolute kW.
+	return float(values[np.argmax(np.abs(values))])
+
+
 def _nominal_motor_current(load, motor_perc):
 	"""Nominal line amperes at unity power factor, not locked-rotor current."""
 	phases = int(load.get('phases', 3))
@@ -292,6 +308,7 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 			monitors = {name: group.set_index('hour')
 				for name, group in frame.groupby(frame['Name'].str.casefold())}
 	by_name = {ob['object'][5:].casefold(): ob for ob in tree if ob.get('object', '').startswith('load.')}
+	shapes = {ob['object'][10:]: ob for ob in tree if ob.get('object', '').startswith('loadshape.')}
 	critical = {name.casefold() for name in critical_loads}
 	outage_rows = []
 	motor_rows = []
@@ -320,10 +337,12 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 			'Zero line-to-line voltage episodes': line_voltage[1] if line_voltage else '—',
 		})
 		for name, load in loads.items():
-			current = _nominal_motor_current(load, motor_perc)
+			base_kw = _motor_base_kw(load, shapes)
+			current = _nominal_motor_current(dict(load, kw=base_kw), motor_perc) if base_kw is not None else None
 			motor_rows.append({
 				'Microgrid': mg, 'Critical meter': name, 'Phases': load.get('phases', 3),
-				'Nominal kV': load.get('kv', '—'), 'Base load (kW)': load.get('kw', '—'),
+				'Nominal kV': load.get('kv', '—'), 'Input load (kW)': load.get('kw', '—'),
+				'Base load (kW)': base_kw if base_kw is not None else '—',
 				'Nominal motor current (A)': f'{current:.2f}' if current is not None else '—',
 			})
 
@@ -342,6 +361,8 @@ def plot_inrush_data(tree, microgrids, critical_loads, out_html, outage_start, o
 		report.write('<h2>Motor current and black-start limits</h2>')
 		if motor_rows:
 			report.write(f'<p>Assume {motor_perc:.0%} of each critical meter’s DSS base kW is motor load at unity power factor. '
+				'The annual UseActual profile sets the base to its largest absolute kW sample, keeping its sign, '
+				'unless kW is assigned afterward. Negative bases have no motor estimate. '
 				'Currents are per line at nominal voltage with balanced loading.</p>')
 			report.write(pd.DataFrame(motor_rows).to_html(index=False, border=0))
 		report.write('<p>Starting current and supercapacitor cost are unavailable. Black-start analysis needs '

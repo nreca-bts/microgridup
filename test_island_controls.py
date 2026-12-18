@@ -259,3 +259,10 @@ class IslandControlsTests(unittest.TestCase):
 				self.assertAlmostEqual(spur.y[24], 20, delta=.01)
 				self.assertIsNone(spur.y[25])
 				self.assertFalse(list(Path.cwd().glob('*mgu_fossil_*.csv')))
+
+	def test_motor_screen_uses_the_base_kw_set_by_the_actual_load_profile(self):
+		self.run_island([80], 'new generator.fossil_pcc bus1=pcc phases=3 kv=4.16 kw=100 pf=1\n', [])
+		motors = pd.read_html('timezcontrol_inrush_plot.html', encoding='utf-8')[1]
+		self.assertEqual(motors.loc[0, 'Base load (kW)'], 80)
+		self.assertEqual(motors.loc[0, 'Input load (kW)'], 10)
+		self.assertAlmostEqual(motors.loc[0, 'Nominal motor current (A)'], 40 / (np.sqrt(3) * 4.16), places=2)
