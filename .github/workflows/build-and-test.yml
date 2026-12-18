@@ -4,51 +4,38 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-  workflow_dispatch: # Allows manual running
+  workflow_dispatch:
+
 jobs:
   build_and_test:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
-      - uses: actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5 # check-out the repository
-      - name: Show disk free and top repo files
-        run: |
-          df -h
-          sudo du -sh /home/runner/* || true
-          echo "--- top large files in repo (top 40) ---"
-          sudo du -ah --max-depth=2 . | sort -rh | head -n 40 || true
-      - name: Estimate and show docker build context size
-        run: |
-          git ls-files > /tmp/gitfiles.txt
-          echo "Files in context: $(wc -l /tmp/gitfiles.txt)"
-          tar -cf - -T /tmp/gitfiles.txt | wc -c | awk '{print $1 " bytes"}'
+      - uses: actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5
+      - name: JavaScript regression tests
+        run: node --test tests/js/*.test.js
       - name: Build Docker image
+        run: docker build -t mguim .
+      - name: Python regression tests
+        run: docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests -j 4
+      - name: Partition, GUI, resilience and control checks
+        run: docker run --rm mguim -m tests.smoke gen_mgs gui resilience control
+      # Keep separate writable copies of the sample projects for these runs.
+      - name: Hosting capacity checks
+        run: docker run --rm mguim -m tests.smoke hosting_cap
+      - name: REopt design checks
+        run: docker run --rm mguim -m tests.smoke design
+      - name: Full backend scenarios
+        run: docker run --rm mguim -m tests.backend_full
+      - name: Wait for a successful response from the GUI
         run: |
-          docker build . -f Dockerfile -t mguim
-          sudo apt-get install wget
-      - name: Run microgridup_gen_mgs._tests
-        run: |
-          docker run mguim -c "import microgridup_gen_mgs; microgridup_gen_mgs._tests()"
-      - name: Run microgridup_design._tests
-        run: |
-          docker run mguim -c "import microgridup_design; microgridup_design._tests()"
-      - name: Run microgridup_hosting_cap._tests
-        run: |
-          docker run mguim -c "import microgridup_hosting_cap; microgridup_hosting_cap._tests()"
-      - name: Run microgridup_control._tests
-        run: |
-          docker run mguim -c "import microgridup_control; microgridup_control._tests()"
-      - name: Run microgridup_resilience._tests
-        run: |
-          docker run mguim -c "import microgridup_resilience; microgridup_resilience._tests()"
-      - name: Run microgridup_gui._tests
-        run: |
-          docker run mguim -c "import microgridup_gui; microgridup_gui._tests()"
-      - name: Run tests_backend_full.py
-        run: |
-          docker run mguim tests_backend_full.py
-      - name: Test microgridup_gui.py server runs and returns successful response
-        run: |
-          docker run -d -p 5000:5000 --name mgucont mguim
-          sleep 10
-          wget localhost:5000
+          docker run --rm -d -p 127.0.0.1:5000:5000 --name mgucont mguim
+          trap 'docker stop mgucont' EXIT
+          for i in {1..40}; do
+            if curl -fsS --max-time 3 http://127.0.0.1:5000/ -o /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mgucont
+          exit 1

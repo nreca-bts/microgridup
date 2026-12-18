@@ -1,9 +1,6 @@
-import os, json
-from omf.solvers import opendss
 import networkx as nx
 from pprint import pprint as pp
 from collections import defaultdict, deque
-import microgridup
 from microgridup_control import _parse_bus_field
 
 # Auto gen some microgrid descriptions.
@@ -118,10 +115,10 @@ def get_bus_nodes(G, omd):
 
 
 def _bare_nodes(omd):
-	"""A spur made up only of buses or regulator controls cannot be an island."""
-	nodes = {ob.get('name') for ob in omd.values() if ob.get('object') in ('bus', 'regcontrol')}
-	devices = {ob.get('name') for ob in omd.values() if ob.get('object') in ('load', 'generator', 'storage')}
-	return nodes - devices
+	"""A spur without a meter cannot be its own island, even if it has DER."""
+	nodes = {ob.get('name') for ob in omd.values()}
+	loads = {ob.get('name') for ob in omd.values() if ob.get('object') == 'load'}
+	return nodes - loads
 
 def only_child(G, mgs):
 	'''Repeatedly adds parents to mgs defaultdict if parents do not have other children. Helper to bottom up and critical load algorithms.'''
@@ -220,7 +217,13 @@ def nx_group_branch(G, i_branch=0, omd={}):
 	else:
 		first_branch = new_bbl[i_branch]
 	succs = list(G.successors(first_branch))
-	parts = [list(nx.algorithms.traversal.depth_first_search.dfs_tree(G, x).nodes()) for x in succs]
+	# Local meters and generators share the switch feeding this bus.
+	# Only the outgoing lines and transformers have separate boundaries.
+	devices = {ob.get('name') for ob in omd.values() if ob.get('parent') == first_branch}
+	parts = [list(nx.dfs_preorder_nodes(G, x)) for x in succs if x not in devices]
+	local = [x for x in succs if x in devices]
+	if local:
+		parts.append([first_branch, *local])
 	bare = _bare_nodes(omd)
 	return [part for part in parts if not bare.issuperset(part)]
 
@@ -592,7 +595,7 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 			for name in MG_GROUP:
 				# Find matching object in omd_list.
 				for ob in omd_list:
-					if ob.get('name') == name:
+					if ob.get('name') == name and ob.get('object') in ('load', 'generator', 'storage'):
 						# loads/generators/storage often have 'parent' or 'bus1'
 						parent = ob.get('parent') or ob.get('bus') or ob.get('bus1') or ob.get('parent_bus')
 						if parent:
@@ -625,52 +628,11 @@ def form_microgrids(G, MG_GROUPS, omd, switch_dict=None, gen_bus_dict=None, mg_n
 			raise ValueError(msg)
 	return MICROGRIDS
 
+
 def _tests():
-	with open(f'{microgridup.MGU_DIR}/testfiles/test_params.json') as file:
-		test_params = json.load(file)
-	MICROGRIDS = test_params['MICROGRIDS']
-	algo_params = test_params['algo_params']
-	crit_loads = test_params['crit_loads']
-	lehigh_dss_path = f'{microgridup.MGU_DIR}/testfiles/lehigh_base_phased.dss'
-	wizard_dss_path = f'{microgridup.MGU_DIR}/testfiles/wizard_base_3mg.dss'
-	# Testing microgridup_gen_mgs.mg_group().
-	for _dir in MICROGRIDS:
-		partitioning_method = MICROGRIDS[_dir][1]
-		# HACK: loadGrouping accepts pairings but not gen_obs_existing. manual accepts both. Other algos accept neither. 
-		if partitioning_method == 'loadGrouping': 
-			params = algo_params.copy()
-			del params['gen_obs_existing']
-		elif partitioning_method == 'manual':
-			params = algo_params.copy()
-			if 'wizard' in _dir:
-				del params['gen_bus']
-				del params['switch']
-		else:
-			params = {}
-		try:
-			_dir.index('wizard')
-			G = opendss.dssConvert.dss_to_networkx(wizard_dss_path)
-			omd = opendss.dssConvert.dssToOmd(wizard_dss_path, '', RADIUS=0.0004, write_out=False)
-			params['omd'] = omd
-			MG_GROUPS_TEST = form_mg_groups(G, crit_loads, partitioning_method, params)
-			MICROGRIDS_TEST = form_microgrids(G, MG_GROUPS_TEST, omd) if partitioning_method != 'manual' else form_microgrids(G, MG_GROUPS_TEST, omd, params.get('switch'), params.get('gen_bus')) # No valid gen_bus in MG_GROUPS_TEST. When using manual partitioning, the user should specify gen_bus and switch.
-		except ValueError:
-			G = opendss.dssConvert.dss_to_networkx(lehigh_dss_path)
-			omd = opendss.dssConvert.dssToOmd(lehigh_dss_path, '', RADIUS=0.0004, write_out=False)
-			params['omd'] = omd
-			MG_GROUPS_TEST = form_mg_groups(G, crit_loads, partitioning_method, params)
-			MICROGRIDS_TEST = form_microgrids(G, MG_GROUPS_TEST, omd, params.get('switch'), params.get('gen_bus'))
-		# - Austin (8/1/2024): the "parameter_overrides" key is now a part of the schema for microgrid dicts. The "parameter_overrides" key is
-		#   only used to store information about REopt parameters that are overridden on a per-microgrid basis by the user through the front-end
-		#   GUI or through Python. I add the "parameter_overrides" key here so that these tests pass, but the key could be added to the microgrid
-		#   generation code in this module if desired, in which case these lines of code could be removed
-		for mg in MICROGRIDS_TEST.values():
-			mg['parameter_overrides'] = {
-				'reopt_inputs': {}
-			}
-		# Lukes algorithm outputs different configuration each time. Not repeatable. Also errors out later in the MgUP run.
-		assert MICROGRIDS_TEST == MICROGRIDS[_dir][0], f'MGU_MICROGRIDS_{_dir} did not match expected output.\nExpected output: {MICROGRIDS[_dir][0]}.\nReceived output: {MICROGRIDS_TEST}.'
-	return print('Ran all tests for microgridup_gen_mgs.py.')
+	from tests.smoke_gen_mgs import check_gen_mgs
+	return check_gen_mgs()
+
 
 if __name__ == '__main__':
 	_tests()

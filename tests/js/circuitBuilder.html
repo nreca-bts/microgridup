@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Circuit builder tests</title>
+    <link rel="stylesheet" href="../../static/js/components/modal.css">
+    <link rel="stylesheet" href="../../static/js/components/circuitBuilder/circuitBuilder.css">
+    <script src="../../static/js/libraries/graphology-library.js"></script>
+    <script src="../../static/js/libraries/graphology.js"></script>
+    <script src="../../static/js/libraries/papaparse.js"></script>
+</head>
+<body>
+    <output id="status">Running circuit builder tests…</output>
+    <script type="module">
+        import {
+            CircuitElement, CircuitModel, CircuitController, CircuitTableView, CsvLoadParser
+        } from '../../static/js/components/circuitBuilder/circuitBuilder.js';
+
+        function check(condition, message) {
+            if (!condition) throw new Error(message);
+        }
+
+        async function test() {
+            const parser = new CsvLoadParser();
+            for (const start of [0, 1]) {
+                const rows = Array.from({ length: 8760 }, (_, i) => [start + i, i % 24, 3].join(','));
+                await parser.parseCsv(new File([['hour,004,clinic', ...rows].join('\n')], 'meters.csv'));
+                const loads = parser.getLoads();
+                check(loads.length === 2, 'Hour index treated as a load');
+                check(loads[0].fullName === 'element.004', 'Lost leading zeros in meter ID');
+                check(loads[0].getProperty('kw') === 23, 'Incorrect peak kW');
+            }
+
+            const model = new CircuitModel();
+            const station = new CircuitElement({
+                namespace: 'element', type: 'substation', name: 'substation_1', basekv: 2.4
+            });
+            const feeder = new CircuitElement({
+                namespace: 'element', type: 'feeder', name: 'feeder_1', parent: station.fullName
+            });
+            let rejected = false;
+            try {
+                model.addElement(feeder);
+            } catch (error) {
+                if (!error.message.includes('was not found')) throw error;
+                rejected = true;
+            }
+            check(rejected && model.getElements().length === 0, 'Orphan feeder accepted');
+            model.addElement(station);
+            model.addElement(feeder);
+            for (const props of [
+                { type: 'solar', kw: 440 },
+                { type: 'wind', kw: 200 },
+                { type: 'fossil', kw: 265 },
+                { type: 'battery', kw: 79, kwh: 307 }
+            ]) {
+                model.addElement(new CircuitElement({
+                    ...props, namespace: 'element', name: props.type + '_1', parent: feeder.fullName
+                }));
+            }
+            model.renameElement(feeder.fullName, 'main');
+            check(model.getChildElements('element.main').length === 4, 'Renaming disconnected the DERs');
+            const load = parser.getLoads()[0];
+            load.setProperty('parent', feeder.fullName);
+            model.addElement(load);
+            model.removeElement(load.fullName);
+            check(model.getElements().length === 6, 'Removing an unobserved load failed');
+
+            const table = new CircuitTableView(new CircuitController(model));
+            model.addObserver(table);
+            for (const element of model.getElements()) model.addObserver(table, element.fullName);
+            document.body.append(table.modal.divElement);
+            check(document.querySelectorAll('#circuitTableView button.delete').length === 6,
+                'Unexpected number of elements rendered');
+        }
+
+        const status = document.querySelector('#status');
+        try {
+            await test();
+            status.textContent = 'Circuit builder tests passed';
+        } catch (error) {
+            status.textContent = 'Failed — ' + error.message;
+            throw error;
+        }
+    </script>
+</body>
+</html>

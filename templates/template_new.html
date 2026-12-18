@@ -641,12 +641,13 @@
 
 	/** Meant to emulate jQuery slideUp method. */
 	function slideUp(element, duration = 500) {
+		clearTimeout(element.verticalSlideTimeout);
 		element.style.transition = `height ${duration}ms ease-in-out`;
 		element.style.height = element.offsetHeight + 'px';
 		element.offsetHeight; // Force reflow
 		element.style.height = 0;
 		element.style.overflow = 'hidden';
-		setTimeout(() => {
+		element.verticalSlideTimeout = setTimeout(() => {
 			element.style.display = 'none';
 			element.style.height = '';
 			element.style.overflow = '';
@@ -656,15 +657,16 @@
 
 	/** Meant to emulate jQuery slideDown method. */
 	function slideDown(element, duration = 500) {
+		clearTimeout(element.verticalSlideTimeout);
 		element.style.display = 'block';
 		element.style.height = 0;
 		element.style.overflow = 'hidden';
 		element.style.transition = `height ${duration}ms ease-in-out`;
-		setTimeout(() => {
+		element.verticalSlideTimeout = setTimeout(() => {
 			element.style.height = element.scrollHeight + 'px';
 			element.offsetHeight; // Force reflow
 
-			setTimeout(() => {
+			element.verticalSlideTimeout = setTimeout(() => {
 				element.style.height = '';
 				element.style.overflow = '';
 				element.style.transition = '';
@@ -852,7 +854,7 @@
 				headers: {
 					'Content-Type': 'application/json'
 				},
-				body: JSON.stringify({ MODEL_DIR: MODEL_DIR })
+				body: JSON.stringify({ MODEL_DIR: MODEL_DIR, CRITICAL_LOADS: criticalLoads })
 			});
 			const responseJson = await response.json();
 			if (!response.ok) {
@@ -863,6 +865,7 @@
 				return;
 			}
 			window.circuitIsSpecified = true;
+			window.circuitVersion = responseJson.circuit_version;
 			const loads = responseJson.loads;
 			window.loadsList = loads;
 			// - List the saved circuit's suggested outage locations, then show the project's saved choice
@@ -893,7 +896,7 @@
 			for (let i = 0; i < loads.length; i++) {
 				const checkbox = document.createElement('input');
 				checkbox.type = 'checkbox';
-				if (criticalLoads.includes(loads[i])) {
+				if (responseJson.critical_loads.includes(loads[i])) {
 					checkbox.checked = true;
 				}
 				const label = document.createElement('label');
@@ -1096,14 +1099,12 @@
 					return
 				}
 			}
-			if (document.getElementById('mgQuantity').value == undefined) {
-				alert('Please input a number.')
-				return
-			}
 			// Manual grouping GUI includes inputs for gen_bus and switch.
-			const numMgs = document.getElementById('mgQuantity').value;
-			// TODO: throw an error if user inputs 0.
-			// TODO: throw an error if user inputs non-numeric text.
+			const numMgs = Number(document.getElementById('mgQuantity').value);
+			if (!Number.isInteger(numMgs) || numMgs < 1 || numMgs > window.loadsList.length) {
+				alert(`Choose a whole number of microgrids between 1 and ${window.loadsList.length}. Each needs at least one load.`);
+				return;
+			}
 			const mgs = {};
 			for (let i = 0; i < numMgs; i++) {
 				mgs[`mg${i}`] = {};
@@ -1146,6 +1147,7 @@
 				refreshLoadAssignmentDisabledStates();
 			}
 			manualPartitioningContainer.style.display = 'block';
+			manualPartitioningContainer.dataset.quantity = numMgs;
 		})
 		// Also call above function if user presses enter.
 		document.getElementById('mgQuantity').addEventListener('keypress', function(e) {
@@ -1232,6 +1234,7 @@
 			const mgQuantity = document.getElementById('minQuantMgs').value || document.getElementById('mgQuantBranch').value || 0; // new_nx_group_branch.
 			// - A new preview replaces the last one, also when the server rejects the new one
 			forgetPreviewedMicrogrids();
+			const revision = previewRevision;
 			document.body.style.cursor = 'progress';
 			try {
 				const response = await fetch('previewPartitions', {
@@ -1242,12 +1245,16 @@
 					body: JSON.stringify({
 						critLoads: critLoads,
 						fileName: window.filename,
+						circuit_version: window.circuitVersion,
 						method: method,
 						mgQuantity: mgQuantity,
-						modelDir: "{{in_data['MODEL_DIR']}}"
+						modelDir: document.getElementById('MODEL_DIR').value
 					})
 				});
 				const responseJson = await response.json();
+				if (revision !== previewRevision) {
+					return;
+				}
 				document.body.style.cursor = 'default';
 				if (response.ok) {
 					if (responseJson === 'Invalid partitioning method') {
@@ -1284,6 +1291,9 @@
 					throw new Error(responseJson.message);
 				}
 			} catch (error) {
+				if (revision !== previewRevision) {
+					return;
+				}
 				document.body.style.cursor = 'default';
 				alert(error);
 			}
@@ -1320,7 +1330,7 @@
 	/** Submit everything. */
 	async function submitEverything() {
 		// Do not proceed if no circuit is specified.
-		if (window.filename === '') {
+		if (window.filename === '' || !window.circuitVersion) {
 			alert('Please submit a circuit.')
 			return 
 		}
@@ -1346,6 +1356,8 @@
 			return;
 		}
 		var form1 = new FormData(document.getElementById("modelInfoForm"));
+		form1.append('circuit_version', window.circuitVersion);
+		form1.append('onEditFlow', window.onEditFlow);
 		var form2 = new FormData(document.getElementById("techParamForm"));
 		for (var pair of form2.entries()) {
 			form1.append(pair[0], pair[1]);
@@ -1395,6 +1407,10 @@
 			mg_name: {}
 		};
 		if ((selectedPartitioningMethod == 'loadGrouping') || (selectedPartitioningMethod == 'manual')) {
+			if (Number(document.getElementById('mgQuantity').value) !== Number(manualPartitioningContainer.dataset.quantity)) {
+				alert('The microgrid count changed. Press Go to rebuild the groups, or restore the previous count.');
+				return;
+			}
 			// Add all load->microgrid assignments to PARTITION_PARAMS.pairings object.
 			// window.loadAssignmentState (loadName -> mgId|null) is the canonical source of truth;
 			// refreshLoadAssignmentDisabledStates keeps each checkbox's checked state in sync with it.
@@ -1470,15 +1486,13 @@
 		// - Append data to get single phase load count and three phase load count per load
 		const existingJsCircuitModel = {{ in_data.get("jsCircuitModel", "") | tojson }};
 		if (window.circuitModel.getElements().length > 0) {
-			for (const element of window.circuitModel.getElements(element => element.getProperty('type') === 'load')) {
-				element.setProperty('loadProfile', undefined);
-			}
-			// - The user has created a new circuit model, so use that
-			form1.append('jsCircuitModel', JSON.stringify(window.circuitModel.getElements().map(e => JSON.stringify(e.getProperties('props')))))
+			// Hourly profiles already travel in the CSV. Leave the editor intact if the server rejects this run.
+			form1.append('jsCircuitModel', JSON.stringify(window.circuitModel.getElements().map(e =>
+				JSON.stringify({...e.getProperties(), loadProfile: undefined}))));
 		} else {
 			// - The user has not created a new circuit model
 			const input = document.getElementById('circuitPostCreation');
-			if (existingJsCircuitModel !== '' && input !== null && input.value == 'circuit.dss') {
+			if (existingJsCircuitModel !== '' && input !== null && window.filename === input.value && input.value == 'circuit.dss') {
 				// - If there is an existing circuit model (i.e. this is an "edit" run), AND the user didn't click "Remove File", use the existing
 				//   circuit model
 				form1.append('jsCircuitModel', JSON.stringify(existingJsCircuitModel.map(e => JSON.stringify(e))));
@@ -1520,18 +1534,24 @@
 	}
 
 	window.circuitIsSpecified = false;
+	window.circuitVersion = null;
+	window.circuitRevision = 0;
 	window.filename = '';
 	window.onEditFlow = false;
 	window.loadsList = []; // Cached full list of load names, set once known so the manual/loadGrouping "Go" handler can build per-microgrid multi-select widgets later.
 	window.loadAssignmentState = {}; // Canonical loadName -> mgId|null map driving the multi-select widgets and submit-time PARTITION_PARAMS.pairings collection.
 	// - The microgrids on the partition preview map, or null when there is no preview. Branch, Bottom-Up and Critical Loads run with exactly these
 	window.previewedMicrogrids = null;
+	let previewRevision = 0;
 
 	/** Forget the partition preview. This happens when something that the preview was made from changes, which is the choice of critical loads, the
 	 *  partition method, the requested number of microgrids or the circuit. Remove the map and the microgrids that came with it, together with
 	 *  their parameter overrides in Step 5, so that the page never shows one set of microgrids while Run Project would use another. Run Project
 	 *  then asks for a new preview. Nothing happens when there is no preview. */
 	function forgetPreviewedMicrogrids() {
+		// A pending request can finish after a selection changes, even when no map is visible.
+		previewRevision++;
+		document.body.style.cursor = 'default';
 		if (window.previewedMicrogrids === null) {
 			return;
 		}
@@ -1544,6 +1564,8 @@
 	 *  or changes the circuit builder, its latitude or its longitude. Empty everything that the page took from the last submitted circuit, so that
 	 *  the page never shows one circuit while Run Project would use another. The circuit counts as submitted again after Upload or "Submit circuit". */
 	function forgetSubmittedCircuit() {
+		window.circuitRevision++;
+		window.circuitVersion = null;
 		resetPartitionPreview();
 		window.filename = '';
 		window.circuitIsSpecified = false;
@@ -1739,7 +1761,7 @@
 			}
 			// - The project's saved circuit is the submitted circuit. This comes after the saved elements are loaded into the circuit builder,
 			//   because every change to the builder makes the page forget the submitted circuit
-			window.circuitIsSpecified = true;
+			document.getElementById('MODEL_DIR').readOnly = true;
 			window.filename = document.getElementById('circuitPostCreation').value;
 			// Load the existing loads.csv into the wizard's CSV parser so the "add load" dropdown is populated,
 			// whether the circuit was originally built with the wizard or uploaded (e.g. if the user later
@@ -1747,7 +1769,11 @@
 			const loadFile = inData.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
 			fetch(`/rfile/${MODEL_DIR}/${loadFile}`)
 				.then(response => response.blob())
-				.then(blob => window.csvLoadParser.parseCsv(new File([blob], 'loads.csv', { type: 'text/csv' })))
+				.then(blob => {
+					if (document.querySelector('[name="LOAD_CSV_NAME"]')) {
+						return window.csvLoadParser.parseCsv(new File([blob], 'loads.csv', { type: 'text/csv' }));
+					}
+				})
 				.catch(error => alert(error));
 			// Also populate critical load selection div.
 			getLoadsFromExistingFile(MODEL_DIR, CRITICAL_LOADS);
@@ -1786,12 +1812,16 @@
 			formData.append('MODEL_DIR', modelDir);
 			// Recognize if we're on the edit flow. If we are not, backend should search data/projects for modelDir and return error if it already exists.
 			formData.append('onEditFlow',window.onEditFlow);
+			const revision = window.circuitRevision;
 			try {
 				const response = await fetch('/uploadDss', {
 					method: 'POST',
 					body: formData
 				});
 				const responseJson = await response.json();
+				if (revision !== window.circuitRevision || modelDir !== document.getElementById('MODEL_DIR').value) {
+					return;
+				}
 				if (!response.ok) {
 					throw new Error(responseJson.message);
 				}
@@ -1799,6 +1829,7 @@
 				document.getElementById('previewPartitionsButton').disabled = false;
 				document.getElementById('partitionMethod').disabled = false;
 				window.circuitIsSpecified = true;
+				window.circuitVersion = responseJson.circuit_version;
 				const loads = responseJson.loads;
 				window.loadsList = loads;
 				// - List the new circuit's suggested outage locations. This also puts the dropdown on "None (no outage simulation)"
@@ -2185,6 +2216,10 @@
 	// - Override submitEverything to add validation
 	const originalSubmitEverything = submitEverything;
 	submitEverything = async function() {
+		if (urdbResponseSwitch.value === 'true' && !urdbResponseTextArea.value.trim()) {
+			alert('Paste the custom URDB rate or select No to use the energy and demand charges.');
+			return;
+		}
 		// Validate MODEL_DIR: must match backend pattern (lowercase letters, digits, hyphens only)
 		const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
 		if (modelDirInput) {

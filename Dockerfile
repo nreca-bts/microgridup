@@ -14,26 +14,18 @@ RUN python3 -m pip install --no-cache-dir numpy==1.26.4 && rm -rf /root/.cache/p
 # Force Julia install and reopt_jl setup.
 RUN python3 -c "import omf; omf.solvers.reopt_jl.install_reopt_jl()" && rm -rf /julia-*.tar.gz /root/.cache/julia /tmp/* || true
 
-# Move files across.
-COPY . .
+# Cache the GUI dependencies across source and test changes.
+RUN python3 -m pip install --no-cache-dir flask_httpauth markdown
 
-# Special requirements for graph layout (DEPRECATED)
-# RUN sudo apt-get -y install graphviz graphviz-dev
-# RUN pip install pygraphviz
-
-# Also need a package for auth
-RUN python3 -m pip install --no-cache-dir flask_httpauth && rm -rf /root/.cache/pip /root/.cache/pip/http
-
-# Needed by microgridup_gui doc rendering import
-RUN python3 -m pip install --no-cache-dir markdown && rm -rf /root/.cache/pip /root/.cache/pip/http
-
-# Stupid workaround for an OpenDSS bug
+# OpenDSS needs a document directory.
 RUN mkdir -p /root/Documents
 
 # Set default locale = UTF-8
 ENV PYTHONIOENCODING=UTF-8
 ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
+
+COPY . .
 
 # Run the MGU gui.
 WORKDIR .

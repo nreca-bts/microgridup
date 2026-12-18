@@ -110,7 +110,8 @@ def apply_load_edit(load, edit):
 			continue
 		# If phases=3 is followed by ph=2 then phases=1, a plain
 		# dict.update leaves the last phases setting before ph=2.
-		if key and ('phases'.startswith(key) or 'conn'.startswith(key) or 'model'.startswith(key) or 'status'.startswith(key)):
+		if key and ('phases'.startswith(key) or 'conn'.startswith(key) or 'model'.startswith(key)
+				or 'status'.startswith(key) or 'bus1'.startswith(key)):
 			load.pop(key, None)
 		load[key] = value
 
@@ -123,10 +124,19 @@ def _load_voltages(loads, tree):
 		if not obj.startswith('load.'):
 			continue
 		name = 'monload-' + obj[5:]
-		if row.get('!CMD', 'new') == 'new':
-			settings[name] = row.copy()
-		elif row['!CMD'] == 'edit' and name in settings:
-			apply_load_edit(settings[name], row)
+		cmd = row.get('!CMD', 'new')
+		if cmd == 'new':
+			settings[name] = {}
+		if cmd in ('new', 'edit') and name in settings:
+			for key, value in row.items():
+				if key == 'like':
+					# LIKE copies the terminal configuration, not the bus.
+					source = settings.get('monload-' + value.strip("'\"").lower())
+					if source:
+						apply_load_edit(settings[name], {'phases': device_phases(source),
+							'conn': 'delta' if device_delta(source) else 'wye'})
+				else:
+					apply_load_edit(settings[name], {key: value})
 
 	# OMF uses the compiled circuit, including edits and DSS defaults.
 	# Recover phase bases from the input only for older raw monitors.
@@ -140,13 +150,18 @@ def _load_voltages(loads, tree):
 		kv = float(sample.get('kv', load.get('kv', 0)))
 		if not math.isfinite(kv) or kv <= 0:
 			continue
-		nodes = load.get('bus1', '').split('.')[1:]
+		bus = next((load[key] for key in reversed(load) if key and 'bus1'.startswith(key)), '')
+		nodes = bus.strip("'\"").split('.')[1:]
 		phases = device_phases(load)
-		if phases == 1:
-			nodes = nodes[:2]
-		nodes = nodes or ['1', '2', '3']
-		line_to_line = device_delta(load) or (
-			phases == 1 and len(nodes) == 2 and all(n in ('1', '2', '3') for n in nodes))
+		# OpenDSS fills omitted phases by position. Any extra return
+		# conductor defaults to ground, not the next phase. In particular,
+		# a two-phase delta at b.1.2 has branches 1-2 and 2-0, not 2-3.
+		nodes = nodes[:min(3, phases + 1)]
+		nodes.extend(str(n + 1) for n in range(len(nodes), phases))
+		if phases < 3 and len(nodes) == phases:
+			nodes.append('0')
+		line_to_line = (phases > 1 and device_delta(load)) or (
+			phases == 1 and all(n in ('1', '2', '3') for n in nodes))
 		if line_to_line:
 			# Delta branches join adjacent conductors in terminal order.
 			# A two-phase delta has two branches, not the closing third one.

@@ -1,8 +1,8 @@
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from subprocess import Popen
-from collections import OrderedDict
 from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
@@ -45,9 +45,10 @@ def handle_cycle_detected_error(error):
 	return response
 
 @app.errorhandler(400)
+@app.errorhandler(413)
 def bad_request(error):
 	response = jsonify(message=str(error), error=error.__class__.__name__)
-	response.status_code = 400
+	response.status_code = error.code
 	return response
 
 @app.errorhandler(404)
@@ -414,6 +415,9 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	# - Check the circuit before its file is written, so that a rejected circuit doesn't replace the project's current circuit file
 	microgridup_validation.raise_for_circuit_without_loads([ob['name'] for ob in elements if ob['type'] == 'load'])
 	stations, feeders = _wizard_voltages(elements)
+	# DSS ignores case. In addition, "roof" and "solar_roof_existing" can
+	# identify exactly the same generator after adding the wizard affixes.
+	equipment_names = set()
 	# Convert to DSS and return loads.
 	dssString = f'clear \nset defaultbasefrequency=60 \nnew object=circuit.{model_dir} \n'
 	busList = []
@@ -421,11 +425,18 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	for ob in elements:
 		obType = ob['type']
 		obName = ob['name']
-		suffix = '' if obName.endswith('_existing') else '_existing'
 		if obType in ('load', 'solar', 'wind', 'battery', 'fossil'):
 			kv = feeders.get(str(ob.get('parent', '')).lower())
 			if kv is None:
 				raise ValueError(f'Element "{obName}" must connect to a feeder in this circuit.')
+			if obType != 'load':
+				if not obName.lower().startswith(f'{obType}_'):
+					obName = f'{obType}_{obName}'
+				if not obName.lower().endswith('_existing'):
+					obName += '_existing'
+			if obName.lower() in equipment_names:
+				raise ValueError(f'The circuit contains a duplicate load or generation name "{obName}" after conversion to OpenDSS.')
+			equipment_names.add(obName.lower())
 		if obType == 'substation':
 			# Creating a DSS circuit also creates Vsource.source.
 			command = 'edit' if obName.lower() == 'source' else 'new'
@@ -438,18 +449,12 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			busList.append(f'{obName}_end')
 		elif obType == 'load':
 			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} kw={ob["kw"]} kvar=660 \n'
-		elif obType == 'solar':
-			prefix = '' if obName.startswith('solar_') else 'solar_'
-			dssString += f'new object=generator.{prefix}{obName}{suffix} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
-		elif obType == 'wind':
-			prefix = '' if obName.startswith('wind_') else 'wind_'
-			dssString += f'new object=generator.{prefix}{obName}{suffix} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
+		elif obType in ('solar', 'wind'):
+			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
 		elif obType == 'battery':
-			prefix = '' if obName.startswith('battery_') else 'battery_'
-			dssString += f'new object=storage.{prefix}{obName}{suffix} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kwrated={ob["kw"]} kwhstored={ob["kwh"]} kwhrated={ob["kwh"]} dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 \n'
+			dssString += f'new object=storage.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kwrated={ob["kw"]} kwhstored={ob["kwh"]} kwhrated={ob["kwh"]} dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 \n'
 		elif obType == 'fossil':
-			prefix = '' if obName.startswith('fossil_') else 'fossil_'
-			dssString += f'new object=generator.{prefix}{obName}{suffix} bus1={ob["parent"]}_end.1.2.3 phases=3 kw={ob["kw"]} pf=1 kv={kv} xdp=0.27 xdpp=0.2 h=2 \n'
+			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kw={ob["kw"]} pf=1 kv={kv} xdp=0.27 xdpp=0.2 h=2 \n'
 		else:
 			raise Exception(f'Unknown object type "{obType}"')
 	# Convert dssString to a networkx graph.
@@ -478,8 +483,8 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 		outFile.writelines(dssString)
 	loads = getLoads(dssFilePath)
 	if not test_run:
-		t = dssConvert.dssToTree(dssFilePath)
-		return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath), filename=dssFilePath)
+		return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath),
+			filename=dssFilePath, circuit_version=_circuit_version(dssFilePath))
 	else:
 		print(f'Test run of wizard_to_dss() for {model_dir} complete.')
 		return dssFilePath
@@ -534,7 +539,7 @@ def uploadDss():
 		microgridup_validation.raise_for_circuit_without_loads(loads)
 		outage_locations = microgridup_validation.get_suggested_outage_locations(f'{dss_path}_unchecked')
 		os.replace(f'{dss_path}_unchecked', dss_path)
-		return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path)
+		return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path))
 	raise ValueError('Invalid file.')
 
 @app.route('/getLoadsFromExistingFile', methods=['POST'])
@@ -543,7 +548,21 @@ def getLoadsFromExistingFile():
 	model_dir = request_json['MODEL_DIR']
 	path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss'
 	loads = getLoads(path)
-	return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(path))
+	critical = {name.casefold() for name in request_json.get('CRITICAL_LOADS', [])}
+	return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
+		critical_loads=[load for load in loads if load.casefold() in critical], circuit_version=_circuit_version(path))
+
+
+def _circuit_version(path):
+	"""A second tab can replace the staged circuit between Upload and Run."""
+	return sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _stale_circuit(path, version):
+	# Older clients do not include a version. Check current previews and runs.
+	if version is not None and (not Path(path).is_file() or _circuit_version(path) != version):
+		return jsonify(message='The circuit changed after it was selected. Upload or submit the intended circuit again before running.'), 409
+
 
 @app.route('/previewOldPartitions', methods=['POST'])
 def previewOldPartitions():
@@ -641,6 +660,9 @@ def previewPartitions():
 	CIRC_FILE = request_json['fileName']
 	if not CIRC_FILE.startswith('/'):
 		CIRC_FILE = str(Path(microgridup.PROJ_DIR).resolve(True) / request_json['modelDir'] / CIRC_FILE)
+	conflict = _stale_circuit(CIRC_FILE, request_json.get('circuit_version'))
+	if conflict:
+		return conflict
 	CRITICAL_LOADS = request_json['critLoads']
 	METHOD = request_json['method']
 	MGQUANT = int(request_json['mgQuantity'])
@@ -733,6 +755,12 @@ def run():
 	model_name = request.form['MODEL_DIR']
 	print(f'-------------------------------Running {model_name}.-------------------------------')
 	data = {**request.form}
+	if data.pop('onEditFlow', None) == 'false' and Path(absolute_model_directory).exists():
+		return jsonify(message=f'A project named "{model_name}" already exists. Reload before running.'), 409
+	data['BASE_DSS'] = _get_uploaded_file_filepath(absolute_model_directory, 'circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}', request, None, 'DSS_PATH')
+	conflict = _stale_circuit(data['BASE_DSS'], data.pop('circuit_version', None))
+	if conflict:
+		return conflict
 	if 'jsCircuitModel' in data and ('latitude' in data or 'longitude' in data):
 		lat = float(data.pop('latitude', ''))
 		lon = float(data.pop('longitude', ''))
@@ -742,7 +770,6 @@ def run():
 	data['OUTAGE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'outages.csv', f'{microgridup.MGU_DIR}/uploads/HISTORICAL_OUTAGES_{model_name}', request, 'HISTORICAL_OUTAGES', 'OUTAGES_PATH')
 	load_file = 'loads_original.csv' if Path(absolute_model_directory, 'loads_original.csv').is_file() else 'loads.csv'
 	data['LOAD_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, load_file, f'{microgridup.MGU_DIR}/uploads/LOAD_CSV_{model_name}', request, 'LOAD_CSV', 'LOAD_CSV_NAME')
-	data['BASE_DSS'] = _get_uploaded_file_filepath(absolute_model_directory, 'circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}', request, None, 'DSS_PATH')
 	data['ADDITIONAL_LOADSHAPE_CSV'] = _additional_profile(absolute_model_directory, model_name, request)
 	data['ADDITIONAL_LOADSHAPE_METER'] = request.form.get('ADDITIONAL_LOADSHAPE_METER', '') if data['ADDITIONAL_LOADSHAPE_CSV'] else ''
 	data.pop('ADDITIONAL_LOADSHAPE_NAME', None)
@@ -765,7 +792,7 @@ def run():
 		return jsonify(message='No critical loads were specified. The model run was aborted.'), 400
 	data['mgQuantity'] = int(data['mgQuantity'])
 	# - Format faulted lines. "None (no outage simulation)" posts an empty string, which becomes an empty list
-	data['FAULTED_LINES'] = [name for name in data['FAULTED_LINES'].split(',') if name != '']
+	data['FAULTED_LINES'] = [name.strip() for name in data['FAULTED_LINES'].split(',') if name.strip()]
 	# - Create microgrids here and not in microgridup.main because it's easier to format the testing data
 	data['MICROGRIDS'] = _get_microgrids(data['CRITICAL_LOADS'], data['MG_DEF_METHOD'], data['mgQuantity'], data['BASE_DSS'], data['PARTITION_PARAMS'], is_wizard_circuit='jsCircuitModel' in data)
 	if len(list(data['MICROGRIDS'].keys())) == 0:
@@ -1025,31 +1052,15 @@ def nice_pos(G):
 	return nx.kamada_kawai_layout(G)
 
 def getLoads(path):
-	print(f'Working on {path}')
-	tree = dssConvert.dssToTree(path)
-	loads = [obj.get('object','').split('.')[1] for obj in tree if 'load.' in obj.get('object','')]
-	return loads
+	"""Use the same active loads as partitioning. Edits and switch operations are not new meters."""
+	omd = dssConvert.evilDssTreeToGldTree(dssConvert.dssToTree(path))
+	return [ob['name'] for ob in microgridup_validation.connected_omd(omd).values() if ob.get('object') == 'load']
+
 
 def _tests():
-	lat = 39.7817
-	lon = -89.6501
-	with open('testfiles/test_params.json') as file:
-		test_params = json.load(file)
-	MICROGRIDS = test_params['MICROGRIDS']
-	wizard_dir = [_dir for _dir in MICROGRIDS if 'wizard' in _dir]
-	elements = test_params['elements']
-	templateDssTree = [OrderedDict(item) for item in test_params['templateDssTree']]
-	# Testing wizard_to_dss().
-	for _dir in wizard_dir:
-		dssFilePath = wizard_to_dss(_dir, lat, lon, elements, True, 'true')
-		dssTree = dssConvert.dssToTree(dssFilePath)
-		expectedDssTree = templateDssTree
-		expectedDssTree[2] = OrderedDict([('!CMD', 'new'), ('object', f'circuit.{_dir.lower()}')])
-		# Find index of 'makebuslist' because NetworkX shifts coordinates around each run and it is useless to compare them.
-		mbl = [y for y in expectedDssTree if y.get('!CMD') == 'makebuslist']
-		idx = expectedDssTree.index(mbl[0])
-		assert dssTree[:idx] == expectedDssTree[:idx], f'dssTree did not match expectedDssTree when testing {_dir}.\nExpected output: {expectedDssTree[:idx]}.\nReceived output: {dssTree[:idx]}.'
-	return print('Ran all tests for for microgridup_gui.py.')
+	from tests.smoke_gui import check_gui
+	return check_gui()
+
 
 # Helper app to redirect http -> https
 reApp = Flask("HTTPS_REDIRECT")

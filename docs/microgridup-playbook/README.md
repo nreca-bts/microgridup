@@ -738,6 +738,17 @@ outputs:
   It omits a portfolio NPV for multiple islands. Evaluating one shared utility
   bill requires a joint dispatch to value peak shaving correctly.
 
+- Critical load coverage counts the hourly outage starts when each island
+  meets its target. The joint count requires all islands to meet their
+  respective targets at the same start. A separate row shows the pooled
+  estimate when available. A missing hourly replay leaves the joint count
+  unavailable. Peak power shortfall subtracts available solar and wind
+  output and the full generator and battery kW ratings from critical
+  demand. It ignores network losses, fuel limits and battery state of
+  charge. Small deficits may reflect rounding in the solver export.
+  Annual diesel use includes the sizing outage. Grid-connected operating
+  hours exclude it. Check these figures before using the cost estimates.
+
 - Average outage survival for multiple islands uses the first island to
   lose critical service for each of 8,760 common outage starts. The summary
   averages those durations. It leaves this value blank if hourly survival
@@ -805,16 +816,18 @@ If a bus could not be solved, its capacity is unknown.
 
 ### Control
 
-The Control tab provides detailed results of how the microgrid(s) will
-perform during the user-specified critical outage, e.g., a 7-day loss of
-power from the bulk power system during the time of highest load and
-lowest renewable output. If **Outage Location(s)** was left on **None
+Control simulates one simultaneous outage around the first maximum of
+the combined hourly critical load. The window shifts at a year boundary
+to keep the full duration inside the year. If islands request different
+durations, Control uses the longest and identifies differences from each
+island’s sizing interval. If **Outage Location(s)** was left on **None
 (no outage simulation)**, the control simulation is skipped and the
 Control tab says so instead. The Control tab includes graphics depicting:
 
 - Generator Output—maximum output required of generators.
 
-- Load Voltage—maximum voltage of critical loads.
+- Load Voltage shows critical-meter traces. Check the warnings for
+  excursions below 0.95 or above 1.05 per unit and missing observations.
 
 - Tap Position and Switching shows regulator taps and switch commands.
   The switch trace holds each commanded state until the next change.
@@ -847,8 +860,7 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 - The control report lists the minimum monitored voltage on critical
   loads and the hours when renewables and storage alone fall short.
-  The simultaneous control outage uses the first island's sizing
-  window. An ideal source can absorb excess output or supply more than its
+  An ideal source can absorb excess output or supply more than its
   rating. Check the Overview warnings for these hours before accepting
   a design. A renewable-only manual power balance cannot verify voltage.
 
@@ -865,8 +877,12 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 The replay assumes noncritical meters are shed. For an external fault it
 credits each assigned critical meter with the island's simulated survival
-at the fault's starting month, day and hour. February 29 uses February 28.
-A fault inside an island receives no local generation credit. Older runs
+at the fault's starting month, day and hour. Overlapping external faults
+affecting different meters in the same island share the first fault’s
+backup window. A nonleap load year maps February 29 to February 28.
+A leap load year includes February 29 and ends on December 30, so a
+December 31 start receives no credit. Unknown and blank component IDs
+are assumed external. A fault inside an island receives no local generation credit. Older runs
 without an hourly survival series use their reported mean and the report
 identifies those cases. Check unknown component warnings before relying
 on the comparison.
@@ -1271,8 +1287,9 @@ requirement that it must also sustain the critical load during the
 outage period specified. <br />
 <br />
 <strong>This input is required to complete the optimization for energy
-resilience. The input must be a number between 0 and
-8759.</strong> <br />
+resilience. Enter a whole number of hours from 1 through 8,760.
+The sizing run enforces one outage around the island’s critical peak.
+Check the Overview tab for coverage at other start hours.</strong> <br />
 <br />
 For more information, please see <a
 href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
@@ -1500,7 +1517,7 @@ REopt Web Tool User Manual.</u></a></td>
 <td>7</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
-solar.</td>
+batteries.</td>
 </tr>
 <tr class="odd">
 <td><strong>Battery ITC (% as decimal)</strong></td>
@@ -1645,9 +1662,9 @@ in the year.</td>
 <tr class="even">
 <td><strong>Fossil MACRS Years</strong></td>
 <td>0</td>
-<td>MACRS schedule for financial analysis. Possible inputs are 0, 15 and
-20 years. Set to zero to disable accelerated depreciation accounting for
-solar.</td>
+<td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
+7 years. Set to zero to disable accelerated depreciation accounting for
+fossil generators.</td>
 </tr>
 <tr class="odd">
 <td><strong>Wind Cost ($/kW)</strong></td>
@@ -1734,7 +1751,7 @@ full optimization on wind power.</td>
 <td>5</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
-solar.</td>
+wind turbines.</td>
 </tr>
 <tr class="odd">
 <td><strong>Wind ITC (% as decimal)</strong></td>
