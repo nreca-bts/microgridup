@@ -249,7 +249,7 @@ def main(data, invalidate_cache=True, open_results=False):
 
 def _form_inputs(in_data, project_dir):
 	'''Decode the wizard and supply form defaults without changing stored inputs.'''
-	in_data = dict(in_data)
+	in_data = copy.deepcopy(dict(in_data))
 	if 'jsCircuitModel' in in_data:
 		in_data['jsCircuitModel'] = [json.loads(s) for s in json.loads(in_data['jsCircuitModel'])]
 		# Older wizards saved only the placed buses. Use their first coordinate
@@ -261,9 +261,14 @@ def _form_inputs(in_data, project_dir):
 					in_data['WIZARD_LOCATION'] = {'latitude': float(ob['y']), 'longitude': float(ob['x'])}
 					in_data['estimated_wizard_location'] = True
 					break
-	reopt = in_data['REOPT_INPUTS'] = dict(in_data.get('REOPT_INPUTS', {}))
+	reopt = in_data.setdefault('REOPT_INPUTS', {})
 	reopt.setdefault('batterySocMinFraction', 0.2)
-	reopt.setdefault('urdbResponse', '')
+	# Both rate editors take JSON text even for a project created in Python.
+	reopt['urdbResponse'] = microgridup_validation._custom_rate_text(reopt)
+	for island in in_data.get('MICROGRIDS', {}).values():
+		overrides = island.get('parameter_overrides', {}).get('reopt_inputs', {})
+		if 'urdbResponse' in overrides:
+			overrides['urdbResponse'] = microgridup_validation._custom_rate_text(overrides)
 	return in_data
 
 

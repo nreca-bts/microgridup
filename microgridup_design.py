@@ -329,9 +329,21 @@ def create_central_microgrid(data, logger, invalidate_cache):
 	if any(name.lower() == 'mgcentral' for name in microgrids):
 		microgridup._warn_user('Skipping the central comparison because an island already uses the name mgCentral.', logger)
 		return False
-	first_name = next(iter(microgrids))
-	common_inputs = _get_mg_specific_reopt_inputs(data, first_name)
-	if any(_get_mg_specific_reopt_inputs(data, name) != common_inputs for name in microgrids):
+
+	def settings(name):
+		# Compare the tariff OMF actually sends. A custom rate replaces
+		# both blended rates, but not the export price.
+		inputs = _get_mg_specific_reopt_inputs(data, name)
+		rate = microgridup_validation._custom_rate_text(inputs)
+		inputs['urdbResponse'] = json.loads(rate) if rate.strip() else None
+		if inputs['urdbResponse'] is not None:
+			inputs.pop('energyCost', None)
+			inputs.pop('demandCost', None)
+		inputs.setdefault('batterySocMinFraction', .2)
+		return inputs
+
+	common_inputs = settings(next(iter(microgrids)))
+	if any(settings(name) != common_inputs for name in microgrids):
 		microgridup._warn_user('Skipping the central comparison because the islands have different REopt settings. A single pooled design cannot apply all the overrides.', logger)
 		return False
 	central = _pooled_microgrid(microgrids)
@@ -461,8 +473,12 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 		if 'windFallbackCalendarVersion' in cached or any(cached.get(k) and k not in inputs for k in _WIND_INPUTS):
 			if cached.get('windFallbackCalendarVersion') != 2 or not _valid_wind_series(cached, _WIND_INPUTS, 8760):
 				return False
+		# A removed custom rate restores the blended tariff. Legacy callers
+		# omit this key entirely, so comparing only supplied keys misses it.
+		if cached.get('urdbResponse', '') != inputs.get('urdbResponse', ''):
+			return False
 		# OMF stamps these fields during creation and execution.
-		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime')):
+		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime', 'urdbResponse')):
 			return False
 		for key in ('loadShape', 'criticalLoadShape'):
 			if (folder / (key + '.csv')).read_text() != inputs[key]:
@@ -924,8 +940,8 @@ def _set_allinputdata_user_parameters(reopt_dirname, mg_specific_reopt_inputs, l
 	assert isinstance(lon, float)
 	with open(reopt_dirname + '/allInputData.json') as f:
 		allInputData = json.load(f)
-	for k, v in mg_specific_reopt_inputs.items():
-		allInputData[k] = v
+	allInputData.update(mg_specific_reopt_inputs)
+	allInputData['urdbResponse'] = microgridup_validation._custom_rate_text(mg_specific_reopt_inputs)
 	allInputData['latitude'] = lat
 	allInputData['longitude'] = lon
 	with open(reopt_dirname + '/allInputData.json', 'w') as f:
@@ -1188,7 +1204,8 @@ def _get_mg_specific_reopt_inputs(data, mg_name):
 	mg_specific_parameters = dict(data['REOPT_INPUTS'])
 	mg = data['MICROGRIDS'][mg_name]
 	for k, v in mg['parameter_overrides']['reopt_inputs'].items():
-		if k not in mg_specific_parameters:
+		# These optional settings have defaults even on older projects.
+		if k not in mg_specific_parameters and k not in ('urdbResponse', 'batterySocMinFraction'):
 			raise KeyError(f'The parameter "{k}" could not be overriden on a per-microgrid basis because it does not exist as a default parameter.')
 		mg_specific_parameters[k] = v
 	return mg_specific_parameters

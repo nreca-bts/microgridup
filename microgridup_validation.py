@@ -1319,6 +1319,11 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 	'''
 	problems = []
 	for label, inputs in _rate_inputs_by_run(REOPT_INPUTS, MICROGRIDS):
+		try:
+			if not math.isfinite(float(inputs.get('wholesaleCost', 0))):
+				raise ValueError
+		except (TypeError, ValueError, OverflowError):
+			problems.append(f'{label}: the Exported Power Cost ($/kWh) must be a finite number.')
 		rate_text = _custom_rate_text(inputs)
 		# - A custom rate replaces the energy and demand costs
 		if rate_text.strip() != '':
@@ -1330,8 +1335,10 @@ def raise_for_invalid_rates(REOPT_INPUTS, MICROGRIDS):
 		try:
 			energy_cost = float(inputs.get('energyCost'))
 			demand_cost = float(inputs.get('demandCost'))
-		except (TypeError, ValueError):
-			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) must be numbers.')
+			if not (math.isfinite(energy_cost) and math.isfinite(demand_cost)):
+				raise ValueError
+		except (TypeError, ValueError, OverflowError):
+			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) must be finite numbers.')
 			continue
 		if energy_cost == 0 and demand_cost == 0:
 			problems.append(f'{label}: the Energy Cost ($/kWh) and Demand Cost ($/kW) are both 0, so the bill without a microgrid is $0, and omf\'s '
@@ -1622,7 +1629,7 @@ def _rate_inputs_by_run(REOPT_INPUTS, MICROGRIDS):
 		each microgrid that overrides the rate
 	:rtype: list
 	'''
-	rate_keys = ('urdbResponse', 'energyCost', 'demandCost')
+	rate_keys = ('urdbResponse', 'energyCost', 'demandCost', 'wholesaleCost')
 	runs = [('The project\'s rate', dict(REOPT_INPUTS))]
 	for mg_name, mg in MICROGRIDS.items():
 		overrides = mg.get('parameter_overrides', {}).get('reopt_inputs', {})
@@ -1638,8 +1645,12 @@ def _custom_rate_text(inputs):
 	:return: the run's custom URDB rate as JSON text, or '' if it has none
 	:rtype: str
 	'''
-	rate_text = inputs.get('urdbResponse') or ''
-	return rate_text if isinstance(rate_text, str) else json.dumps(rate_text)
+	rate = inputs.get('urdbResponse')
+	if rate is None:
+		return ''
+	# Python callers may pass a parsed rate. After get_immutable_dict its
+	# nested tier objects are mapping proxies, not JSON-serializable dicts.
+	return rate if isinstance(rate, str) else json.dumps(rate, default=dict)
 
 
 #########################################################################################################################################################

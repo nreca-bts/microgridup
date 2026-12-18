@@ -44,6 +44,99 @@ class ComparisonTests(unittest.TestCase):
 			self.assertEqual(julia.call_args.kwargs['outages'], outages)
 		return json.loads(Path(directory, 'Scenario_test_POST.json').read_text())
 
+	def custom_rate(self):
+		return dict(energyratestructure=[[{'rate': .41}]],
+			energyweekdayschedule=[[0] * 24 for _ in range(12)],
+			energyweekendschedule=[[0] * 24 for _ in range(12)])
+
+	def solve_comparisons(self):
+		data = microgridup.get_immutable_dict(self.data)
+		design._run(data, 'mg0', self.logger, False)
+		self.assertTrue(design.create_central_microgrid(data, self.logger, False))
+		design.create_economic_microgrid(data, self.logger, False)
+
+	@patch.object(design, '_microgrid_design_output')
+	@patch.object(design, '_maybe_inject_wind_speed_fallback')
+	@patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
+	def test_removing_custom_rate_discards_the_previous_tariff(self, solve, *_):
+		self.data['REOPT_INPUTS']['urdbResponse'] = json.dumps(self.custom_rate())
+		self.solve_comparisons()
+		# Older projects and Python callers can omit the optional setting.
+		del self.data['REOPT_INPUTS']['urdbResponse']
+		self.solve_comparisons()
+		self.solve_comparisons()
+		self.assertEqual(solve.call_count, 6)
+		for name in ('mg0', 'mgCentral', 'mgEconomic'):
+			tariff = self.scenario(f'reopt_{name}', name != 'mgEconomic')['ElectricTariff']
+			self.assertNotIn('urdb_response', tariff)
+			self.assertEqual(tariff['blended_annual_energy_rate'], self.data['REOPT_INPUTS']['energyCost'])
+
+	@patch.object(design, '_microgrid_design_output')
+	@patch.object(design, '_maybe_inject_wind_speed_fallback')
+	@patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
+	def test_optional_overrides_work_without_project_defaults(self, *_):
+		for key in ('urdbResponse', 'batterySocMinFraction'):
+			self.data['REOPT_INPUTS'].pop(key, None)
+		for mg in self.data['MICROGRIDS'].values():
+			mg['parameter_overrides']['reopt_inputs'].update(
+				urdbResponse=json.dumps(self.custom_rate()), batterySocMinFraction=.35)
+		self.solve_comparisons()
+		for name in ('mg0', 'mgCentral'):
+			scenario = self.scenario(f'reopt_{name}', True)
+			self.assertEqual(scenario['ElectricTariff']['urdb_response'], self.custom_rate())
+			self.assertEqual(scenario['ElectricStorage']['soc_min_fraction'], .35)
+		site = self.scenario('reopt_mgEconomic', False)
+		self.assertNotIn('urdb_response', site['ElectricTariff'])
+		self.assertEqual(site['ElectricStorage']['soc_min_fraction'], .2)
+
+	@patch.object(design, '_microgrid_design_output')
+	@patch.object(design, '_maybe_inject_wind_speed_fallback')
+	@patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
+	def test_python_rate_objects_reach_the_solver_and_input_form(self, *_):
+		self.data['REOPT_INPUTS']['urdbResponse'] = self.custom_rate()
+		for mg in self.data['MICROGRIDS'].values():
+			mg['parameter_overrides']['reopt_inputs']['urdbResponse'] = self.custom_rate()
+		data = microgridup.get_immutable_dict(self.data)
+		design.microgridup_validation.raise_for_invalid_rates(data['REOPT_INPUTS'], data['MICROGRIDS'])
+		self.solve_comparisons()
+		for name in ('mg0', 'mgCentral', 'mgEconomic'):
+			request = self.scenario(f'reopt_{name}', name != 'mgEconomic')
+			self.assertEqual(request['ElectricTariff']['urdb_response'], self.custom_rate())
+		form = microgridup._form_inputs(self.data, EXAMPLE)
+		self.assertEqual(json.loads(form['REOPT_INPUTS']['urdbResponse']), self.custom_rate())
+		override = form['MICROGRIDS']['mg0']['parameter_overrides']['reopt_inputs']['urdbResponse']
+		self.assertEqual(json.loads(override), self.custom_rate())
+		self.assertEqual(self.data['MICROGRIDS']['mg0']['parameter_overrides']['reopt_inputs']['urdbResponse'], self.custom_rate())
+
+	@patch.object(design, '_run')
+	def test_pool_compares_the_rate_sent_to_reopt(self, run):
+		rate = self.custom_rate()
+		self.data['REOPT_INPUTS']['urdbResponse'] = json.dumps(rate)
+		overrides = self.data['MICROGRIDS']['mg1']['parameter_overrides']['reopt_inputs']
+		# Formatting and inactive blended rates don't change a custom tariff.
+		overrides.update(urdbResponse=json.dumps(rate, indent=2), energyCost=.06, demandCost=3)
+		self.assertTrue(self.compare())
+		rate['energyratestructure'][0][0]['rate'] = .55
+		overrides['urdbResponse'] = json.dumps(rate)
+		self.assertFalse(self.compare())
+		overrides['urdbResponse'] = ''
+		self.assertFalse(self.compare())
+		run.assert_called_once()
+
+	def test_nonfinite_prices_fail_before_sizing(self):
+		settings = self.data['REOPT_INPUTS']
+		islands = self.data['MICROGRIDS']
+		overrides = islands['mg1']['parameter_overrides']['reopt_inputs']
+		for key in ('energyCost', 'demandCost', 'wholesaleCost'):
+			with self.subTest(key=key):
+				overrides[key] = float('nan')
+				with self.assertRaisesRegex(ValueError, 'mg1'):
+					design.microgridup_validation.raise_for_invalid_rates(settings, islands)
+				overrides.clear()
+		settings.update(urdbResponse=json.dumps(self.custom_rate()), wholesaleCost=float('inf'))
+		with self.assertRaisesRegex(ValueError, 'Exported Power Cost'):
+			design.microgridup_validation.raise_for_invalid_rates(settings, islands)
+
 	def test_pooled_design_uses_island_meters_assets_and_settings(self):
 		# A failed run can leave the directory without usable results.
 		Path('reopt_mgCentral').mkdir()
