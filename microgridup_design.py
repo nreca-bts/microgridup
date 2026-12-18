@@ -642,6 +642,19 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 				  - discharge / attr['discharge_efficiency'])
 		if not np.allclose(np.diff(soc, prepend=initial) * kwh, change, rtol=0, atol=kwh * .001 + tol):
 			raise ValueError('Battery dispatch does not match its stored energy.')
+		# A pair of rounded SOC readings can conceal a small energy change,
+		# but each reading must also be consistent with the entire preceding
+		# dispatch. Carry the range of possible stored kWh forward so repeated
+		# steps cannot spend the same rounding allowance over and over.
+		if attr.get('optimize_soc_init_fraction'):
+			low, high = (initial - .0005) * kwh, (initial + .0005) * kwh
+		else:
+			low, high = initial * least_kwh, initial * most_kwh
+		for hour, (delta, level) in enumerate(zip(change, soc), 1):
+			low = max(low + delta - tol, (level - .0005) * kwh, reserve)
+			high = min(high + delta + tol, (level + .0005) * kwh, most_kwh)
+			if low > high + 1e-8:
+				raise ValueError(f'Battery dispatch conflicts with stored energy at hour {hour}.')
 		served += discharge
 	if np.any(np.abs(served - target) > tol):
 		raise ValueError('Hourly dispatch does not meet the requested load.')

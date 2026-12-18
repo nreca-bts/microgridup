@@ -81,3 +81,33 @@ class IncumbentBatteryTests(unittest.TestCase):
 		self.outputs['powerBatteryToLoad1'][1] = 0
 		with self.assertRaisesRegex(ValueError, 'does not match the report'):
 			self.validate()
+
+	def flat_dispatch(self, discharge, grid_charge):
+		self.inputs.update(outage_start_hour=1, outageDuration=discharge.size)
+		self.storage['size_kwh'] = self.outputs['capacityBattery1'] = 1000
+		self.storage['storage_to_load_series_kw'] = self.outputs['powerBatteryToLoad1'] = series(*discharge)
+		self.grid['electric_to_storage_series_kw'] = self.outputs['powerGridToBattery1'] = series(
+			*([0] * discharge.size), *grid_charge)
+		self.grid['electric_to_load_series_kw'] = series()
+		self.load = self.critical = np.array(series(*discharge))
+		self.storage['soc_series_fraction'] = [.5] * 8760
+
+	def test_soc_rounding_cannot_supply_an_entire_outage(self):
+		# Every individual step passes the 1 kWh SOC rounding check. Only
+		# 270 kWh AC are available above reserve, yet this claims 600 kWh.
+		self.flat_dispatch(np.full(1200, .5), [])
+		with self.assertRaisesRegex(ValueError, 'stored energy'):
+			self.validate()
+
+	def test_annual_balance_cannot_hide_an_inconsistent_intermediate_state(self):
+		# Withdraw .5 kWh DC per hour and restore it after the outage.
+		self.flat_dispatch(np.full(24, .45), [.625] * 24)
+		with self.assertRaisesRegex(ValueError, 'stored energy'):
+			self.validate()
+		# Correctly rounded hourly SOC (including identical consecutive
+		# readings) is feasible for both fixed and optimized initial SOC.
+		energy = np.r_[500 - .5 * np.arange(1, 25), 488 + .5 * np.arange(1, 25)]
+		self.storage['soc_series_fraction'] = np.round(energy / 1000, 3).tolist() + [.5] * (8760 - 48)
+		for optimized in (False, True):
+			self.scenario['storage']['attr']['ElectricStorage']['optimize_soc_init_fraction'] = optimized
+			self.validate()
