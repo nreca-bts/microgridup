@@ -1326,10 +1326,18 @@ def _read_outages_csv(outages_csv_path):
 	required = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
 	# Pandas renames duplicate headings and pads short rows. Inspect raw records
 	# so an omitted field cannot become an explicit outage with zero meters.
+	# Python 3.10's csv reader rejects NULs before returning a record.
+	# Inspect physical lines first so every runtime identifies the bad line.
+	def checked_lines(stream):
+		for number, line in enumerate(stream, start=1):
+			if '\x00' in line:
+				raise ValueError(f'The outages CSV has a null byte on line {number}.')
+			yield line
+
 	records = []
 	try:
 		with open(outages_csv_path, encoding='utf-8-sig', newline='') as stream:
-			reader = csv.reader(stream, strict=True)
+			reader = csv.reader(checked_lines(stream), strict=True)
 			rows = (row for row in reader if len(row) > 1 or (row and row[0].strip()))
 			header = [name.strip() for name in next(rows, [])]
 			missing = [name for name in required if name not in header]
@@ -1341,8 +1349,6 @@ def _read_outages_csv(outages_csv_path):
 				raise ValueError(f'The outages CSV has duplicate headings for {_name_list(duplicates)}.')
 			positions = [header.index(name) for name in required]
 			for row in rows:
-				if any('\x00' in value for value in row):
-					raise ValueError(f'The outages CSV has a null byte on line {reader.line_num}.')
 				if len(row) > len(header):
 					raise ValueError(f'The outages CSV has more fields than its header on line {reader.line_num}. Separate meter names with spaces.')
 				if len(row) <= max(positions):
