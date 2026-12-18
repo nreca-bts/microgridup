@@ -1,0 +1,121 @@
+"""Fuel curves and dependent control report totals."""
+import logging
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+import microgridup_control as control
+
+
+class FuelEstimateTests(unittest.TestCase):
+	def setUp(self):
+		temp = TemporaryDirectory()
+		self.addCleanup(temp.cleanup)
+		self.addCleanup(os.chdir, os.getcwd())
+		os.chdir(temp.name)
+		self.mgs = {'small': {'gen_bus': '1', 'loads': []}}
+		self.sources = {'small': {'leadgen_1': 5}}
+
+	def extract(self, monitors, fossil=None):
+		frames = [pd.DataFrame({'Name': name, 'P1(kW)': [0]*24 + duty + [0]*24})
+			for name, duty in monitors.items()]
+		pd.concat(frames).to_csv('gen.csv', index=False)
+		return control.extract_charting_data('gen.csv', self.mgs, ['P1(kW)'], 24, len(frames[0])-48,
+			fossil or {}, self.sources, 2017, {}, {}, {}, {}, logging.getLogger(__name__))[:4]
+
+	def tables(self, diesel, gas):
+		args = ({}, self.sources, {}, {}, diesel, gas)
+		control.make_sizing_chart(self.mgs, 'sizing.html', *args)
+		control.make_land_use_chart(self.mgs, 'land.html', *args)
+		return [pd.read_html(file, index_col=1)[0] for file in ('sizing.html', 'land.html')]
+
+	def test_fuel_curves_respect_rating_ranges(self):
+		diesel, gas = control.estimate_diesel_consumption, control.estimate_natural_gas_consumption
+		for rating in (5, 10, 19.99, 2250.01):
+			for level in (.25, .5, .75, 1):
+				self.assertIsNone(diesel(rating, level))
+				self.assertIsNone(gas(rating, level))
+		self.assertAlmostEqual(diesel(20, .25), .6)
+		self.assertAlmostEqual(diesel(25, 1), 2.25)
+		self.assertAlmostEqual(diesel(2250, 1), 159.6)
+		self.assertAlmostEqual(gas(20, .25), 157 * .001038)
+		self.assertAlmostEqual(gas(1000, 1), 12780 * .001038)
+		self.assertIsNone(gas(1000.01, .5))
+
+	def test_only_fuel_estimates_use_loading_endpoints(self):
+		self.sources['small']['leadgen_1'] = 100
+		kwh, diesel, gas, traces = self.extract({'monvsource-leadgen_1': [0, -20, 10, 110]})
+		self.assertEqual(kwh, 120)
+		self.assertAlmostEqual(diesel['small'], 2.6 + 7.4)
+		self.assertAlmostEqual(gas['small'], (510 + 1308) * .001038)
+		self.assertEqual(list(traces[0].y[24:28]), [0, -20, 10, 110])
+
+	def test_small_genset_preserves_output_without_negative_or_partial_totals(self):
+		self.mgs['other'] = {'gen_bus': '2', 'loads': []}
+		self.sources['other'] = {'leadgen_2': 100}
+		kwh, diesel, gas, traces = self.extract({'monvsource-leadgen_1': [1, 2, 3], 'monvsource-leadgen_2': [50, 0, 0]})
+		self.assertEqual(kwh, 56)
+		self.assertEqual(list(traces[0].y[24:27]), [20, 40, 60])
+		self.assertEqual(diesel, {'small': None, 'other': 4.1})
+		self.assertIsNone(gas['small'])
+		self.assertAlmostEqual(gas['other'], 771 * .001038)
+		warnings = Path('user_warnings.txt').read_text()
+		for text in ('small generator leadgen_1', '5 kW', 'diesel', 'natural gas', 'unavailable'):
+			self.assertIn(text, warnings)
+		with patch.object(control.offline, 'plot') as plot:
+			control.make_fossil_loading_chart('gen.csv', traces, kwh, diesel, gas)
+		chart = plot.call_args.args[0]
+		self.assertEqual(chart.data[0].y, (4.1, None))
+		self.assertNotEqual(chart.data[0].offsetgroup, chart.data[1].offsetgroup)
+		self.assertEqual(chart.layout.xaxis.ticktext, ('other', 'small<br>diesel and gas unavailable'))
+		self.assertEqual(chart.layout.title.text.count('Unavailable'), 2)
+		self.assertIn('5.600000e+01', chart.layout.title.text)
+		sizing, land = self.tables(diesel, gas)
+		self.assertEqual(float(sizing.loc['Fossil generation size (kW)', 'Total']), 105)
+		self.assertEqual(sizing.loc['Diesel fuel (gallons)', 'other'], 4.1)
+		for col in ('small', 'Total'):
+			for row in ('Diesel fuel (gallons)', 'Natural gas fuel (mmbtu)'):
+				self.assertEqual(sizing.loc[row, col], 'Unavailable')
+			for fuel in ('diesel', 'natural gas'):
+				self.assertEqual(land.loc[f'{fuel.capitalize()} fuel storage land use (acres)', col], 'Unavailable')
+				self.assertEqual(land.loc[f'Total with {fuel} (acres)', col], 'Unavailable')
+
+	def test_large_machine_keeps_supported_diesel_estimate(self):
+		self.sources['small']['leadgen_1'] = 1500
+		_, diesel, gas, _ = self.extract({'monvsource-leadgen_1': [750]})
+		self.assertEqual(diesel['small'], 54.3)
+		self.assertIsNone(gas['small'])
+		sizing, land = self.tables(diesel, gas)
+		self.assertEqual(float(sizing.loc['Diesel fuel (gallons)', 'Total']), 54.3)
+		self.assertEqual(sizing.loc['Natural gas fuel (mmbtu)', 'Total'], 'Unavailable')
+		self.assertGreater(float(land.loc['Total with diesel (acres)', 'Total']), 0)
+		self.assertEqual(land.loc['Total with natural gas (acres)', 'Total'], 'Unavailable')
+
+	def test_mixed_machines_only_require_fuel_for_active_units(self):
+		self.mgs['small']['gen_obs_existing'] = ['fossil_1_existing']
+		fossil = {'small': {'fossil_1_existing': 100}}
+		monitors = {'monvsource-leadgen_1': [0], 'mongenerator-fossil_1_existing': [-50]}
+		kwh, diesel, gas, _ = self.extract(monitors, fossil)
+		self.assertEqual(kwh, 50)
+		self.assertEqual(diesel['small'], 4.1)
+		self.assertAlmostEqual(gas['small'], 771 * .001038)
+		self.assertFalse(Path('user_warnings.txt').exists())
+		monitors['monvsource-leadgen_1'] = [1]
+		for order in (monitors, dict(reversed(monitors.items()))):
+			kwh, diesel, gas, _ = self.extract(order, fossil)
+			self.assertEqual(kwh, 51)
+			self.assertIsNone(diesel['small'])
+			self.assertIsNone(gas['small'])
+
+	def test_missing_rating_does_not_report_zero_fuel_for_positive_output(self):
+		self.sources['small']['leadgen_1'] = 0
+		kwh, diesel, gas, traces = self.extract({'monvsource-leadgen_1': [2]})
+		self.assertEqual(kwh, 2)
+		self.assertIsNone(diesel['small'])
+		self.assertIsNone(gas['small'])
+		self.assertFalse(traces)
+		self.assertIn('no valid kW rating', Path('user_warnings.txt').read_text())

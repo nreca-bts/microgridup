@@ -818,6 +818,15 @@ Control tab says so instead. The Control tab includes graphics depicting:
   needed, which impacts price as well as land required to develop the
   microgrid.
 
+  - The diesel table covers 20–2,250 kW generators and the natural gas
+    table covers 20–1,000 kW. For positive output the calculation uses
+    loading between 25% and 100%, with the nearest endpoint beyond that
+    range. Idle and reverse power hours contribute no fuel. If a running
+    generator falls outside a table's size range, the report marks the
+    affected fuel, storage area and totals as unavailable and omits the
+    corresponding bar. The loading chart still shows actual simulated
+    output, including overloads.
+
 - The control report lists the minimum monitored voltage on critical
   loads and the hours when renewables and storage alone fall short.
   The simultaneous control outage uses the first island's sizing
