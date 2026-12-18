@@ -564,7 +564,7 @@ def _effective_connections(omd):
 
 
 def connected_omd(omd):
-	"""Exclude disabled and fully open branches from the static feeder topology.
+	"""Exclude disabled and fully open branches and loads from the static feeder topology.
 
 	OMF keeps edits and switching commands as separate rows in source order.
 	Track enabled state separately from terminal opens, so enabling a device
@@ -581,7 +581,7 @@ def connected_omd(omd):
 		if ob.get('object') == 'linecode':
 			linecodes[ob['name']] = str(ob.get('nphases', 3))
 			continue
-		if 'from' in ob and 'to' in ob:
+		if ('from' in ob and 'to' in ob) or ob.get('object') == 'load':
 			branches[f"{ob.get('object')}.{ob.get('name')}"] = row
 			cmd = 'new'
 		elif ob.get('object') == '!CMD' and ob.get('!TARGET') in branches:
@@ -642,6 +642,10 @@ def _circuit_graph(omd):
 	G = nx.MultiDiGraph()
 	edges_by_name = {}
 	for ob in connected_omd(omd).values():
+		# Keep the physical source even when every outgoing line is open.
+		# A downstream graph root is not a substitute for that source.
+		if ob.get('object') == 'circuit' or (ob.get('object') == 'vsource' and ob.get('parent')):
+			G.add_node(str(ob.get('parent') or 'sourcebus').split('.')[0])
 		if 'from' in ob and 'to' in ob:
 			edge = (str(ob['from']).split('.')[0], str(ob['to']).split('.')[0])
 			G.add_edge(*edge, key=ob.get('name'))
@@ -664,14 +668,19 @@ def _substation_buses(omd, G):
 	:rtype: set
 	'''
 	substations = set()
+	main = None
 	for ob in omd.values():
-		if ob.get('object') not in ('circuit', 'vsource') or not ob.get('parent'):
-			continue
-		bus = str(ob['parent']).split('.')[0]
-		# The main source remains the substation even if the first feeder
-		# element is written with its terminals reversed.
-		if bus in G and (ob['object'] == 'circuit' or ob.get('name') == 'source' or G.in_degree(bus) == 0):
-			substations.add(bus)
+		if ob.get('object') == 'circuit':
+			main = str(ob.get('parent') or 'sourcebus').split('.')[0]
+		elif ob.get('object') == 'vsource' and ob.get('parent'):
+			bus = str(ob['parent']).split('.')[0]
+			# Edit Vsource.Source moves the circuit's implicit source.
+			if ob.get('name') == 'source':
+				main = bus
+			elif bus in G and G.in_degree(bus) == 0:
+				substations.add(bus)
+	if main in G:
+		substations.add(main)
 	if not substations:
 		substations = {n for n in G.nodes() if G.in_degree(n) == 0 and G.out_degree(n) > 0}
 	return substations
@@ -702,7 +711,7 @@ def _switch_problem(mg_name, mg, G, edges_by_name, substations):
 	offline = {load for load in mg.get('loads', []) if ('load', load) not in before}
 	if offline:
 		return (f'Microgrid "{mg_name}": {_name_list(offline)} must be connected to a substation before opening '
-			f'switch "{switch}". Check for missing loads, disabled branches or open ties.')
+			f'switch "{switch}". Check for missing loads, disabled equipment or open terminals.')
 	opened.remove_edge(*edges_by_name[switch], key=switch)
 	connected = set()
 	for substation in substations:
