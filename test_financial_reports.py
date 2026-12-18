@@ -18,7 +18,7 @@ class ProjectSummaryTests(unittest.TestCase):
 		os.chdir(temp.name)
 		Path('loads.csv').write_text('small,large\n' + '0.4,0.6\n' * 8760)
 
-	def island(self, name, meter, kw, renewable, last=False):
+	def island(self, name, meter, kw, renewable, last=False, circuit=None):
 		folder = Path('reopt_' + name)
 		folder.mkdir()
 		(folder / 'loadShape.csv').write_text(f'{kw}\n' * 8760)
@@ -30,7 +30,22 @@ class ProjectSummaryTests(unittest.TestCase):
 			f'{name},00017,SCADA disconnect switch,1,250\n')
 		data = mgu.get_immutable_dict({'MICROGRIDS': {name: {'gen_bus': '0005', 'loads': [meter]}}})
 		tag = 'mgAll' if last else name
-		hosting._microgrid_report_csv(data, name, f'ultimate_rep_circuit_plus_{tag}.dss.csv', logging.getLogger(__name__))
+		circuit = circuit or f'circuit_plus_{tag}.dss'
+		hosting._microgrid_report_csv(data, name, f'ultimate_rep_{circuit}.csv', logging.getLogger(__name__))
+
+	def test_island_named_mgAll_keeps_its_own_report(self):
+		names = ['mgAll', 'west']
+		files = dict(mgu._island_circuits(names))
+		self.assertEqual(files['west'], 'circuit_plus_mgAll.dss')
+		self.island('mgAll', 'small', .4, 100, circuit=files['mgAll'])
+		self.island('west', 'large', .6, 0, circuit=files['west'])
+		stats, _ = mgu._project_summary(names)
+		self.assertEqual(stats['Microgrid Name'], names + ['Summary'])
+		self.assertEqual(stats['Renewable Generation (% of Annual kWh)'], [100, 0, 40])
+
+	def test_intermediate_circuit_cannot_collide_with_another_island(self):
+		files = dict(mgu._island_circuits(['mgAll', 'mgAll_island', 'west']))
+		self.assertEqual(len(set(files.values())), 3)
 
 	def test_legal_island_names_cannot_collapse_into_the_same_profile(self):
 		names = ['001', '1', 'null', 'true']

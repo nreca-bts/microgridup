@@ -140,22 +140,10 @@ def main(data, invalidate_cache=True, open_results=False):
 		# - Go through the REOPT results and iteratively add each microgrid's new generation to the original circuit until all of the new generation
 		#   has been added
 		mg_names_sorted = sorted(immutable_data['MICROGRIDS'].keys())
-		for i in range(0, len(mg_names_sorted)):
-			# - Initially, dss_filename is the circuit file that was uploaded by the user to uploads/ or created via the GUI circuit creator. The model
-			#   directory gets a copy of this file and names the copy "circuit.dss". The first run of microgridup_hosting_cap.run() uses circuit.dss
-			#   with microgrid mg0 to create circuit_plus_mg0.dss. The next run of microgridup_hosting_cap.run() uses circuit_plus_mg0.dss with
-			#   microgrid mg1 to create circuit_plus_mg1.dss, etc. Eventually, a final circuit_plus_mgAll.dss is created and that is the final
-			#   circuit file we run control simulations on
-			mg_name = mg_names_sorted[i]
-			if i == 0:
-				input_dss_filename = 'circuit.dss'
-			else:
-				input_dss_filename = f'circuit_plus_{mg_names_sorted[i-1]}.dss'
-			if i == len(mg_names_sorted) - 1:
-				output_dss_filename = 'circuit_plus_mgAll.dss'
-			else:
-				output_dss_filename = f'circuit_plus_{mg_name}.dss'
+		input_dss_filename = 'circuit.dss'
+		for mg_name, output_dss_filename in _island_circuits(mg_names_sorted):
 			microgridup_hosting_cap.run(immutable_data, mg_name, input_dss_filename, output_dss_filename, logger)
+			input_dss_filename = output_dss_filename
 		# Make OMD of fully detailed system.
 		dssConvert.dssToOmd('circuit_plus_mgAll.dss', 'circuit.dss.omd', RADIUS=0.0002)
 		# Draw the circuit oneline.
@@ -312,11 +300,25 @@ def setup_logging(log_file, mg_name=None):
 	return logger
 
 
+def _island_circuits(names):
+	"""Reserve the final circuit filename even if a real island is called mgAll."""
+	used = {name.lower() for name in names}
+	for i, name in enumerate(names):
+		tag = name
+		if i == len(names) - 1:
+			tag = 'mgAll'
+		elif name.lower() == 'mgall':
+			tag = name + '_island'
+			while tag.lower() in used:
+				tag += '_'
+			used.add(tag.lower())
+		yield name, f'circuit_plus_{tag}.dss'
+
+
 def _report_files(data, folders, control_completed):
 	"""List this run's artifacts without deleting results from previous designs."""
 	islands = sorted(data['MICROGRIDS'])
-	# The last island always writes mgAll, regardless of its actual name.
-	circuits = {f'circuit_plus_{tag}.dss' for tag in islands[:-1] + ['mgAll']}
+	circuits = {circuit for _, circuit in _island_circuits(islands)}
 	current = circuits | {f'ultimate_rep_{circuit}.csv' for circuit in circuits}
 	current.update(f'mg_add_cost_{name}.csv' for name in islands)
 	if control_completed:
@@ -348,11 +350,8 @@ def _report_files(data, folders, control_completed):
 def _project_summary(names):
 	"""Read just this run's reports, keeping DSS IDs and island names as text."""
 	reports, upgrades = [], []
-	for i, name in enumerate(names):
-		# The final DSS file uses mgAll even for a single island. An ID such
-		# as 001 or null must still refer to reopt_001 or reopt_null.
-		tag = name if i < len(names) - 1 else 'mgAll'
-		reports.append(pd.read_csv(f'ultimate_rep_circuit_plus_{tag}.dss.csv',
+	for name, circuit in _island_circuits(names):
+		reports.append(pd.read_csv(f'ultimate_rep_{circuit}.csv',
 			converters={'Microgrid Name': str, 'Generation Bus': str}))
 		costs = pd.read_csv(f'mg_add_cost_{name}.csv', converters={'Microgrid': str, 'Location': str})
 		upgrades.extend(costs.values.tolist())
