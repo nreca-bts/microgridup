@@ -490,6 +490,27 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			raise ValueError(f'Invalid REopt {key}.')
 		return value
 
+	def check_channel(key, flow, charging=False):
+		# OMF copies individual series directly. Matching net power alone
+		# can hide imports during an outage or a spurious battery cycle.
+		if key in outputs:
+			if not np.array_equal(series(outputs, key), flow):
+				raise ValueError(f'{key} dispatch does not match the report.')
+		elif charging and np.any(flow):
+			raise ValueError(f'Missing {key} in the dispatch report.')
+
+	def check_annual(device, key, flows, report_key=None):
+		if key not in device and report_key not in outputs:
+			return
+		energy = rating(device, key)
+		# Each hourly component rounds to .001 kW. REopt rounds annual
+		# production to whole kWh and annual purchases to .01 kWh.
+		margin = sum(flow.size for flow in flows) * .0005 + (.5 if report_key else .005) + tol
+		if abs(energy - sum(flow.sum() for flow in flows)) > margin:
+			raise ValueError(f'REopt {key} differs from annual dispatch.')
+		if report_key and not np.isclose(energy, float(outputs[report_key]), rtol=0, atol=tol):
+			raise ValueError(f'{report_key} differs from REopt annual generation.')
+
 	start = int(inputs['outage_start_hour']) - 1
 	duration = int(inputs['outageDuration'])
 	window = slice(start, start + duration) if duration else slice(0, 0)
@@ -501,6 +522,9 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 	charging = from_grid.copy()
 	if np.any(served[window] + charging[window] > 0.001):
 		raise ValueError('Grid imports during the specified outage.')
+	check_channel('powerGridToLoad1', served)
+	check_channel('powerGridToBattery1', from_grid, charging=True)
+	check_annual(grid, 'annual_energy_supplied_kwh', (served, from_grid))
 	for source, label in (('PV', 'PV'), ('Wind', 'Wind'), ('Generator', 'Diesel')):
 		unit = results.get(source)
 		power = rating(unit, 'size_kw') if unit else 0
@@ -513,13 +537,16 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 		to_grid = series(unit, 'electric_to_grid_series_kw')
 		if np.any(to_grid[window] > 0.001):
 			raise ValueError(f'{source} exports power during the specified outage.')
+		for sink, flow in (('Load', to_load), ('Battery', to_storage), ('Grid', to_grid)):
+			check_channel(f'power{label}To{sink}1', flow, charging=sink == 'Battery')
 		# OpenDSS reads OMF's report, which includes curtailed generation.
-		if power:
+		if power or f'power{label}1' in outputs:
 			reported = series(outputs, f'power{label}1')
 			if source != 'Generator':
 				reported -= series(outputs, f'power{label}Curtailed1')
 			if np.any(np.abs(reported - to_load - to_storage - to_grid) > tol):
 				raise ValueError(f'{source} output does not match the dispatch report.')
+		flows = (to_load, to_storage, to_grid)
 		if source == 'Generator':
 			generation = to_load + to_storage + to_grid
 			connected = generation.copy()
@@ -533,9 +560,11 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 				raise ValueError('Generator fuel use exceeds the available fuel.')
 			if not np.isclose(fuel, float(outputs['fuelUsedDiesel1']), rtol=0, atol=tol):
 				raise ValueError('Generator fuel use does not match the report.')
+			gen = scenario['generator']
+			if not gen.get('sells_energy_back_to_grid', True) and np.any(to_grid > tol):
+				raise ValueError('Generator exports power with grid sales disabled.')
 			# With equal half- and full-load efficiencies the REopt fuel curve
 			# has no intercept. Each AC flow rounds to .001 kW and fuel to .01 gal.
-			gen = scenario['generator']
 			if gen['electric_efficiency_full_load'] == gen['electric_efficiency_half_load']:
 				kwh_per_gallon = gen['electric_efficiency_full_load'] * gen['fuel_higher_heating_value_kwh_per_gal']
 				minimum = sum(np.maximum(flow - .0005, 0).sum() for flow in (to_load, to_storage, to_grid))
@@ -544,9 +573,18 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 				if not minimum - margin <= fuel * kwh_per_gallon <= maximum + margin:
 					raise ValueError('Generator fuel use is inconsistent with its hourly dispatch.')
 		else:
+			# Both PV and wind use OMF's solar export and curtailment controls.
+			curtailment = series(unit, 'electric_curtailed_series_kw') if 'electric_curtailed_series_kw' in unit else np.zeros(8760)
+			check_channel(f'power{label}Curtailed1', curtailment)
+			if not inputs.get('solarCanExport', True) and np.any(to_grid > tol):
+				raise ValueError(f'{source} exports power with exports disabled.')
+			if not inputs.get('solarCanCurtail', True) and np.any(curtailment > tol):
+				raise ValueError(f'{source} curtails power with curtailment disabled.')
+			flows += (curtailment,)
 			power *= series(unit, 'production_factor_series')
-		if np.any(to_load + to_storage + to_grid > power + tol):
+		if np.any(sum(flows) > power + tol):
 			raise ValueError(f'{source} output exceeds available power.')
+		check_annual(unit, 'annual_energy_produced_kwh', flows, f'{label.lower()}AnnualEnergyProduced1')
 		served += to_load
 		charging += to_storage
 	battery = results.get('ElectricStorage')
@@ -566,8 +604,12 @@ def _validate_dispatch(inputs, results, outputs, scenario, load, critical):
 			reported -= microgridup_hosting_cap._dispatch_series(outputs, f'power{source}ToBattery1', optional=True)
 		if np.any(np.abs(reported - discharge + charging) > tol):
 			raise ValueError('Battery dispatch does not match the report.')
+		check_channel('powerBatteryToLoad1', discharge)
 		soc = series(battery, 'soc_series_fraction')
+		check_channel('chargeLevelBattery1', soc)
 		attr = scenario['storage']['attr']['ElectricStorage']
+		if not attr.get('can_grid_charge', True) and np.any(from_grid > tol):
+			raise ValueError('Battery draws from the grid with grid charging disabled.')
 		# REopt divides stored kWh by the size rounded to .01 kWh, then
 		# rounds SOC to .001. Require one possible unrounded capacity that
 		# satisfies both SOC extremes and the requested capacity bounds.
@@ -633,6 +675,41 @@ def _validate_financials(results, outputs):
 		raise ValueError('Net present value differs from the change in lifecycle cost.')
 
 
+def _validate_solver_inputs(model, inputs, results, start, duration):
+	"""Check the actual REopt time index, equipment controls and resource profiles."""
+	if model.get('hours_per_time_step', 1) != 1 or ('time_steps' in model and model['time_steps'] != list(range(1, 8761))):
+		raise ValueError('REopt did not use the requested hourly calendar.')
+	if 'time_steps_without_grid' in model and model['time_steps_without_grid'] != list(range(start, start + duration)):
+		raise ValueError('REopt outage time steps differ from the requested window.')
+	if 'time_steps_with_grid' in model:
+		connected = [hour for hour in range(1, 8761) if not start <= hour < start + duration]
+		if model['time_steps_with_grid'] != connected:
+			raise ValueError('REopt grid-connected hours conflict with the requested outage.')
+	# A feasible size can fall within both the old and new parameter bounds.
+	# Compare the controls actually sent to REopt as well as the selected size.
+	def check_settings(label, settings, mapping):
+		for key, setting in mapping.items():
+			if key in settings and float(settings[key]) != float(inputs[setting]):
+				raise ValueError(f'{label} {key} differs from the requested {setting}.')
+
+	check_settings('Generator', model['s'].get('generator', {}), {
+		'min_kw': 'dieselMin', 'max_kw': 'dieselMax', 'existing_kw': 'genExisting',
+		'fuel_avail_gal': 'fuelAvailable', 'min_turn_down_fraction': 'minGenLoading',
+		'only_runs_during_grid_outage': 'dieselOnlyRunsDuringOutage'})
+	storage = model['s'].get('storage', {}).get('attr', {}).get('ElectricStorage', {})
+	check_settings('Battery', storage, {
+		'min_kw': 'batteryPowerMin', 'max_kw': 'batteryPowerMax', 'min_kwh': 'batteryCapacityMin',
+		'max_kwh': 'batteryCapacityMax', 'soc_min_fraction': 'batterySocMinFraction'})
+	# REopt serializes the production factors in techs.all order, one row per hour.
+	if 'production_factor' in model:
+		techs = model['techs']['all']
+		factors = np.asarray(model['production_factor'], dtype=float)
+		for source in ('PV', 'Wind'):
+			if source in results and (source not in techs or factors.shape != (8760, len(techs)) or
+					not np.array_equal(factors[:, techs.index(source)], results[source]['production_factor_series'])):
+				raise ValueError(f'{source} production factor differs from the solver inputs.')
+
+
 def _check_solution(folder, inputs):
 	"""Validate the same result files for fresh solves and cache hits."""
 	results = json.loads((folder / 'results.json').read_text())
@@ -642,24 +719,38 @@ def _check_solution(folder, inputs):
 		raise ValueError(f'No consistent solution (REopt status {status}).')
 	_validate_financials(results, outputs)
 	# An interrupted rerun can leave old result files alongside new inputs.
-	load = np.fromstring(inputs['loadShape'], sep='\n')
-	critical = np.fromstring(inputs['criticalLoadShape'], sep='\n')
-	for expected, series in ((load, results['ElectricLoad']['load_series_kw']),
-							(critical, results['ElectricLoad']['critical_load_series_kw']),
-							(load, outputs['load1'])):
+	# Parse every row. np.fromstring silently stops at the first invalid token.
+	try:
+		load = np.asarray(inputs['loadShape'].splitlines(), dtype=float)
+		critical = np.asarray(inputs['criticalLoadShape'].splitlines(), dtype=float)
+	except ValueError:
+		raise ValueError('Invalid numeric row in the requested load profile.') from None
+	model = json.loads((folder / 'REoptInputs.json').read_text())
+	scenario = model['s']
+	demand = results['ElectricLoad']
+	profiles = [(load, demand['load_series_kw']), (critical, demand['critical_load_series_kw']), (load, outputs['load1'])]
+	if 'electric_load' in scenario:
+		solver_load = scenario['electric_load']
+		if 'year' in solver_load and float(solver_load['year']) != float(inputs['year']):
+			raise ValueError('REopt load year differs from the requested year.')
+		profiles.extend([(load, solver_load['loads_kw']), (critical, solver_load['critical_loads_kw'])])
+	for expected, series in profiles:
 		actual = np.asarray(series, dtype=float)
 		if expected.shape != (8760,) or actual.shape != expected.shape or not np.isfinite(actual).all() or not np.allclose(expected, actual, rtol=1e-9, atol=1e-8):
 			raise ValueError('REopt load profile differs from the requested profile.')
-	scenario = json.loads((folder / 'REoptInputs.json').read_text())['s']
+	if 'annual_calculated_kwh' in demand and not np.isclose(float(demand['annual_calculated_kwh']), load.sum(), rtol=0, atol=.01):
+		raise ValueError('REopt annual energy differs from the requested load.')
 	grid = scenario['electric_utility']
 	start = int(inputs['outage_start_hour'])
 	duration = int(inputs['outageDuration'])
 	end = start + duration - 1 if duration else 0
-	if not ((start == end == duration == 0) or 1 <= start <= end <= 8760):
+	if (start != float(inputs['outage_start_hour']) or duration != float(inputs['outageDuration'])
+			or not ((start == end == duration == 0) or 1 <= start <= end <= 8760)):
 		raise ValueError('Invalid requested outage window.')
 	if (grid['outage_start_time_step'], grid['outage_end_time_step']) != (start, end):
 		raise ValueError('REopt outage differs from the requested window.')
 	_validate_sizes(inputs, results)
+	_validate_solver_inputs(model, inputs, results, start, duration)
 	_validate_dispatch(inputs, results, outputs, scenario, load, critical)
 	return status
 

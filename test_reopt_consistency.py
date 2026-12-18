@@ -1,0 +1,168 @@
+"""Cross-check the solver inputs, annual totals and individual OMF power channels."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+import microgridup_design as design
+from test_reopt_cache import write_solved_profiles
+from test_solver_dispatch import series
+
+
+class SolveConsistencyTests(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.folder = Path(tmp.name)
+		self.inputs = dict(outage_start_hour=8759, outageDuration=2, minGenLoading=.3,
+			dieselOnlyRunsDuringOutage=True, fuelAvailable=10, genExisting=1, dieselMin=0, dieselMax=8,
+			solarExisting=2, solarMin=0, solarMax=0, solarCanExport=True, solarCanCurtail=True,
+			windExisting=0, windMin=0, windMax=0, batteryPowerMin=0, batteryPowerMax=0,
+			batteryCapacityMin=0, batteryCapacityMax=0, loadShape='6\n' * 8760, criticalLoadShape='4\n' * 8760)
+		for key in ('loadShape', 'criticalLoadShape'):
+			(self.folder / (key + '.csv')).write_text(self.inputs[key])
+		(self.folder / 'allInputData.json').write_text(json.dumps(self.inputs))
+		write_solved_profiles(self.folder)
+		self.result, self.out, self.model = [json.loads((self.folder / (name + '.json')).read_text())
+			for name in ('results', 'allOutputData', 'REoptInputs')]
+		self.result['status'] = self.out['solverStatus1'] = 'timed-out'
+		# A 2 kW array produces 1.5 kW at hour 1. Serve 1 kW and curtail the remainder.
+		self.pv = self.result['PV']
+		self.pv.update(production_factor_series=series(.75), electric_to_load_series_kw=series(1),
+			electric_curtailed_series_kw=series(.5))
+		self.result['ElectricUtility']['electric_to_load_series_kw'][0] -= 1
+		self.result['ElectricLoad']['annual_calculated_kwh'] = 6 * 8760
+		self.result['Generator']['annual_energy_produced_kwh'] = 8
+		self.out.update(powerGridToLoad1=self.result['ElectricUtility']['electric_to_load_series_kw'].copy(),
+			powerPV1=series(1.5), powerPVCurtailed1=series(.5), powerDieselToGrid1=series(),
+			dieselAnnualEnergyProduced1=8)
+		self.model.update(time_steps_without_grid=[8759, 8760], time_steps_with_grid=list(range(1, 8759)),
+			techs={'all': ['PV', 'Generator']}, production_factor=[[.75, 1]] + [[0, 1]] * 8759)
+		self.scenario = self.model['s']
+		self.scenario['electric_load'] = dict(loads_kw=[6] * 8760, critical_loads_kw=[4] * 8760)
+		self.scenario['generator'].update(existing_kw=1, min_kw=0, max_kw=8, fuel_avail_gal=10,
+			min_turn_down_fraction=.3, only_runs_during_grid_outage=True)
+
+	def verify(self, error=None):
+		for name, data in [('allInputData', self.inputs), ('REoptInputs', self.model),
+				('allOutputData', self.out), ('results', self.result)]:
+			(self.folder / (name + '.json')).write_text(json.dumps(data))
+		self.assertEqual(design._reopt_cache_matches(self.folder, self.inputs), error is None)
+		if error:
+			with self.assertRaisesRegex(design.ReoptRunError, error):
+				design._raise_for_failed_reopt_run(str(self.folder))
+		else:
+			design._raise_for_failed_reopt_run(str(self.folder))
+
+	def test_mixed_scenario_load_and_outage(self):
+		self.verify()
+		for name in ('loads_kw', 'critical_loads_kw'):
+			with self.subTest(name=name):
+				self.scenario['electric_load'][name][-1] += 1
+				self.verify('load profile')
+				self.scenario['electric_load'][name][-1] -= 1
+		self.model['time_steps_without_grid'] = [8758, 8759]
+		self.verify('outage')
+
+	def test_parser_cannot_ignore_malformed_trailing_load_data(self):
+		self.inputs['loadShape'] += 'bad trailing row\n'
+		(self.folder / 'loadShape.csv').write_text(self.inputs['loadShape'])
+		self.verify('load profile')
+
+	def test_fractional_outage_does_not_round_down(self):
+		self.inputs['outageDuration'] = 2.5
+		self.verify('outage')
+
+	def test_mismatched_generator_overrides_even_if_size_is_in_range(self):
+		gen = self.scenario['generator']
+		for key, value in [('max_kw', 80), ('fuel_avail_gal', 100), ('only_runs_during_grid_outage', False)]:
+			with self.subTest(key=key):
+				old, gen[key] = gen[key], value
+				self.verify('Generator')
+				gen[key] = old
+
+	def test_solver_clock_and_storage_overrides(self):
+		self.model['hours_per_time_step'] = .5
+		self.verify('hourly')
+		self.model['hours_per_time_step'] = 1
+		self.inputs['year'] = 2017
+		self.scenario['electric_load']['year'] = 2019
+		self.verify('year')
+		self.scenario['electric_load']['year'] = 2017
+		self.scenario['storage'] = {'attr': {'ElectricStorage': {'max_kw': 5}}}
+		self.verify('Battery')
+
+	def test_generator_cannot_sell_to_grid_when_disabled(self):
+		self.inputs['dieselOnlyRunsDuringOutage'] = False
+		self.scenario['generator'].update(only_runs_during_grid_outage=False, sells_energy_back_to_grid=False)
+		gen = self.result['Generator']
+		gen['electric_to_grid_series_kw'][0] = self.out['powerDieselToGrid1'][0] = self.out['powerDiesel1'][0] = 2
+		gen['annual_energy_produced_kwh'] = self.out['dieselAnnualEnergyProduced1'] = 10
+		gen['annual_fuel_consumption_gal'] = self.out['fuelUsedDiesel1'] = .76
+		self.verify('export')
+		self.scenario['generator']['sells_energy_back_to_grid'] = True
+		self.verify()
+
+	def test_per_destination_report_flows_during_outage(self):
+		for key in ('powerGridToLoad1', 'powerDieselToGrid1'):
+			with self.subTest(key=key):
+				self.out[key][-1] = 25
+				self.verify(key)
+				self.out[key][-1] = 0
+
+	def test_annual_totals_must_agree_with_hourly_data(self):
+		self.result['ElectricLoad']['annual_calculated_kwh'] += 1000
+		self.verify('annual')
+		self.result['ElectricLoad']['annual_calculated_kwh'] -= 1000
+		self.result['Generator']['annual_energy_produced_kwh'] = self.out['dieselAnnualEnergyProduced1'] = 1000
+		self.verify('annual')
+
+	def test_inflated_resource_or_hidden_generation(self):
+		self.pv['production_factor_series'][0] = 1
+		self.verify('production factor')
+		self.pv['production_factor_series'][0] = .75
+		# Gross output exceeds the available resource even though net dispatch is unchanged.
+		self.pv['electric_curtailed_series_kw'][0] = self.out['powerPVCurtailed1'][0] = 1.5
+		self.out['powerPV1'][0] = 2.5
+		self.verify('available power')
+
+	def test_enforce_curtailment_and_export_overrides(self):
+		self.inputs['solarCanCurtail'] = False
+		self.verify('curtail')
+		self.inputs['solarCanExport'] = False
+		self.pv['electric_curtailed_series_kw'][0] = self.out['powerPVCurtailed1'][0] = 0
+		self.pv['electric_to_grid_series_kw'][0] = .5
+		self.verify('export')
+
+	def test_opposing_battery_flows_cannot_cancel_a_report_error(self):
+		inputs = dict(outage_start_hour=2, outageDuration=1, batterySocMinFraction=.2)
+		scenario = {'storage': {'attr': {'ElectricStorage': dict(soc_init_fraction=.5,
+			charge_efficiency=.9, grid_charge_efficiency=.8, discharge_efficiency=.9)}}}
+		battery = dict(size_kw=5, size_kwh=10, storage_to_load_series_kw=series(0, 3.6),
+			soc_series_fraction=[.9] + [.5] * 8759)
+		grid = dict(electric_to_load_series_kw=series(2), electric_to_storage_series_kw=series(5))
+		output = dict(powerBattery1=5, capacityBattery1=10, chargeLevelBattery1=battery['soc_series_fraction'].copy(),
+			powerBatteryToLoad1=series(0, 3.6), powerGridToBattery1=series(5))
+		def validate():
+			design._validate_dispatch(inputs, dict(ElectricStorage=battery, ElectricUtility=grid),
+				output, scenario, np.array(series(2, 10)), np.array(series(1, 3.6)))
+		validate()
+		attr = scenario['storage']['attr']['ElectricStorage']
+		attr['can_grid_charge'] = False
+		with self.assertRaisesRegex(ValueError, 'grid charging'):
+			validate()
+		attr['can_grid_charge'] = True
+		output['powerPVToBattery1'] = output.pop('powerGridToBattery1')
+		with self.assertRaisesRegex(ValueError, 'report'):
+			validate()
+		output['powerGridToBattery1'] = output.pop('powerPVToBattery1')
+		output['chargeLevelBattery1'][1] = .8
+		with self.assertRaisesRegex(ValueError, 'chargeLevelBattery1'):
+			validate()
+		output['chargeLevelBattery1'][1] = .5
+		output['powerGridToBattery1'][1] += 4
+		output['powerBatteryToLoad1'][1] += 4
+		with self.assertRaisesRegex(ValueError, 'report'):
+			validate()
