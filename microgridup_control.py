@@ -117,38 +117,17 @@ def get_first_nodes_of_mgs(dssTree, microgrids, logger=None):
 			else:
 				print(f'Error: switch for microgrid {key} could not be found. Fallback to empty string.')
 		found = None
-		# Look for line objects that reference this switch (object names can be 'line', 'line.<name>', or similar).
+		# A prefix can be a different feeder (reg1 and reg10). A bus
+		# appearing in a transformer's winding list is not a switch ID.
 		for obj in dssTree:
-			obj_type = obj.get('object', '')
-			# We accept 'line', 'line.name', or object that contains 'line'.
-			if 'line' in obj_type:
-				# Quick matches: explicit name or embedded suffix.
-				if obj.get('name') == switch or obj_type.endswith(f'.{switch}') or f'.{switch}' in obj_type:
-					parts = _parse_bus_field(obj.get('bus2') or obj.get('buses') or obj.get('bus'))
-					if len(parts) >= 2:
-						found = parts[1]
-					elif len(parts) == 1:
-						found = parts[0]
-					if found:
-						break
-		# It's possible that the switch is a transformer object. 
-		if found is None:
-			for obj in dssTree:
-				obj_type = obj.get('object', '')
-				if 'transformer' in obj_type or obj_type.startswith('transformer'):
-					buses_field = obj.get('buses') or obj.get('bus') or obj.get('bus2')
-					if buses_field:
-						bstr = str(buses_field)
-						# If switch appears anywhere relevant, pick second bus as "downstream"
-						if switch == obj.get('name') or switch in obj_type or switch in bstr:
-							parts = _parse_bus_field(buses_field)
-							# If transformer buses list, second element is downstream by convention
-							if len(parts) >= 2:
-								found = parts[1]
-							elif len(parts) == 1:
-								found = parts[0]
-							if found:
-								break
+			kind, _, name = obj.get('object', '').partition('.')
+			if not switch or kind not in ('line', 'transformer') or switch != (name or obj.get('name')):
+				continue
+			field = obj.get('bus2') or obj.get('buses') or obj.get('bus')
+			parts = _parse_bus_field(field)
+			if parts:
+				found = parts[1] if len(parts) > 1 else parts[0]
+				break
 		# Fallback: use gen_bus if available (useful for manual mg definitions)
 		if found is None:
 			found = microgrids[key].get('gen_bus') or ''

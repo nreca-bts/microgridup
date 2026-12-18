@@ -173,3 +173,19 @@ class ControllerIslandTests(unittest.TestCase):
 			path.write_text(source.read_text().replace('bus1=632.1 bus2=633.1', 'bus1=633.1 bus2=632.1'))
 			expected = get_all_mg_elements(str(source), mgs)
 			self.assertEqual(get_all_mg_elements(str(path), mgs), expected)
+
+	def test_switch_lookup_does_not_match_a_prefix_or_empty_name(self):
+		from microgridup_control import get_first_nodes_of_mgs
+
+		tree = [{'object': 'line.reg10', 'bus2': 'other.1'},
+			{'object': 'transformer.reg1', 'buses': '[source.1,clinic.1]'}]
+		mgs = {'medical': {'switch': ['reg1', '']}, 'manual': {'switch': '', 'gen_bus': 'backup'}}
+		self.assertEqual(get_first_nodes_of_mgs(tree, mgs), {'medical': 'clinic', 'manual': 'backup'})
+
+	def test_missing_bus_falls_back_to_immutable_manual_assignments(self):
+		from microgridup_control import get_all_mg_elements
+
+		path = str(FIXTURES / 'lehigh_base_phased.dss')
+		mgs = {'west': {'switch': 'missing', 'gen_bus': 'backup', 'loads': ('clinic',),
+			'gen_obs_existing': ('battery',)}}
+		self.assertEqual(get_all_mg_elements(path, mgs)['west'], {'backup', 'clinic', 'battery'})
