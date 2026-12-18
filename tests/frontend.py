@@ -1,6 +1,7 @@
 '''
 Drive the MicrogridUP GUI in a real Chrome browser the way a user would. For every project in tests/fixtures/test_params.json, the test fills in the
-New page (project name, load data, circuit, critical loads, outage location, partition method), clicks Run Project and waits for the run to finish.
+New page (project name, load data, circuit, critical loads, outage location, partition method and its count or loads), previews the microgrids,
+clicks Run Project and waits for the run to finish.
 It then checks that the files the GUI left in uploads/ match the back-end test files in tests/fixtures/.
 
 Usage
@@ -81,13 +82,12 @@ def test_browser_gui():
 
         if algo in ('loadGrouping','manual'):
             _partition_by_hand(driver, algo, algo_params, used_wizard)
-        elif algo in ('bottomUp','criticalLoads'):
-            driver.find_element(By.ID, 'minQuantMgs').send_keys('3')
-            driver.find_element(By.ID, 'previewPartitionsButton').click()
-            _wait_for(driver, lambda d: d.find_elements(By.ID, 'previewIframe'))
         else:
-            driver.find_element(By.ID, 'previewPartitionsButton').click()
-            _wait_for(driver, lambda d: d.find_elements(By.ID, 'previewIframe'))
+            # - The page fills the dropdown with the counts of microgrids that the circuit offers. Pick the count of the expected microgrids
+            _choose_count(driver, len(MICROGRIDS[_dir][0]))
+        # - Every method previews its microgrids before the run
+        driver.find_element(By.ID, 'previewPartitionsButton').click()
+        _wait_for(driver, lambda d: d.find_elements(By.ID, 'previewIframe'))
 
         # - 'solar', 'battery' and 'fossil' are checked by default when loading in static/lehigh_3mg_inputs.json, so only make sure of it
         technologies = ['solar', 'battery', 'fossil']
@@ -193,6 +193,24 @@ def _choose_outage_locations(driver, lines):
         text_input.send_keys(','.join(lines))
 
 
+def _choose_count(driver, count):
+    '''
+    Pick a count of microgrids from the dropdown of Branch, Bottom-Up or Critical Loads. The page asks the server for the counts that the circuit
+    offers a second after the last tick of a critical load, so wait until the dropdown lists them. Raise an Exception if the count is not offered
+
+    :param driver: the browser, on the New page with the critical loads ticked and the partition method selected
+    :type driver: selenium.webdriver.Chrome
+    :param count: the count of microgrids to pick
+    :type count: int
+    :rtype: None
+    '''
+    offered = _wait_for(driver, lambda d: [option.get_attribute('value') for option in Select(d.find_element(By.ID, 'partitionCount')).options
+        if option.get_attribute('value')])
+    if str(count) not in offered:
+        raise Exception(f'The page offers the counts {offered} of microgrids, not {count}.')
+    Select(driver.find_element(By.ID, 'partitionCount')).select_by_value(str(count))
+
+
 def _partition_by_hand(driver, algo, algo_params, used_wizard):
     '''
     Fill in the Load Grouping or Manual partition method. Ask for three microgrids, tick each microgrid's loads, and for Manual also name each
@@ -266,6 +284,14 @@ def test_browser_gui_output():
     filecmp.clear_cache()
     mismatched_files = []
     for child in (MGU_DIR / 'uploads').iterdir():
+        # - The server leaves an empty lock file ".project-<name>" for every project, which is no upload
+        if child.name.startswith('.project-'):
+            continue
+        # - An uploaded circuit is staged as the import's clean copy, with the upload itself beside it as BASE_DSS_<project>_original.dss, the
+        #   notes of the upload as BASE_DSS_<project>_importWarning.txt and the form's latitude and longitude as BASE_DSS_<project>_location.json.
+        #   The upload is the file that must match the fixture
+        if child.name.endswith(('_importWarning.txt', '_location.json')) or (child.parent / f'{child.name}_original.dss').is_file():
+            continue
         if str(child.stem).lower().find('load_csv') > -1:
             if not filecmp.cmp(LOAD_CSV_PATH, child):
                 mismatched_files.append((str(child.stem), LOAD_CSV_PATH.name))
