@@ -41,6 +41,35 @@
             <pre>{{ warnings | e }}</pre>
         </section>
         {% endif %}
+        {% if service %}
+        <div class="tableDiv">
+            <h3>Critical load coverage</h3>
+            <p>REopt sizes equipment for one outage per island. This replay tests 8,760 hourly starts.
+                The joint count requires every island to meet its own target for the same start hour.
+                {% if central_available %}The mgCentral row is a separate pooled estimate.{% endif %}
+                {% if control_completed %}Check the Control tab for voltage and generator loading during the simulated event.
+                {% else %}<b>There is no completed electrical control simulation for this run.</b>{% endif %}</p>
+            <table>
+                <thead><tr><th>Design</th><th>Target (h)</th><th>Starts meeting target</th>
+                    <th>Shortest service (h)</th><th>Peak power shortfall (kW)</th>
+                    <th>Diesel hours on grid</th><th>Annual diesel (gal)</th></tr></thead>
+                <tbody>
+                {% for row in service %}
+                <tr><td>{{row.name | e}}</td><td>{{row.target}}</td>
+                    <td>{% if row.count is none %}Unavailable{% else %}{{'{:,}'.format(row.count)}} / 8,760
+                        ({{'{:.2%}'.format(row.count / 8760)}}){% endif %}</td>
+                    <td>{{row.minimum if row.minimum is defined and row.minimum is not none else '—'}}</td>
+                    <td>{{'{:,.3f}'.format(row.gap) if row.gap is defined else '—'}}</td>
+                    <td>{{'{:,}'.format(row.grid_hours) if row.grid_hours is defined else '—'}}</td>
+                    <td>{{'{:,.1f}'.format(row.gallons) if row.gallons is defined else '—'}}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            <p>Peak shortfall compares critical demand after solar and wind with generator and battery discharge ratings.
+                It excludes losses, fuel and state of charge. Small deficits can reflect rounding.
+                Annual fuel includes the sizing outage. Grid-connected hours exclude it.</p>
+        </div>
+        {% endif %}
         {{chart_html}}
         <div class="tableDiv">
             <h3>Overview of Microgrid Results</h3>

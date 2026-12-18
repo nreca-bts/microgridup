@@ -30,16 +30,18 @@ Because financial and engineering design isn’t the only consideration when pla
 Our microgrid planning process, in the order we perform it, goes as follows:
 - Data Import – Import comprehensive data sets from distribution operators to give a full picture of historical reliability and costs across tens of thousands of components.
 - Network Segmentation – Segment the distribution network automatically, weighted by load criticality, to find sets of maximum impact and mutually beneficial microgrid options.
-- Distribution Design – Add distribution upgrades to the system model to determine cost impacts and run automated interconnection to confirm nothing exceeds hosting capacity.
+- Distribution Design – Add distribution upgrades to the system model to determine cost impacts and screen existing and proposed generation against feeder constraints.
 - Generation Planning – Determine resilient and cost-optimal generation mixes of solar, wind, natural gas, energy storage and diesel for all candidate microgrids that satisfy their requirements for outage survival.
-- System Control – Execute detailed control simulations to determine load, generation, switching and protection changes needed to safely island/de-island and black start. 
+- System Control – Simulate hourly switching, dispatch and voltage during an outage. Protection and black start require separate checks.
 - Resilience and Financial Reports – Calculate detailed costs for each microgrid and a resilience summary explaining the survival characteristics during outages.
 
 To illustrate what the results look like, we have created an artificial test system called “Lehigh Air Force Base” which has realistic mission, load, and distribution characteristics based on public data. Below are the final summary outputs.
 
 ![Screenshot 2023-06-12 at 11 22 02 AM](https://github.com/nreca-bts/microgridup/assets/2131438/4bfe29dd-9d26-4208-9809-31f8e10d334a)
 
-The software has identified 4 potential microgrids (mg1, mg2, …, mg4 each circles in orange) to cover the critical loads and compared each of those microgrids to a single, large, centralized microgrid. The outage survival of each microgrid meets the minimum requirements of the critical loads they serve (set to 48 hours) while also minimizing cost through a combination of fossil, solar and energy storage assets. In some cases, the load factor of the critical meters is such that the average outage survival is far longer than the minimal requirement even though the generation mix is optimized to achieve the minimum survival requirement—a nice side effect. The central microgrid is predicted to have higher net present value than building all the smaller microgrids; however, the capital expenditure to build this large microgrid is naturally about four times that of each microgrid individually, so the distribution operator could pursue a staged deployment if total resources don’t meet the capital requirements of the large microgrid.
+The Lehigh example compares four local islands with one pooled design for the same ten critical meters. REopt sizes each design for a 48-hour outage around its critical peak. The Overview tab shows how many of the 8,760 hourly starts meet the target. A long average survival time can hide shortfalls on particular days.
+
+Check the Control tab for voltage and generator rating violations during the common outage. The pooled mgCentral estimate has no switching or feeder simulation. To study a physical central island, run the single-island example. It also includes the three noncritical residential meters at bus 670 behind the isolation switch. The examples permit diesel operation while grid-connected. Check annual fuel consumption before interpreting savings.
 
 For a more detailed overview of the components of the software and how they operate, please see the documentation in section 4 of the MicrogridUP Planning Playbook [4].
 

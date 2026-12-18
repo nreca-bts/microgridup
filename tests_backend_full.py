@@ -11,115 +11,20 @@ import microgridup
 
 
 def test_1mg():
-	data = {
-		'MODEL_DIR': 'lehigh1mg',
-		'BASE_DSS': f'{microgridup.MGU_DIR}/testfiles/lehigh_base_phased.dss',
-		'LOAD_CSV': f'{microgridup.MGU_DIR}/testfiles/lehigh_load.csv',
-		'QSTS_STEPS': 480,
-		'REOPT_INPUTS': {
-			'energyCost': 0.12,
-			'wholesaleCost': 0.034,
-			'demandCost': 20.0,
-			'solarCanCurtail': True,
-			'solarCanExport': True,
-			'urdbResponse': '',
-			'year': 2017,
-			'analysisYears': 25,
-			'outageDuration': 48,
-			'value_of_lost_load': 100.0,
-			'omCostEscalator': 0.025,
-			'discountRate': 0.083,
-			'solar': True,
-			'battery': True,
-			'fossil': True,
-			'wind': False,
-			'solarCost': 1600.0,
-			'solarMax': 10000.0,
-			'solarMin': 0.0,
-			'solarMacrsOptionYears': 0,
-			'solarItcPercent': 0.26,
-			'batteryCapacityCost': 420.0,
-			'batteryCapacityMax': 100000.0,
-			'batteryCapacityMin': 0.0,
-			'batteryPowerCost': 840.0,
-			'batteryPowerMax': 10000.0,
-			'batteryPowerMin': 0.0,
-			'batteryMacrsOptionYears': 0,
-			'batteryItcPercent': 0.0,
-			'batteryPowerCostReplace': 410.0,
-			'batteryCapacityCostReplace': 200.0,
-			'batteryPowerReplaceYear': 10,
-			'batteryCapacityReplaceYear': 10,
-			'dieselGenCost': 1000.0,
-			'dieselMax': 10000.0,
-			'dieselMin': 0.0,
-			'fuelAvailable': 150000.0,
-			'minGenLoading': 0.0,
-			'dieselFuelCostGal': 1.5,
-			'dieselCO2Factor': 24.1,
-			'dieselOMCostKw': 35.0,
-			'dieselOMCostKwh': 0.02,
-			'dieselOnlyRunsDuringOutage': False,
-			'dieselMacrsOptionYears': 0,
-			'windCost': 4989.0,
-			'windMax': 1000.0,
-			'windMin': 0.0,
-			'windMacrsOptionYears': 0,
-			'windItcPercent': 0.26,
-			'maxRuntimeSeconds': 240,
-		},
-		'MICROGRIDS': {
-			'mg0': {
-				'gen_bus': '670',
-				'gen_obs_existing': [
-					'solar_634_existing',
-					'solar_675_existing',
-					'fossil_684_existing',
-					'battery_634_existing',
-					'battery_684_existing'
-				],
-				'loads': [
-					'634a_data_center',
-					'634b_radar',
-					'634c_atc_tower',
-					'675a_hospital',
-					'675b_residential1',
-					'675c_residential1',
-					'692_warehouse2',
-					'684_command_center',
-					'652_residential',
-					'611_runway',
-					'645_hangar',
-					'646_office'
-				],
-				'parameter_overrides': {
-					'reopt_inputs': {}
-				},
-				'switch': '650632'
-			}
-		},
-		'FAULTED_LINES': ['650632'],
-		'OUTAGE_CSV': f'{microgridup.MGU_DIR}/testfiles/lehigh_random_outages.csv',
-		'CRITICAL_LOADS': [
-			'684_command_center',
-			'634a_data_center',
-			'634b_radar',
-			'634c_atc_tower',
-			'692_warehouse2',
-			'675a_hospital',
-			'675b_residential1',
-			'675c_residential1',
-			'611_runway',
-			'652_residential'
-		],
-		'DESCRIPTION': '',
-		'singlePhaseRelayCost': 300.0,
-		'threePhaseRelayCost': 20000.0,
-		'LOAD_GROWTH_PERCENT': 0.0,
-		'LOAD_GROWTH_SPECIFIC': {},
-		'ADDITIONAL_LOADSHAPE_CSV': None,
-		'ADDITIONAL_LOADSHAPE_METER': '',
-	}
+	# Use the same mission and financial settings as the four-island case.
+	# Unlike the pooled sizing benchmark, opening 650632 also islands the
+	# three residential meters at 670. Include them for load shedding and cost.
+	data = _lehigh_four_islands()
+	data['MODEL_DIR'] = 'lehigh1mg'
+	islands = data['MICROGRIDS'].values()
+	data['MICROGRIDS'] = {'mg0': {
+		'gen_bus': '670',
+		'gen_obs_existing': [asset for island in islands for asset in island['gen_obs_existing']],
+		'loads': [load for island in islands for load in island['loads']] + [
+			'670a_residential2', '670b_residential2', '670c_residential2'],
+		'parameter_overrides': {'reopt_inputs': {}},
+		'switch': '650632'
+	}}
 	# Run model.
 	microgridup.main(data, invalidate_cache=False, open_results=True)
 	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
@@ -365,8 +270,8 @@ def test_3mg():
 		sys.exit(1)	
 
 
-def test_4mg():
-	data = {
+def _lehigh_four_islands():
+	return {
 		'MODEL_DIR': 'lehigh4mgs',
 		'BASE_DSS': f'{microgridup.MGU_DIR}/testfiles/lehigh_base_phased.dss',
 		'LOAD_CSV': f'{microgridup.MGU_DIR}/testfiles/lehigh_load.csv',
@@ -507,6 +412,10 @@ def test_4mg():
 		'ADDITIONAL_LOADSHAPE_CSV': None,
 		'ADDITIONAL_LOADSHAPE_METER': ''
 	}
+
+
+def test_4mg():
+	data = _lehigh_four_islands()
 	# Run model.
 	microgridup.main(data, invalidate_cache=False, open_results=True)
 	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):

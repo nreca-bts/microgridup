@@ -1,4 +1,5 @@
 import csv, io
+from html import escape
 import os, json, datetime, traceback, re, sys, logging, shutil, copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -70,7 +71,8 @@ def main(data, invalidate_cache=True, open_results=False):
 	# Quick check to ensure MODEL_DIR contains only lowercase alphanumeric and dashes. No spaces or underscores.
 	pattern = re.compile(r'^[a-z0-9-]+$')
 	assert bool(pattern.match(data['MODEL_DIR'])), f'MODEL_DIR may only contain lowercase alphanumeric characters and dashes. Received MODEL_DIR: {data["MODEL_DIR"]}'
-	# - Format the data
+	# - Format a copy so failed input conversion cannot partially update a caller's project.
+	data = data.copy()
 	#   - TODO: move maxRuntimeSeconds out of REOPT_INPUTS
 	data['QSTS_STEPS'] = int(data['QSTS_STEPS'])
 	data['singlePhaseRelayCost'] = float(data['singlePhaseRelayCost'])
@@ -114,7 +116,6 @@ def main(data, invalidate_cache=True, open_results=False):
 	# Resolve caller files before entering the project. A same-named file from
 	# an earlier run must not replace a new upload. Keep project-relative
 	# reuse for old clients without a corresponding file in the caller's folder.
-	data = data.copy()
 	for key in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
 		if data[key] and os.path.isfile(data[key]):
 			data[key] = os.path.abspath(data[key])
@@ -175,10 +176,6 @@ def main(data, invalidate_cache=True, open_results=False):
 		with open(new_path, 'w+') as out_file:
 			json.dump(omd, out_file, indent=4)
 		geo.map_omd(new_path, 'circuit_map', open_browser=False)
-		with open(f'reopt_{mg_names_sorted[0]}/allInputData.json') as file:
-			allInputData = json.load(file)
-		outage_start = int(allInputData['outage_start_hour']) - 1  # REopt hours start at one
-		outage_length = int(allInputData['outageDuration'])
 		# - Perform a control sim on circuit_plug_mgAll.dss. An empty list of outage locations means that the user chose "None (no outage simulation)",
 		#   so the sim is skipped and the Control tab says so
 		control_completed = False
@@ -190,20 +187,21 @@ def main(data, invalidate_cache=True, open_results=False):
 				file.write(f"<html><body><h1>Control simulation skipped</h1><p>{skipped_message}</p></body></html>")
 		else:
 			try:
+				outage_start, outage_length = _control_window(mg_names_sorted)
 				microgridup_control.play(immutable_data, outage_start, outage_length, logger)
 				control_completed = True
 			except ValueError as e:
-				error_message = str(e)
-				print(error_message)
-				logger.warning(error_message)
+				error_message = f'Control simulation failed. Electrical performance is unverified. {e}'
+				_warn_user(error_message, logger)
 				with open('output_control.html', 'w') as file:
-					file.write(f"<html><body><h1>Error</h1><p>{error_message}</p></body></html>")
+					file.write(f"<html><body><h1>Error</h1><p>{escape(error_message)}</p></body></html>")
 		# Resilience simulation with outages. Optional. Skipped if no OUTAGE_CSV
 		if immutable_data['OUTAGE_CSV']:
 			microgridup_resilience.main('outages.csv', immutable_data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
 		# Build Final report
 		stats, add_cost_rows = _project_summary(mg_names_sorted)
 		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
+		service = _service_screen(mg_names_sorted, central_available, logger)
 		current_time = datetime.datetime.now()
 		warnings = "None"
 		if os.path.exists("user_warnings.txt"):
@@ -216,6 +214,8 @@ def main(data, invalidate_cache=True, open_results=False):
 			over_template = j2.Template(file.read())
 		over = over_template.render(
 			chart_html=chart_html,
+			service=service,
+			control_completed=control_completed,
 			summary=stats,
 			central_available=central_available,
 			economic_available=economic_available,
@@ -433,6 +433,81 @@ def _portfolio_emissions(names, emissions, reductions, sites=None):
 			bau = actual / (1 - reduction / 100)
 		baseline += bau
 	return round(total), round(100 * (1 - total / baseline)) if known_baseline and baseline else None
+
+
+def _control_window(names):
+	"""Test every island together around the coincident critical peak, independent of island order."""
+	# Reuse the exact per-island input profiles, after growth and meter selection.
+	# The UI has one duration. For API overrides exercise the longest requested outage.
+	profiles = []
+	durations = []
+	for name in names:
+		folder = Path(f'reopt_{name}')
+		inputs = json.loads((folder / 'allInputData.json').read_text())
+		durations.append(int(inputs['outageDuration']))
+		profiles.append(pd.read_csv(folder / 'criticalLoadShape.csv', header=None)[0])
+	duration = max(durations)
+	return microgridup_design._peak_outage_start(sum(profiles), duration), duration
+
+
+def _dispatch_screen(results, start, duration):
+	"""Screen real-power adequacy independently of the REopt sizing window."""
+	# Follow REopt's outage simulator: unused and exported renewables are
+	# available to the island. Even fully charged storage cannot exceed its kW.
+	net = np.array(results['ElectricLoad']['critical_load_series_kw'], dtype=float)
+	for technology in ('PV', 'Wind'):
+		for channel in ('to_load', 'to_storage', 'to_grid', 'curtailed'):
+			net -= results.get(technology, {}).get(f'electric_{channel}_series_kw', 0)
+	generator = results.get('Generator', {})
+	firm_kw = generator.get('size_kw', 0) + results.get('ElectricStorage', {}).get('size_kw', 0)
+	# Avoid treating grid-connected generator operation as backup duty.
+	output = np.zeros(len(net))
+	for sink in ('load', 'storage', 'grid'):
+		output += generator.get(f'electric_to_{sink}_series_kw', 0)
+	output[start:start + duration] = 0
+	return dict(gap=max(0., float(net.max()) - firm_kw), grid_hours=int((output > .001).sum()),
+		gallons=generator.get('annual_fuel_consumption_gal', 0))
+
+
+def _service_screen(names, central_available, logger):
+	"""Count synchronized starts meeting every island's own target. Keep the pooled estimate separate."""
+	rows = []
+	passes = []
+	targets = []
+	designs = list(names)
+	if central_available:
+		designs.append('mgCentral')
+	for name in designs:
+		folder = Path(f'reopt_{name}')
+		inputs = json.loads((folder / 'allInputData.json').read_text())
+		duration = int(inputs['outageDuration'])
+		start = int(inputs['outage_start_hour']) - 1
+		values = microgridup_resilience.hourly_survival(folder)
+		hits = None if values is None else np.asarray(values) >= duration
+		if name in names:
+			targets.append(duration)
+			if hits is not None:
+				passes.append(hits)
+		results = json.loads((folder / 'results.json').read_text())
+		row = _dispatch_screen(results, start, duration)
+		row.update(name=name, target=duration, count=None if hits is None else int(hits.sum()),
+			minimum=None if values is None else min(values))
+		rows.append(row)
+		if hits is None:
+			_warn_user(f'{name} has no hourly survival results. Coverage of the {duration}-hour target is unknown.', logger)
+		elif not hits.all():
+			missed = int((~hits).sum())
+			_warn_user(f"{name} falls short of {duration} hours for {missed:,} of 8,760 outage starts. "
+				"Review the hourly replay before accepting this design.", logger)
+	on_grid = [row['name'] for row in rows if row['grid_hours']]
+	if on_grid:
+		_warn_user(f"Diesel runs while grid-connected in {', '.join(on_grid)}. Check modeled hours, fuel price, "
+			"supply and operating limits or select outage-only operation.", logger)
+	if len(names) > 1:
+		count = int(np.logical_and.reduce(passes).sum()) if len(passes) == len(names) else None
+		rows.insert(len(names), dict(name='All islands together', count=count,
+			target=targets[0] if len(set(targets)) == 1 else 'Per island'))
+	return rows
 
 
 def _portfolio_survival(names):
