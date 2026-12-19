@@ -9,7 +9,14 @@
         nav { padding: 0 var(--gutter); gap: .75rem; color: white; }
         #container { max-width: 65rem; }
         h1 { font-size: 1.4rem; margin: 0; }
+        h2 { margin: 1rem 0 .4rem; font-size: 1.1rem; }
         p, li { overflow-wrap: anywhere; }
+        .starts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; }
+        .starts > div { background: #edf6f1; padding: .45rem .65rem; }
+        .starts dd { margin: .15rem 0 0; font-weight: bold; font-variant-numeric: tabular-nums; }
+        .differences { margin-bottom: .75rem; }
+        .differences tr > * { text-align: left; }
+        .differences caption { text-align: left; margin: .75rem 0 .35rem; font-weight: bold; }
         .note { border-left: 3px solid #a76610; background: #fff1d4; padding: .65rem .85rem; }
         main a, summary { color: var(--green); }
         summary { cursor: pointer; overflow-wrap: anywhere; }
@@ -20,17 +27,19 @@
         tbody th { font-weight: normal; }
         thead, tbody tr:hover { background: #edf6f1; }
         @media (max-width: 610px) {
+            .starts { grid-template-columns: repeat(2, 1fr); font-size: .9rem; }
             table { font-size: .85rem; }
             td, th { padding: .35rem .15rem; }
             tr > :first-child { width: 28%; }
         }
         @media (max-width: 410px) {
             tr { display: grid; grid-template-columns: repeat(3, 1fr); }
+            .differences tr { grid-template-columns: repeat(2, 1fr); }
             tr > :first-child { grid-column: 1 / -1; width: auto; border: 0; font-weight: bold; padding-bottom: 0; }
             thead tr > :first-child { position: absolute; clip-path: inset(100%); }
         }
         @media print {
-            header { display: none; }
+            header, .download { display: none; }
             header + main, #container { padding: 0; }
         }
     </style>
@@ -44,9 +53,31 @@
             <p role="alert">{{ problem }}</p>
             <a href="/">Return to Home</a>
             {% else %}
-            <p>Change is the alternative minus the baseline. Open either project for the full report.</p>
+            <p>Change is the alternative minus the baseline. Open either project for the full report.
+               <a class="download" href="{{ url_for('compare_projects', baseline=studies[0].name, alternative=studies[1].name, revision=revision, download='comparison') }}">Download comparison (CSV)</a></p>
             {% if different %}
             <p class="note"><strong>Check the assumptions.</strong> The saved studies differ or lack information about {{ different | join(', ') }}.</p>
+            {% endif %}
+            {% if details %}
+            <details class="differences">
+                <summary>What changed between projects?</summary>
+                <p>Rows match by name. A dash means no recorded value. An island without an override uses its study setting.</p>
+                {% for label, changes in details.items() %}
+                <table>
+                    <caption>{{ label | capitalize }}</caption>
+                    <thead><tr><th scope="col">Item</th><th scope="col">Baseline</th><th scope="col">Alternative</th></tr></thead>
+                    <tbody>
+                    {% for key, a, b in changes %}
+                        <tr><th scope="row">{{ key }}</th>
+                        {% for value in (a, b) %}
+                            <td>{{ '—' if value is none else ('Empty' if value == '' else value) }}</td>
+                        {% endfor %}
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+                {% endfor %}
+            </details>
             {% endif %}
             <table aria-label="Saved project results">
                 <thead>
@@ -66,6 +97,20 @@
             </table>
             <p>Each start counts only if all islands meet their own outage target at that same hour. Hourly replay does not establish electrical feasibility.
                A dash means unavailable or inapplicable. A shared-meter NPV requires a joint dispatch and is omitted for multi-island designs.</p>
+            <h2>Outage starts{% if not starts.reason %} · {{ starts.target }} h in {{ starts.year }}{% endif %}</h2>
+            {% if starts.reason %}
+            <p>Start-by-start comparison unavailable. {{ starts.reason }} The table above uses each project's own settings.</p>
+            {% else %}
+            <dl class="starts">
+                {% for label, count in starts.counts.items() %}
+                <div><dt>{{ label }}</dt><dd>{{ '{:,}'.format(count) }}</dd></div>
+                {% endfor %}
+            </dl>
+            {% if starts.changed %}
+            <p class="download"><a href="{{ url_for('compare_projects', baseline=studies[0].name, alternative=studies[1].name, revision=revision, download='changed-starts') }}">Download changed starts (CSV)</a>
+                · {{ '{:,}'.format(starts.changed | length) }} hours when only one design meets the target.</p>
+            {% endif %}
+            {% endif %}
             {% for study in studies %}
             <details>
                 <summary>{{ study.name }} · Electrical warnings in the saved report ({{ study.electrical | length }})</summary>

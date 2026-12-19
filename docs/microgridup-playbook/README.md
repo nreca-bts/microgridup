@@ -456,7 +456,14 @@ From the Home screen you can:
   Pick a baseline and an alternative, then click **Compare**. The change
   column subtracts the baseline from the alternative. Check any differences
   in loads, fuel, targets and other assumptions before attributing a change
-  to the design. Both reports stay intact and no models run.
+  to the design. Open **What changed between projects?** for meter and
+  equipment assignments, island settings, costs and overrides. Islands
+  match by name. **Download comparison (CSV)** exports the results and
+  differences. If both designs have a complete hourly replay, the same
+  load year, assigned critical meters and one common outage target,
+  **Outage starts** counts the hours when both, one or neither meets
+  the target. **Download changed starts (CSV)** lists starts when only
+  one design succeeds. Both reports stay intact and no models run.
 
 - Duplicate, edit, or delete an existing project.
 

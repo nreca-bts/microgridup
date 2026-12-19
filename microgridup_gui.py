@@ -490,7 +490,7 @@ def home():
 
 @app.get('/compare')
 def compare_projects():
-	from microgridup_compare import compare
+	from microgridup_compare import compare, comparison_csv
 	names = [request.args.get(key, '') for key in ('baseline', 'alternative')]
 
 	def problem(message, status=409):
@@ -509,7 +509,16 @@ def compare_projects():
 	if any(not version or _input_revision(path) != version or _project_status(path) != 'complete'
 			for path, version in zip(paths, revisions)):
 		return problem('A project changed while the comparison loaded. Choose the projects again.')
-	return render_template('template_compare.html', **results)
+	revision = sha256(''.join(revisions).encode()).hexdigest()
+	download = request.args.get('download')
+	if download in ('comparison', 'changed-starts'):
+		if request.args.get('revision', revision) != revision:
+			return problem('A saved study changed. Reload the comparison before downloading.')
+		if download == 'changed-starts' and 'reason' in results['starts']:
+			return problem(results['starts']['reason'])
+		return app.response_class(comparison_csv(results, download), mimetype='text/csv',
+			headers={'Content-Disposition': f'attachment; filename="{download}.csv"'})
+	return render_template('template_compare.html', revision=revision, **results)
 
 
 @app.route('/healthcheck')

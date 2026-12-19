@@ -297,6 +297,8 @@ def duplicate_edit_results(page):
 	page.get_by_role('button', name='Compare', exact=True).click()
 	# A duplicate must meet the same outage target for the same number of starts.
 	expect(page.get_by_role('row', name='Starts meeting target').get_by_role('cell').last).to_have_text('0')
+	from tests.browser_compare import comparison_downloads
+	comparison_downloads(page)
 	page.get_by_role('link', name='copy', exact=True).click()
 	page.wait_for_url('**/projects/copy/output_final.html')
 	frame = page.frame_locator('section[data-content=Overview] iframe')

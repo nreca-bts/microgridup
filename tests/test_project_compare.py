@@ -1,5 +1,8 @@
 """Compare saved results without starting another run."""
+import csv
+from io import StringIO
 import json
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -64,3 +67,111 @@ class CompareProjects(unittest.TestCase):
 		self.assertIn(b'incomplete or inconsistent', self.client.get(self.url).data)
 		(self.root / 'one/0running.txt').touch()
 		self.assertIn(b'Both projects must have finished', self.client.get(self.url).data)
+
+	def inputs(self, project, **updates):
+		path = self.root / project / 'allInputData.json'
+		data = json.loads(path.read_text())
+		data.update(updates)
+		path.write_text(json.dumps(data))
+		return data
+
+	def export(self, name='comparison'):
+		response = self.client.get(self.url + '&download=' + name)
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.mimetype, 'text/csv')
+		self.assertEqual(response.headers['Content-Disposition'], f'attachment; filename="{name}.csv"')
+		return list(csv.reader(StringIO(response.get_data(as_text=True))))
+
+	def test_meter_assignments_ratings_overrides_and_csv_cells(self):
+		one = self.inputs('one')['MICROGRIDS']
+		one['mg0'].update(loads=['Clinic', 'library', '=SUM(A1:B1)'], gen_obs_existing=['solar_roof'],
+			parameter_overrides={'reopt_inputs': {'dieselFuelCostGal': 3, 'discountRate': .085}})
+		self.inputs('one', MICROGRIDS=one, CRITICAL_LOADS=['CLINIC'], LOAD_GROWTH_PERCENT=2)
+		two = self.inputs('two')['MICROGRIDS']
+		two['mg0'].update(loads=['library', 'school'], parameter_overrides={'reopt_inputs': {'discountRate': .1}},
+			switch='  @cell', gen_bus='<script>alert(1)</script>')
+		two['mg1'].update(loads=['clinic'], gen_obs_existing=['solar_roof'],
+			parameter_overrides={'reopt_inputs': {'dieselFuelCostGal': 3}})
+		self.inputs('two', MICROGRIDS=two, CRITICAL_LOADS=['library'], LOAD_GROWTH_PERCENT=3)
+		page = self.client.get(self.url).get_data(as_text=True)
+		self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+		self.assertIn('assigned critical meters differ', page)
+		rows = self.export()
+		self.assertTrue(all(len(row) == 6 for row in rows))
+		diff = {row[1]: row[2:4] for row in rows}
+		self.assertEqual(diff['clinic'], ['mg0 · Critical', 'mg1'])
+		self.assertEqual(diff['school'], ['Not assigned', 'mg0'])
+		self.assertEqual(diff['library'], ['mg0', 'mg0 · Critical'])
+		self.assertEqual(diff['solar_roof'], ['mg0', 'mg1'])
+		self.assertEqual(diff['Site load growth (%)'], ['2', '3'])
+		self.assertEqual(diff['mg0 · Fuel price ($/gal)'], ['3', ''])
+		self.assertEqual(diff['mg1 · Fuel price ($/gal)'], ['', '3'])
+		self.assertEqual(diff['mg0 · Discount rate (%/year)'], ['8.5', '10.0'])
+		self.assertEqual(diff['mg1 · New Solar (kW)'], ['', '0.0125'])
+		self.assertEqual(diff['mg0 (gal)'], ['100.0', '50.0'])
+		self.assertEqual(diff['mg0 · Switch'], ['', "'  @cell"])
+		self.assertIn("'=sum(a1:b1)", diff)
+		self.assertEqual(next(row[4] for row in rows if row[1] == 'Starts meeting target (of 8,760)'), '-1')
+
+	def test_match_the_actual_starts_including_both_directions(self):
+		self.inputs('two', CRITICAL_LOADS=['0'])
+		# Both miss hour 1, only one misses 2, only two misses 3.
+		for project, hours in [('one/reopt_mg0', [47, 47, 48]), ('two/reopt_mg1', [48, 48, 47])]:
+			(self.root / project / 'resultsResilience.json').write_text(json.dumps(
+				dict(resilience_by_time_step=hours + [48] * 8757)))
+		results = {row[1]: row[5] for row in self.export() if row[0] == '2017 · 48 h'}
+		self.assertEqual(results, {'Both meet target': '8757', 'Baseline only': '1', 'Alternative only': '1',
+			'Neither meets target': '1'})
+		self.assertEqual(self.export('changed-starts')[1:], [
+			['2', '2017-01-01 01:00', '48', 'Misses', 'Meets'],
+			['3', '2017-01-01 02:00', '48', 'Meets', 'Misses']])
+
+	def test_unmatched_or_missing_results_must_not_create_matched_hours(self):
+		def unavailable(reason):
+			url = self.url + '&download=changed-starts'
+			self.assertEqual(self.client.get(url).status_code, 409)
+			html = self.client.get(self.url).get_data(as_text=True)
+			self.assertIn(reason, html)
+			self.assertNotIn('Download changed starts', html)
+			self.assertNotIn('Both meet target', html)
+
+		unavailable('critical meters differ')
+		self.inputs('two', CRITICAL_LOADS=['0'], REOPT_INPUTS={'year': 2020})
+		unavailable('same known load year')
+		self.inputs('two', REOPT_INPUTS={})
+		unavailable('same known load year')
+		self.inputs('two', REOPT_INPUTS={'year': 2017})
+		folder = self.root / 'two/reopt_mg1'
+		(folder / 'allInputData.json').write_text('{"outageDuration":72}')
+		unavailable('common outage target')
+		(folder / 'allInputData.json').write_text('{"outageDuration":48,"year":2018}')
+		unavailable('same known load year')
+		(folder / 'resultsResilience.json').write_text('{"resilience_by_time_step":[0]}')
+		unavailable('complete hourly replays')
+
+	def test_csv_links_detect_replaced_inputs(self):
+		html = self.client.get(self.url).get_data(as_text=True)
+		version = re.search(r'revision=([a-f0-9]{64})', html)[1]
+		url = self.url + '&download=comparison&revision=' + version
+		self.assertEqual(self.client.get(url).status_code, 200)
+		self.inputs('two', LOAD_GROWTH_PERCENT=14)
+		self.assertEqual(self.client.get(url).status_code, 409)
+
+	def test_bundled_lehigh_results_including_unassigned_meters(self):
+		self.url = '/compare?baseline=lehigh1mg&alternative=lehigh4mgs'
+		root = Path(__file__).resolve().parents[1] / 'data/projects'
+		with patch.object(gui.microgridup, 'PROJ_DIR', str(root)):
+			comparison = self.export()
+			changed = self.export('changed-starts')
+		self.assertIn(['Assigned meters', '670a_residential2', 'mg0', 'Not assigned', '', ''], comparison)
+		# Cross-check exports against the independent missed-starts files.
+		misses = []
+		for name in ('lehigh1mg', 'lehigh4mgs'):
+			project = root / name
+			islands = json.loads((project / 'allInputData.json').read_text())['MICROGRIDS']
+			with (project / 'missed_starts.csv').open(newline='') as stream:
+				misses.append({int(row[1]) for row in csv.reader(stream) if row[0] in islands})
+		a, b = misses
+		self.assertEqual([int(row[5]) for row in comparison[1:] if row[5]],
+			[8760 - len(a | b), len(b - a), len(a - b), len(a & b)])
+		self.assertEqual([int(row[0]) for row in changed[1:]], sorted(a ^ b))
