@@ -1,4 +1,5 @@
 import calendar
+import csv
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
 import math
 from hashlib import sha256
@@ -94,19 +95,17 @@ def handle_unexpected_error(error):
 data_dir_blueprint = Blueprint('data_dir_blueprint', __name__, static_folder='data')
 app.register_blueprint(data_dir_blueprint)
 
-# - doc_blueprint is is needed to serve images that are in the microgridup playbook documentation
+# The playbook's relative image links resolve to /media/ beside /doc.
 doc_blueprint = Blueprint('doc_blueprint', __name__, static_folder='docs/microgridup-playbook/media')
 @doc_blueprint.route('/doc', methods=['GET'])
 def doc():
-	with (Path(microgridup.MGU_DIR) / 'docs' / 'microgridup-playbook' / 'README.md').open() as f:
-		readme = f.read()
-	regex = re.compile(r'(?<=^## Table of Contents\n\n).*(?=\n\n^## Overview)', re.MULTILINE | re.DOTALL)
-	md_with_html_toc = regex.sub('[TOC]', readme)
-	md = markdown.Markdown(extensions=['toc'])
-	html = ('<!DOCTYPE html><html lang="en"><head><style>body { width: 55em; margin: auto; }img { max-width: 55em; }'
-		'table, td { border: 1px solid black; border-collapse: collapse; }</style><meta charset="utf-8">'
-		f'<title>MicrogridUp documentation</title></head><body>{md.convert(md_with_html_toc)}</body></html>')
-	return html
+	readme = (Path(doc_blueprint.static_folder).parent / 'README.md').read_text(encoding='utf-8')
+	# The README has a hand-written contents list for GitHub. Let Markdown build
+	# the sidebar and article together so repeated headings get matching IDs.
+	readme = re.sub(r'^## Table of Contents\n.*?(?=^## )', '', readme, count=1, flags=re.M | re.S)
+	md = markdown.Markdown(extensions=['toc', 'sane_lists'], extension_configs={'toc': {'toc_depth': '2-4'}})
+	article = md.convert(readme)
+	return render_template('template_help.html', article=article, contents=md.toc)
 app.register_blueprint(doc_blueprint)
 
 users = {} # if blank then no authentication.
@@ -323,7 +322,7 @@ def get_logs(model_name):
 		return jsonify(progress.log_page(directory, request.args))
 	try:
 		with (directory / 'logs.log').open(errors='replace') as log:
-			return jsonify(logs=log.readlines())
+			return jsonify(logs=[progress.log_line(line) for line in log])
 	except FileNotFoundError:
 		return jsonify(logs=[])
 
@@ -487,6 +486,39 @@ def home():
 	projects, project_timestamps, project_descriptions = list_projects()
 	return render_template('template_home.html', projects=projects, project_timestamps=project_timestamps, project_descriptions=project_descriptions)
 
+@app.get('/compare')
+def compare_projects():
+	from microgridup_compare import compare, comparison_csv
+	names = [request.args.get(key, '') for key in ('baseline', 'alternative')]
+
+	def problem(message, status=409):
+		return render_template('template_compare.html', problem=message), status
+
+	if names[0] == names[1] or any(not re.fullmatch('[a-z0-9-]+', name) for name in names):
+		return problem('Choose two different finished projects.', 400)
+	paths = [Path(microgridup.PROJ_DIR, name) for name in names]
+	if any(path.is_symlink() or _project_status(path) != 'complete' for path in paths):
+		return problem('Both projects must have finished. Check the latest status on Home.')
+	revisions = [_input_revision(path) for path in paths]
+	try:
+		results = compare(paths, [_saved_inputs(path) for path in paths])
+	except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, csv.Error):
+		return problem('A saved study has incomplete or inconsistent results. Open each report to review the saved files.')
+	if any(not version or _input_revision(path) != version or _project_status(path) != 'complete'
+			for path, version in zip(paths, revisions)):
+		return problem('A project changed while the comparison loaded. Choose the projects again.')
+	revision = sha256(''.join(revisions).encode()).hexdigest()
+	download = request.args.get('download')
+	if download in ('comparison', 'changed-starts'):
+		if request.args.get('revision', revision) != revision:
+			return problem('A saved study changed. Reload the comparison before downloading.')
+		if download == 'changed-starts' and 'reason' in results['starts']:
+			return problem(results['starts']['reason'])
+		return app.response_class(comparison_csv(results, download), mimetype='text/csv',
+			headers={'Content-Disposition': f'attachment; filename="{download}.csv"'})
+	return render_template('template_compare.html', revision=revision, **results)
+
+
 @app.route('/healthcheck')
 def healthcheck():
     return jsonify(status="running")
@@ -547,9 +579,11 @@ def load(project):
 		return 'Project not found.', 404
 	if status == 'complete':
 		return redirect(f'/data/projects/{project}/output_final.html')
-	page = render_template('template_in_progress.html', model_name=project,
-		in_data={} if status == 'starting' else _saved_inputs(_attempt(directory)),
-		can_retry=bool(_retry_form(_attempt(directory), status)),
+	attempt = _attempt(directory)
+	inputs = {} if status == 'starting' else _saved_inputs(attempt)
+	page = render_template('template_in_progress.html', model_name=project, in_data=inputs,
+		hints=progress.failure_hints(attempt, inputs) if status == 'crashed' else [],
+		can_retry=bool(_retry_form(attempt, status)),
 		status=status, crashed=status == 'crashed', has_previous=(directory / 'output_final.html').is_file() and (status == 'starting' or _pending(directory).is_dir()))
 	return (page, 409) if status == 'incomplete' else page
 
@@ -566,7 +600,7 @@ def check_status(project):
 		attempt = _attempt(Path(microgridup.PROJ_DIR, project))
 		run_id = progress.run_id(attempt)
 		if run_id:
-			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt))
+			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt), **progress.activity(attempt))
 	return jsonify(payload)
 
 

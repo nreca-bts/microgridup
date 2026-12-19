@@ -432,6 +432,21 @@
                         <div id="fuelAvailable"></div><div id="dieselFuelCostGal"></div>
                     </div>
                     <p id="fuel-summary" class="study-summary" role="status"></p>
+                    <details id="fuel-windows" hidden>
+                        <summary>Fuel for critical loads by microgrid</summary>
+                        <div tabindex="0" role="region" aria-label="Estimated diesel by microgrid">
+                            <table>
+                                <thead><tr>
+                                    <th scope="col">Microgrid</th><th scope="col">Target (h)</th><th scope="col">At peak (h)</th>
+                                    <th scope="col">Tank (gal)</th><th scope="col">Sizing (gal)</th>
+                                    <th scope="col">Highest (gal)</th><th scope="col">Margin (gal)</th>
+                                </tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <p class="hint">Sizing centers the target window on the first critical peak and keeps it within the year. Highest shows the most fuel needed across all 8,760 starts, including windows across New Year. Margin is tank inventory minus highest use.</p>
+                        <p class="hint">Diesel-only estimate at 13.1 kWh/gal for microgrids with critical demand and an existing or allowed generator. Generator capacity, dispatch, solar and storage affect actual outage coverage.</p>
+                    </details>
                     <p class="hint">Enter usable diesel inventory for existing and new generators. Preview the layout to set individual tank limits.</p>
                     <details id="tank-limits" hidden>
                         <summary>Edit tank limits by microgrid</summary>

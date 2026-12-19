@@ -4,7 +4,7 @@ Only the supervisor can signal its own child. A browser can request cancellation
 of the specific attempt it viewed, never name a process or cancel a later run.
 The CLI keeps its independent marker conventions.
 """
-import fcntl
+import json
 import multiprocessing
 from multiprocessing.connection import wait
 import os
@@ -14,6 +14,110 @@ import signal
 import time
 import traceback
 from uuid import uuid4
+
+
+# The coordinator writes one small snapshot per stage and finished island.
+# Tokens, raw exceptions and solver files stay out of the progress summary.
+STAGES = {
+	'inputs': 'Checking inputs',
+	'hosting': 'Checking hosting capacity',
+	'resources': 'Preparing renewable generation profiles',
+	'sizing': 'Sizing microgrids with REopt',
+	'circuit': 'Adding equipment to the circuit',
+	'powerflow': 'Simulating grid-connected power flow',
+	'map': 'Drawing the circuit map',
+	'control': 'Simulating island controls',
+	'outages': 'Replaying historical outages',
+	'comparisons': 'Evaluating comparison designs',
+	'report': 'Writing the report',
+}
+HINTS = {
+	'resources': 'Check the site coordinates and weather service connection, then retry the run.',
+	'memory': 'The solver process stopped unexpectedly. Check available memory before retrying.',
+	'baseline': 'REopt could not compare the existing system and proposed design. Check existing generation and outage duration. This does not establish infeasibility.',
+	'timeout': 'The solver reached its time limit without a usable result. Review Maximum REopt Run-time under Simulation settings.',
+	'fuel': 'Check the diesel inventory and any tank limit for this microgrid against the outage duration.',
+	'battery': 'Check battery power, energy limits and minimum state of charge for this microgrid.',
+	'result': 'The saved dispatch did not pass verification. Review the first failed check in the log before retrying.',
+	'design': 'Check the selected critical loads, outage duration, fuel and equipment limits. See the log for the solver message.',
+	'worker': 'Check the log for the failed step before retrying this microgrid.',
+}
+
+
+def solver_issue(error):
+	"""Match known failures only. A failed solve alone says nothing about feasibility."""
+	message = str(error).lower()
+	if any(key in message for key in ('pvwatts', 'wind toolkit', 'resource data', 'pirateweather', 'solar dataset')):
+		return 'resources'
+	if 'existing-system baseline' in message:
+		return 'baseline'
+	if 'enough memory' in message or 'outofmemoryerror' in message:
+		return 'memory'
+	if 'time limit' in message or 'status timed-out' in message:
+		return 'timeout'
+	if 'generator fuel use exceeds' in message:
+		return 'fuel'
+	if 'battery' in message and 'minimum' in message:
+		return 'battery'
+	if message.startswith('unusable reopt result'):
+		return 'result'
+	return 'design'
+
+
+def record_stage(stage, **details):
+	"""Best effort, only for supervised GUI attempts in the current project."""
+	try:
+		if Path('.mgu-run').is_file():
+			tmp = Path('.mgu-stage.tmp')
+			tmp.write_text(json.dumps(dict(stage=stage, **details)))
+			tmp.replace('.mgu-stage')
+	except OSError:
+		pass  # A missing status update must never change the analysis.
+
+
+def _snapshot(directory):
+	try:
+		value = json.loads((directory / '.mgu-stage').read_text())
+		if isinstance(value, dict) and isinstance(value.get('stage'), str):
+			return value
+	except (OSError, ValueError):
+		pass
+	return {}
+
+
+def activity(directory):
+	"""Ages are server-relative so refreshing or changing the client clock is harmless."""
+	state = _snapshot(directory)
+	label = STAGES.get(state.get('stage'), 'Starting analysis')
+	finished, total = state.get('finished'), state.get('total')
+	if state.get('stage') == 'sizing' and type(finished) is int and type(total) is int and 0 <= finished <= total:
+		label += f' · {finished} of {total} jobs finished'
+	try:
+		started = (directory / '.mgu-run').stat().st_mtime
+	except OSError:
+		return {}  # The supervisor finished between polls.
+	now = time.time()
+	data = dict(stage=label, elapsed_seconds=max(0, int(now - started)))
+	try:
+		updated = (directory / 'logs.log').stat().st_mtime
+		if updated >= started:
+			data['log_age_seconds'] = max(0, int(now - updated))
+	except OSError:
+		pass
+	return data
+
+
+def failure_hints(directory, inputs):
+	"""Only report failures from this attempt and islands listed in its saved inputs."""
+	state = _snapshot(directory)
+	if state.get('stage') == 'resources':
+		return [('Site', HINTS['resources'])]
+	issues = state.get('issues')
+	islands = inputs.get('MICROGRIDS')
+	if not isinstance(issues, dict) or not isinstance(islands, dict):
+		return []
+	return [(name, HINTS[code]) for name, code in issues.items()
+		if name in islands and isinstance(code, str) and code in HINTS]
 
 
 def _solver(directory, target, data):
@@ -50,7 +154,7 @@ def _stop(process):
 def clear_markers(directory):
 	"""Reset a previous attempt only under the caller's exclusive project lock."""
 	directory = Path(directory)
-	for name in ('.mgu-run', '0cancelled.txt', '0interrupted.txt', '0running.txt', '0crashed.txt'):
+	for name in ('.mgu-run', '.mgu-stage', '.mgu-stage.tmp', '0cancelled.txt', '0interrupted.txt', '0running.txt', '0crashed.txt'):
 		(directory / name).unlink(missing_ok=True)
 	for request in directory.glob('.cancel-*'):
 		if re.fullmatch(r'\.cancel-[0-9a-f]{32}', request.name):
@@ -60,6 +164,7 @@ def clear_markers(directory):
 def supervise(directory, target, data):
 	"""Run target(data) in a fresh attempt directory under the GUI project lock."""
 	directory = Path(directory)
+	import fcntl
 	token = uuid4().hex
 	marker = directory / '.mgu-run'
 	requested = directory / f'.cancel-{token}'
@@ -111,6 +216,7 @@ def supervise(directory, target, data):
 
 def run_id(directory):
 	"""Report a cancellable attempt only while its owner holds the lock."""
+	import fcntl
 	try:
 		with (Path(directory) / '.mgu-run').open() as lock:
 			try:
@@ -149,6 +255,11 @@ def cancel(directory, token):
 	return {'status': 'cancelling'}, 202
 
 
+def log_line(line):
+	# Weather services sometimes include the request URL in an error.
+	return re.sub(r'(?i)(\bapi_key=)[^&"\s]+', r'\1[redacted]', line)
+
+
 def log_page(directory, args):
 	"""Return new lines using a byte offset. Restart if a log was replaced or truncated."""
 	try:
@@ -162,7 +273,7 @@ def log_page(directory, args):
 			reset = args.get('file_id') != identity or position > stat.st_size
 			if not reset:
 				log.seek(position)
-			lines = [line.decode('utf-8', errors='replace') for line in log]
+			lines = [log_line(line.decode('utf-8', errors='replace')) for line in log]
 			return dict(logs=lines, offset=log.tell(), file_id=identity, reset=reset)
 	except FileNotFoundError:
 		return dict(logs=[], offset=0, file_id='', reset=True)

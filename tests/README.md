@@ -25,6 +25,8 @@ The saved runs used Julia 1.10.10 and REopt.jl 0.59.2 with the same saved Lehigh
 
 For changes to optimization, solver integration or engineering calculations, include `[full-ci]` in the PR title when opening it or pushing an update. Changing the title alone does not start a run. Manual **build-and-test** runs also run both scenario groups. Every upstream push to `main` starts the full suite on the exact image before publication, including live REopt, all six backend runs and the container health check. A newer push cancels the previous build. See [release instructions](../docs/deployment.md) for the two manual release options.
 
+The main release job runs Lehigh and Mackelroy in separate containers from the same image ID. The job waits for both groups and reports their individual and combined times. To reproduce this step on a Linux Docker host, build `mguim` and run `bash .github/scripts/test-backend.sh`. Hosts with less than 8 GiB of RAM run all six cases serially. Full PR and manual jobs still use separate runners.
+
 Use a fresh container for each command below. These tests write project outputs, and some use the same sample projects. The design and full backend checks run Julia and REopt and may require external data services.
 
 ```sh

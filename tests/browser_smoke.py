@@ -12,6 +12,7 @@ import time
 from playwright.sync_api import expect, sync_playwright
 
 from tests.browser_drafts import saved_drafts
+from tests.browser_help import help_page
 from tests.editor_check import editor_check
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -307,10 +308,22 @@ def start_and_cancel(page, name):
 
 
 def duplicate_edit_results(page):
+	from tests.browser_report_links import report_links
+	report_links(page)
 	page.goto('/')
 	expect(page.locator('[data-project=lehigh1mg] .status')).to_contain_text('Finished')
 	page.once('dialog', lambda dialog: dialog.accept('copy'))
 	page.get_by_role('button', name='Duplicate lehigh1mg').click()
+	page.get_by_role('button', name='Compare projects').click()
+	page.get_by_label('Baseline').select_option('lehigh1mg')
+	alternative = page.get_by_label('Alternative')
+	expect(alternative.locator('option[value=lehigh1mg]')).to_have_attribute('disabled', '')
+	alternative.select_option('copy')
+	page.get_by_role('button', name='Compare', exact=True).click()
+	# A duplicate must meet the same outage target for the same number of starts.
+	expect(page.get_by_role('row', name='Starts meeting target').get_by_role('cell').last).to_have_text('0')
+	from tests.browser_compare import comparison_downloads
+	comparison_downloads(page)
 	page.get_by_role('link', name='copy', exact=True).click()
 	page.wait_for_url('**/projects/copy/output_final.html')
 	frame = page.frame_locator('section[data-content=Overview] iframe')
@@ -321,11 +334,14 @@ def duplicate_edit_results(page):
 	widths = frame.locator('.plotly-graph-div').first.evaluate("""chart => {
 		const width = () => chart.querySelector('.main-svg').getBoundingClientRect().width;
 		const screen = width();
+		const closed = [...document.querySelectorAll("details:not([open])")];
 		window.dispatchEvent(new Event('beforeprint'));
 		const paper = width();
+		const shown = closed.every(section => section.open);
 		window.dispatchEvent(new Event('afterprint'));
-		return [screen, paper, width()];
+		return [screen, paper, width(), shown, closed.every(section => !section.open)];
 	}""")
+	assert all(widths[3:]), widths
 	assert 0 < widths[1] <= 688 < widths[0] == widths[2], widths
 	# Interconnection is a stack of six frames. Test both the first visit
 	# (deferred frames) and a return visit to a different chart.
@@ -396,7 +412,7 @@ def smoke(base):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (editor_check, editor_startup, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
+		for check in (editor_check, editor_startup, help_page, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())

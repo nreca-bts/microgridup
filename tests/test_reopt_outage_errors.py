@@ -75,7 +75,7 @@ class OutageErrorTests(unittest.TestCase):
 	def test_other_project_failure_does_not_label_timed_out_result_infeasible(self):
 		self.save('results', {'status': 'timed-out'})
 		(self.folder / 'criticalLoadShape.csv').write_text('25\n20\n')
-		with self.assertRaisesRegex(design.ReoptRunError, 'allOutputData'):
+		with self.assertRaisesRegex(design.ReoptRunError, 'time limit.*allOutputData'):
 			design._raise_for_failed_reopt_run(str(self.folder))
 		text = self.report('east')
 		self.assertNotIn('Power bound exceeded', text)

@@ -37,7 +37,7 @@ const kwhPerGallon = 13.105;
 export function fuelHours(demand, allocation, overrides, defaults) {
     if (allocation.over) return [];
     const estimates = [];
-    for (const {name, peakKw, existing} of demand) {
+    for (const {name, peakKw, existing, duration, sizingKwh, highestKwh} of demand) {
         const settings = overrides[name]?.reopt_inputs;
         if (!settings || !Number.isFinite(peakKw) || peakKw <= 0) continue;
         const enabled = settings.fossil ?? defaults.fossil;
@@ -45,21 +45,49 @@ export function fuelHours(demand, allocation, overrides, defaults) {
         if (!existing && !(enabled && maximum > 0)) continue;
         const gallons = settings.fuelAvailable ?? allocation.share;
         const hours = gallons * kwhPerGallon / peakKw;
-        if (Number.isFinite(hours) && hours >= 0) estimates.push({name, peakKw, hours});
+        if (!Number.isFinite(hours) || hours < 0) continue;
+        const estimate = {name, peakKw, hours};
+        if (duration && Number.isFinite(highestKwh) && Number.isFinite(sizingKwh)) {
+            const highest = highestKwh / kwhPerGallon;
+            estimate.window = {duration, gallons, sizing: sizingKwh / kwhPerGallon, highest, margin: gallons - highest};
+        }
+        estimates.push(estimate);
     }
     return estimates;
 }
 
+const format = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
+const display = n => n > 0 && n < 0.1 ? '<0.1' : format.format(n);
+
 function fuelAdvice(estimates) {
     if (!estimates.length) return '';
-    const format = n => n.toLocaleString('en-US', {maximumFractionDigits: 1});
-    const display = n => n > 0 && n < 0.1 ? '<0.1' : format(n);
     const describe = item => `${item.name} ≈ ${display(item.hours)} h at ${display(item.peakKw)} kW`;
     // Keep large layouts compact but always identify the shortest and longest allowances.
-    if (estimates.length > 3) estimates.sort((a, b) => a.hours - b.hours);
+    if (estimates.length > 3) estimates = estimates.slice().sort((a, b) => a.hours - b.hours);
     const values = estimates.length <= 3 ? estimates.map(describe).join(' · ')
         : [describe(estimates[0]), describe(estimates.at(-1))].join(' to ');
     return ' Diesel equivalent at constant critical peak (13.1 kWh/gal, assuming sufficient capacity) · ' + values + '.';
+}
+
+function renderFuelWindows(estimates) {
+    const details = field('fuel-windows');
+    if (!details) return; // Older saved Inputs pages have only the peak estimate.
+    const rows = estimates.filter(item => item.window);
+    details.hidden = !rows.length;
+    if (!details.open) return;
+    const body = details.querySelector('tbody');
+    body.replaceChildren();
+    for (const {name, hours, window: {duration, gallons, sizing, highest, margin}} of rows) {
+        const tr = body.insertRow();
+        const label = document.createElement('th');
+        label.scope = 'row';
+        label.textContent = name;
+        tr.append(label);
+        const balance = Math.abs(margin) < 1e-9 ? '0' : (margin < 0 ? '−' : '+') + display(Math.abs(margin));
+        for (const text of [duration, display(hours), display(gallons), display(sizing), display(highest), balance]) {
+            tr.insertCell().textContent = text;
+        }
+    }
 }
 
 function overrideLines(overrides) {
@@ -201,6 +229,7 @@ export function initializeStudyEditor() {
         limit.setCustomValidity(invalid ? summary : '');
         const estimates = invalid || tankError || overridePanel.querySelector('.caution') ? []
             : fuelHours(demand, allocation, overrides, {fossil: field('fossil').checked, dieselMax: Number(value('dieselMax'))});
+        renderFuelWindows(estimates);
         const excessive = estimates.some(item => item.hours > 8760);
         const message = summary + fuelAdvice(estimates) + (excessive ? ' Check tank limits. Fuel exceeds a year at critical peak.' : '');
         if (output.textContent !== message) output.textContent = message;
@@ -212,6 +241,7 @@ export function initializeStudyEditor() {
         credit.hidden = value('solarCanExport') !== 'true' && !credit.querySelector('.caution');
         review(message, overrides);
     }
+    field('fuel-windows')?.addEventListener('toggle', update);
     // 'change' bubbles after the parameter editor has committed a new limit.
     document.addEventListener('change', update);
     document.addEventListener('partitionschanged', update);

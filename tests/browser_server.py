@@ -29,6 +29,7 @@ def _saved_report(projects):
 	inputs = json.loads((project / 'allInputData.json').read_text())
 	templates = Environment(loader=FileSystemLoader(ROOT / 'templates'))
 	for pattern in ('mg_add_cost_*.csv', 'ultimate_rep_*.csv', 'reopt_mg0/*.json', 'reopt_mg0/*.csv',
+			'reopt_mg0/cleanMicrogridDesign.html',
 			'timeseries_*.csv.plot.html', 'hosting_capacity/traditionalGraph*.html', 'plotly-*.min.js'):
 		for source in sample.glob(pattern):
 			target = project / source.relative_to(sample)

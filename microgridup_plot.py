@@ -47,3 +47,19 @@ def style_chart(fig):
 	)
 	fig.update_xaxes(automargin=True, gridcolor='#ebeeec', zerolinecolor='#b6bfba')
 	fig.update_yaxes(automargin=True, gridcolor='#e2e7e4', zerolinecolor='#a8b4ad')
+
+	# Keep financial and capacity tooltips readable even on narrow plots. Use
+	# the report's units and four-place rating precision, without padding zeros.
+	axis = fig.layout.yaxis
+	if axis.tickprefix == '$':
+		value = '%{y:$,.2f}'
+	elif axis.ticksuffix in (' kW', ' kWh'):
+		value = '%{y:,.4~f}' + axis.ticksuffix
+	else:
+		return
+	for trace in fig.select_traces(selector=dict(type='bar')):
+		if trace.hovertemplate is None:
+			label = '%{fullData.name}'
+			if trace.name in ('Existing Storage (kWh)', 'New Storage (kWh)'):
+				label = trace.name.removesuffix(' (kWh)')
+			trace.hovertemplate = '%{x}<br>' + label + ' · ' + value + '<extra></extra>'

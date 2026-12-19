@@ -430,6 +430,16 @@ MicrogridUP:
 
 - Run complex scenarios overnight.
 
+Open the project to see the current stage, elapsed time and time since
+the last log entry. During sizing, the counter includes finished REopt
+jobs even if a job failed. A quiet log can be normal during a long solve.
+On a rerun, **Last successful report** opens the previous results in a
+separate tab. The new report replaces those results only on success.
+
+After a failed solve, look above the log for checks specific to the
+affected microgrid. Choose **Retry latest attempt** when available to
+review the saved inputs and correct the settings before submitting.
+
 ### Working with Projects
 
 When opening MicrogridUP, you should see the Home screen below.
@@ -451,6 +461,23 @@ From the Home screen you can:
 
 - View the output of an existing project by clicking its title. See
   [Outputs](#outputs) for more information.
+
+- Choose **Compare projects** when two or more projects have finished.
+  Pick a baseline and an alternative, then click **Compare**. The change
+  column subtracts the baseline from the alternative. Check any differences
+  in loads, fuel, targets and other assumptions before attributing a change
+  to the design. Open **What changed between projects?** for meter and
+  equipment assignments, island settings, costs and overrides. Islands
+  match by name. **Download comparison (CSV)** exports the results and
+  differences. If both designs have a complete hourly replay, the same
+  load year, assigned critical meters, adjusted hourly critical readings
+  and one common outage target,
+  **Outage starts** counts the hours when both, one or neither meets
+  the target. **Download changed starts (CSV)** lists starts when only
+  one design succeeds. If the targets or hourly critical demands differ,
+  each design keeps its own result. The comparison explains the mismatch
+  and omits the change in coverage and the changed-starts export.
+  Both reports stay intact and no models run.
 
 - Duplicate, edit, or delete an existing project.
 
@@ -682,7 +709,13 @@ Specifications](#microgrid-specifications) for the other defaults.
 The diesel hours estimate divides the allocated gallons times 13.1 kWh/gal
 by that island’s peak critical kW. It assumes enough generator capacity and
 constant output. It does not model dispatch, storage or renewable generation.
-See **Critical load coverage** in the finished report for outage replay.
+Expand **Fuel for critical loads by microgrid** to see the gallons needed
+at the same conversion rate for two windows. The sizing window contains
+the peak. The highest consumption window uses the most energy across
+all possible starts, including windows that continue into January.
+The margin compares the tank allocation with this larger requirement.
+These screening estimates cannot establish outage survival. See
+**Critical load coverage** in the finished report for outage replay.
 
 #### Step 5. Review and run
 
@@ -712,6 +745,15 @@ Interconnection, Control, Microgrids, Files, and Inputs—and most output
 tabs include graphs or images. Where relevant, tabular outputs are also
 included for easy export to other tools such as Microsoft Excel.
 
+Open a tab or individual microgrid and copy the address to share that
+view with someone who can access the project. Back and Forward revisit
+earlier tabs. A link to a missing island opens Overview.
+
+In Overview, expand **Equipment procurement** to compare existing
+equipment, new purchases and total capacity in service. Replacing a
+battery can retire existing capacity. Print includes the expanded details
+and restores the interactive view afterward.
+
 ### Rerunning a design
 
 MicrogridUP preserves uploaded readings in `loads_original.csv`. Each run
@@ -727,6 +769,10 @@ to add the saved profile to those readings.
 
 The Overview tab provides results of the full design with the following
 outputs:
+
+- Open **What drove these results?** to inspect zero hosting capacity,
+  no new generation, negative NPV or missed outage targets when present.
+  Use **Refresh report** on Home to update an older Overview from saved results.
 
 - Financial Summary shows capital costs and net present value (NPV) for
   each island. Each REopt run uses the island's assigned meters for normal

@@ -61,13 +61,30 @@ export function meterDemand(loads, selected, growth = 0, specific = {}, addition
 
 // First coincident peak and a complete window, including at year boundaries.
 // REopt applies this rule independently to each island's critical load.
+function sizingEnergy({hours, peak}, duration) {
+    const start = Math.min(hours.length - duration, Math.max(0, peak - Math.floor(duration / 2)));
+    return hours.subarray(start, start + duration).reduce((a, b) => a + b, 0);
+}
+
 export function criticalWindow(loads, selected, duration, growth = 0, specific = {}, additional) {
     if (!Number.isInteger(duration) || duration < 1 || duration > 8760) return null;
     const data = meterDemand(loads, selected, growth, specific, additional);
-    if (!data) return null;
-    const {hours, peak} = data;
-    const start = Math.min(hours.length - duration, Math.max(0, peak - Math.floor(duration / 2)));
-    return {peakKw: hours[peak], kwh: hours.subarray(start, start + duration).reduce((a, b) => a + b, 0)};
+    return data && {peakKw: data.peakKw, kwh: sizingEnergy(data, duration)};
+}
+
+// A sustained load can consume more fuel than the window around peak kW.
+// Test every start, wrapping at New Year as in the hourly outage replay.
+function energyWindows(data, duration) {
+    if (!data || !Number.isInteger(duration) || duration < 1 || duration > data.hours.length) return null;
+    const {hours} = data;
+    const sizingKwh = sizingEnergy(data, duration);
+    let sum = hours.subarray(0, duration).reduce((a, b) => a + b, 0);
+    let highestKwh = Math.max(sum, sizingKwh);
+    for (let start = 1; start < hours.length; start++) {
+        sum += hours[(start + duration - 1) % hours.length] - hours[start - 1];
+        highestKwh = Math.max(highestKwh, sum);
+    }
+    return Number.isFinite(highestKwh) ? {duration, sizingKwh, highestKwh} : null;
 }
 
 // Include all loads inside each boundary, even those shed during the outage.
@@ -170,7 +187,7 @@ function activeLayout(saved) {
     return old && old.style.display !== 'none' ? saved : window.previewedMicrogrids;
 }
 
-export function islandDemand(islands, loads, selected, growth, specific, ratings, additional) {
+export function islandDemand(islands, loads, selected, growth, specific, ratings, additional, targets) {
     const critical = new Set(selected.map(meterKey));
     const generators = new Set(ratings.filter(asset => asset.type === 'generator' && asset.kw > 0)
         .map(asset => meterKey(asset.name)));
@@ -178,7 +195,8 @@ export function islandDemand(islands, loads, selected, growth, specific, ratings
         const members = island.loads.filter(load => critical.has(meterKey(load)));
         const demand = meterDemand(loads, members, growth, specific, additional);
         const existing = island.gen_obs_existing?.some(id => generators.has(meterKey(id))) ?? false;
-        return {name, peakKw: demand?.peakKw, existing};
+        const duration = targets?.overrides?.[name]?.reopt_inputs?.outageDuration ?? targets?.duration;
+        return {name, peakKw: demand?.peakKw, existing, ...energyWindows(demand, duration)};
     });
 }
 
@@ -242,10 +260,13 @@ export function initializeStudySummary(inData, fetchProject = fetch) {
             describeMeters(loads, names, site, problem, additional);
             drawDuration(site);
             describeDemand(loads, names, selected, growth, specific, problem, additional);
-            // Recalculate these only when the layout or demand changes, not on every tank edit.
+            // Recalculate windows on changes to layout, demand or targets. Tank edits reuse them.
             const layout = activeLayout(inData.MICROGRIDS);
             const detail = site && names && layout
-                ? islandDemand(layout, loads, selected, growth, specific, window.circuitInventory?.ratings ?? [], additional) : [];
+                ? islandDemand(layout, loads, selected, growth, specific, window.circuitInventory?.ratings ?? [], additional, {
+                    duration: Number(byId('outageDuration').value),
+                    overrides: window.reoptParametersModel.getExportData()
+                }) : [];
             document.dispatchEvent(new CustomEvent('islanddemand', {detail}));
         });
     }
@@ -306,7 +327,12 @@ export function initializeStudySummary(inData, fetchProject = fetch) {
         byId(id).addEventListener('input', refreshCosts);
         byId(id).addEventListener('change', refreshCosts);
     }
-    new MutationObserver(refreshCosts).observe(byId('reoptParametersMVC'), {childList: true, subtree: true});
+    const overrides = byId('reoptParametersMVC');
+    overrides.addEventListener('change', refreshDemand);
+    new MutationObserver(() => {
+        refreshCosts();
+        refreshDemand();
+    }).observe(overrides, {childList: true, subtree: true});
     refreshDemand();
     refreshCosts();
 }

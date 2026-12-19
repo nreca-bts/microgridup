@@ -33,8 +33,10 @@ nav.js-nav--topNav a {
     text-decoration: none;
 }
 nav.js-nav--topNav a:hover { text-decoration: underline; }
-nav.js-nav--topNav span.span--sectionTitle { font-size: clamp(1.05rem, 3.1vw, 1.65rem); }
-nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: 1.1rem; }
+nav.js-nav--topNav > a,
+nav.js-nav--topNav span.span--sectionTitle {
+    font: normal clamp(1.05rem, 3.1vw, 1.65rem)/1.2 Arial, sans-serif;
+}
 .js-nav--topNav svg { width: 1.55rem; height: 1.55rem; }
 header + main { padding-top: var(--topNavHeight); }
 :focus-visible {
@@ -43,7 +45,6 @@ header + main { padding-top: var(--topNavHeight); }
 }
 header :focus-visible { outline-color: white; }
 @media (max-width: 400px) {
-    nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: .95rem; }
     nav.js-nav--topNav svg { display: none; }
 }
 
@@ -61,7 +62,16 @@ header :focus-visible { outline-color: white; }
     margin-bottom: 1.25rem;
 }
 #sorting-control label { display: flex; align-items: center; gap: .5rem; }
-#sorting-control :is(input, select, .new-project) {
+#compare-form:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: .75rem;
+    margin-bottom: 1.25rem;
+}
+#compare-form label { display: grid; gap: .25rem; max-width: 100%; }
+#compare-form select { max-width: 100%; min-width: 0; }
+#sorting-control :is(input, select, button, .new-project), #compare-form :is(select, button) {
     font: inherit;
     min-height: 2.5rem;
     padding: .45rem .8rem;
@@ -70,6 +80,8 @@ header :focus-visible { outline-color: white; }
     color: inherit;
     background: white;
 }
+#sorting-control button, #compare-form button { cursor: pointer; color: var(--green); }
+#sorting-control button:hover, #compare-form button:hover { border-color: var(--green); }
 #sorting-control .new-project {
     border-color: transparent;
     background: seagreen;
@@ -345,6 +357,28 @@ main > .step {
 }
 .step .summary-warning { border-color: #a76610; background: #fff1d4; }
 #run-summary { white-space: pre-line; }
+#fuel-windows > div { overflow-x: auto; }
+#fuel-windows table {
+    border-collapse: collapse;
+    font-size: .9rem;
+    font-variant-numeric: tabular-nums;
+}
+#fuel-windows :is(th, td) {
+    border-bottom: 1px solid var(--rule);
+    padding: .25rem .6rem;
+    text-align: right;
+    white-space: nowrap;
+}
+#fuel-windows th:first-child {
+    position: sticky;
+    left: 0;
+    background: white;
+    text-align: left;
+    padding-left: 0;
+    max-width: 10rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 .step .step-status { font-size: .875rem; font-weight: normal; color: #8b4910; margin-left: .5rem; }
 .step .step-status.ready, #project-next { color: var(--green); }
 .step .next-action { margin: 0; }

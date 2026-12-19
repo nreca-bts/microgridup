@@ -1,14 +1,14 @@
 name: Deploy MicrogridUP
-run-name: MicrogridUP ${{ inputs.operation }} · ${{ github.sha }}
+run-name: MicrogridUP ${{ inputs.operation }} · dispatched from ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Deploy the tested main image, check the current service, or restore the previous image
+        description: Deploy requires this main commit to pass. Deploy latest successful build can use an earlier main image.
         type: choice
         required: true
         default: check
-        options: [check, deploy, rollback]
+        options: [check, deploy, rollback, deploy latest successful build]
 
 permissions: {}
 concurrency:

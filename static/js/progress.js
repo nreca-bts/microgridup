@@ -86,6 +86,20 @@ export function monitorRun(project, view, request = requestJson, schedule = setT
     return poll();
 }
 
+function duration(seconds) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor(seconds / 60) % 60;
+    if (h > 0) return h + 'h ' + m + 'm';
+    return (m > 0 ? m + 'm ' : '') + seconds % 60 + 's';
+}
+
+export function runTiming({elapsed_seconds: elapsed, log_age_seconds: age}) {
+    if (!Number.isInteger(elapsed) || elapsed < 0) return '';
+    const activity = Number.isInteger(age) && age >= 0
+        ? ' · Last log entry ' + (age < 5 ? 'just now' : duration(age) + ' ago') : '';
+    return duration(elapsed) + ' elapsed' + activity;
+}
+
 export function showProgress(project, hasInputs, initialStatus) {
     const byId = id => document.getElementById(id);
     const cancel = byId('cancel-run');
@@ -104,12 +118,15 @@ export function showProgress(project, hasInputs, initialStatus) {
             const stopping = state.status === 'cancelling';
             cancel.hidden = !state.run_id;
             cancel.disabled = stopping;
-            header.textContent = stopping ? 'Cancelling run…' : 'Project running. Updates appear automatically.';
+            const stage = stopping ? 'Cancelling run…' : state.stage || 'Project running. Updates appear automatically.';
+            if (header.textContent !== stage) header.textContent = stage;
+            byId('run-timing').textContent = runTiming(state);
         },
         finish(status, title, message) {
             document.title = 'MicrogridUP » ' + title;
             byId('span--sectionTitle').textContent = title;
             header.textContent = message;
+            byId('run-timing').textContent = '';
             cancel.hidden = true;
             document.querySelector('.spinner-container').hidden = true;
             byId('run-actions').hidden = status === 'missing';
