@@ -1,4 +1,5 @@
 import csv, io
+import time
 from html import escape
 import gc, os, json, datetime, traceback, re, logging, shutil, copy
 from pathlib import Path
@@ -17,6 +18,7 @@ import microgridup_design
 import microgridup_hosting_cap
 import microgridup_resilience
 import microgridup_validation
+import microgridup_study
 
 
 # - All path referencing should be done though these constants in this module
@@ -41,6 +43,7 @@ def main(data, invalidate_cache=True, open_results=False):
 	:type open_results: bool
 	:rtype: None
 	'''
+	started = time.monotonic()
 	# - Assert the data has the expected schema
 	assert isinstance(data, dict)
 	assert 'MODEL_DIR' in data
@@ -210,6 +213,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		# Build Final report
 		stats, add_cost_rows = _project_summary(mg_names_sorted)
 		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
+		microgridup_study.record_run(time.monotonic() - started)
 		_write_reports(inputs, stats, add_cost_rows, names_and_folders, central_available, economic_available, control_completed, logger)
 		if open_results:
 			os.system(f'open output_final.html')
@@ -234,8 +238,6 @@ def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_avai
 	if os.path.exists("user_warnings.txt"):
 		with open("user_warnings.txt") as myfile:
 			warnings = myfile.read()
-		if refreshed:
-			warnings = "\n".join(dict.fromkeys(warnings.splitlines()))
 	# generate a decent chart of additional generation.
 	chart_html = summary_charts(stats)
 	# Write out overview iframe
@@ -243,6 +245,9 @@ def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_avai
 		over_template = j2.Template(file.read())
 	over = over_template.render(
 		chart_html=chart_html,
+		headline=microgridup_study.headline(inputs, stats, service),
+		study=microgridup_study.details(inputs, names_and_folders),
+		warnings=microgridup_study.warnings_by_priority(warnings),
 		service=service,
 		control_completed=control_completed,
 		summary=stats,
@@ -251,7 +256,6 @@ def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_avai
 		comparison=_central_comparison(mg_names_sorted) if central_available else None,
 		economic=_economic_comparison() if economic_available else None,
 		add_cost_rows = add_cost_rows,
-		warnings = warnings,
 		now=current_time,
 		inputs=inputs, refreshed=refreshed)
 	with open('overview.html', 'w') as overfile:

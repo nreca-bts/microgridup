@@ -74,12 +74,12 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
     font-size: .9375rem;
 }
 .notes h3 { color: #75500e; font-size: 1rem; margin: 0; }
+.notes a { color: #216c40; text-underline-offset: .15em; }
 .notes ul {
-    max-height: 13rem;
-    overflow-y: auto;
     margin: .25rem 0 0;
     padding-left: 1.25rem;
 }
+.notes summary { color: #75500e; cursor: pointer; margin-top: .3rem; }
 .notes li + li { margin-top: .25rem; }
 .notes.critical { border-color: #a63629; color: #872718; background: #fff1ec; }
 .shortfall { color: #8a4310; font-weight: bold; }
@@ -87,7 +87,7 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
 @media print {
     @page { margin: 14mm; }
     body { margin: 0; color: black; font-size: 10pt; }
-    .generated button, .modebar-container { display: none; }
+    .generated button, .modebar-container, .notes summary { display: none; }
     .notes ul, .tableDiv { max-height: none; overflow: visible; }
     .tableDiv tr > :first-child, .metrics th:not(:first-child) {
         position: static;
