@@ -102,6 +102,32 @@ class WizardPowerFlowTests(unittest.TestCase):
 					self.build()
 				self.assertEqual(path.read_bytes(), saved)
 
+	def test_meter_power_factor_scales_reactive_power_with_load(self):
+		self.elements[2]['pf'] = .95
+		self.elements.append({'type': 'load', 'name': 'clinic', 'parent': 'main', 'kw': 20, 'pf': '0.80'})
+		self.solve()
+		for name, kw, pf in [('hospital', 200, .95), ('clinic', 20, .8)]:
+			with self.subTest(load=name):
+				dss.Loads.Name(name)
+				self.assertAlmostEqual(dss.Loads.PF(), pf)
+				self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), kw * math.tan(math.acos(pf)), delta=.1)
+
+	def test_legacy_load_can_override_reactive_power(self):
+		self.elements[2]['kvar'] = '37.5'
+		self.solve()
+		dss.Loads.Name('hospital')
+		self.assertAlmostEqual(dss.Loads.kvar(), 37.5)
+
+	def test_invalid_reactive_power_leaves_previous_circuit_intact(self):
+		path = self.build()
+		saved = path.read_bytes()
+		for values in [{'pf': v} for v in [0, -1.01, 1.01, 'nan', None, True, 'bad']] + [
+				{'kvar': 'inf'}, {'kvar': 'NaN'}, {'pf': .95, 'kvar': 30}]:
+			with self.subTest(values=values), patch.dict(self.elements[2], values):
+				with self.assertRaisesRegex(ValueError, 'hospital'):
+					self.build()
+				self.assertEqual(path.read_bytes(), saved)
+
 	def test_each_feeder_uses_its_own_substation_voltage(self):
 		# A saved circuit may list children before their parents.
 		self.elements.extend([

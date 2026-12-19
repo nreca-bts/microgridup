@@ -89,7 +89,7 @@ def test_browser_gui():
         driver.find_element(By.ID, 'previewPartitionsButton').click()
         _wait_for(driver, lambda d: d.find_elements(By.ID, 'previewIframe'))
 
-        # - 'solar', 'battery' and 'fossil' are checked by default when loading in static/lehigh_3mg_inputs.json, so only make sure of it
+        # - 'solar', 'battery' and 'fossil' are checked by default when loading in static/project_defaults.json, so only make sure of it
         technologies = ['solar', 'battery', 'fossil']
         for tech in technologies:
             checkbox = driver.find_element(By.NAME, f'{tech}')
@@ -146,6 +146,8 @@ def _build_circuit_manually(driver, elements):
     :rtype: None
     '''
     driver.find_element(By.ID, 'wizard').click()
+    driver.find_element(By.ID, 'latitude').send_keys('39.7817')
+    driver.find_element(By.ID, 'longitude').send_keys('-89.6501')
     # - JavaScript shortcut. Removing a substation also removes everything below it, and the circuit builder stores a parent with its namespace
     driver.execute_script('''
         for (const e of window.circuitModel.getElements(e => e.getProperty('type') === 'substation')) {
@@ -180,6 +182,7 @@ def _choose_outage_locations(driver, lines):
     :type lines: list
     :rtype: None
     '''
+    driver.find_element(By.CSS_SELECTOR, '#backupForm summary').click()
     select = Select(driver.find_element(By.ID, 'outageLocationSelect'))
     listed_lines = [option.text for option in select.options]
     if len(lines) == 1 and lines[0] in listed_lines:

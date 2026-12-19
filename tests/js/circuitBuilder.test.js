@@ -18,6 +18,17 @@ describe('Wizard load ratings', () => {
         assert.equal('kvar' in library || 'pf' in library, false);
     });
 
+    it('keeps refreshed hourly data and edits out of the saved circuit reused by Run', () => {
+        for (const rating of [{pf: 0.95}, {kvar: 12}]) {
+            const saved = {...library, ...rating};
+            const edited = CircuitElement.fromSaved(saved);
+            edited.setProperty('loadProfile', [10, 35]);
+            edited.setProperty('pf', 0.8);
+            assert.deepEqual(saved, {...library, ...rating});
+            assert.deepEqual(wizardProperties([edited]), [{...library, pf: 0.8}]);
+        }
+    });
+
     it('saves exactly one rating, including a measured zero, across edits and drafts', () => {
         const load = new CircuitElement(library);
         for (const [unit, value] of [['kvar', 12], ['pf', -0.8], ['kvar', 0], ['pf', 1]]) {

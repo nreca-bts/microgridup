@@ -3087,6 +3087,26 @@ def relay_cost(value, key):
 	return cost
 
 
+def site_fuel_share(data):
+	"""Reserve explicit tank limits first. Split the rest between the other islands."""
+	budget = _input_number(data['SITE_FUEL_GAL'])
+	if not 0 <= budget < math.inf:
+		raise ValueError('Enter a finite, nonnegative site fuel limit in gallons.')
+	limits = []
+	for name, island in data['MICROGRIDS'].items():
+		settings = island.get('parameter_overrides', {}).get('reopt_inputs', {})
+		if 'fuelAvailable' in settings:
+			gallons = _input_number(settings['fuelAvailable'])
+			if not 0 <= gallons < math.inf:
+				raise ValueError(f'Enter a finite, nonnegative fuel limit for {name}.')
+			limits.append(gallons)
+	assigned = sum(limits)
+	if assigned > budget and not math.isclose(assigned, budget, rel_tol=1e-12):
+		raise ValueError(f'Microgrid fuel limits total {assigned:g} gal, above the site limit of {budget:g} gal.')
+	count = len(data['MICROGRIDS']) - len(limits)
+	return max(0, budget - assigned) / count if count else 0
+
+
 def _check_design_settings(data):
 	"""Catch infeasible limits and invalid costs before the independent solves start."""
 	problems = []

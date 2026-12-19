@@ -961,6 +961,20 @@ def _load_phase_counts(dss_filename):
 	return counts
 
 
+def service_requirements(dss_filename, elements=()):
+	"""Share fixed island costs and per-load (AMI disconnects, relays) between preview and report."""
+	counts = {name.removeprefix('load.'): (1, 0) if phases == 1 else (0, 1)
+	          for name, phases in _load_phase_counts(dss_filename).items()}
+	# A wizard load may represent several services. Saved projects encode each
+	# element as JSON, while the wizard submits the objects directly.
+	if isinstance(elements, str):
+		elements = (json.loads(item) for item in json.loads(elements))
+	for element in elements:
+		if 'singlePhaseLoadCount' in element or 'threePhaseLoadCount' in element:
+			counts[element['name'].lower()] = (int(element.get('singlePhaseLoadCount', 0)), int(element.get('threePhaseLoadCount', 0)))
+	return {'design': 100000, 'controls': 100000, 'switch': 50000, 'counts': counts}
+
+
 def _mg_add_cost(data, mg_name, dss_filename, logger):
 	'''
 	Write a costed csv of all switches and other upgrades needed to allow the microgrid to operate in islanded mode to support critical loads
@@ -984,38 +998,22 @@ def _mg_add_cost(data, mg_name, dss_filename, logger):
 	assert isinstance(mg_name, str)
 	assert isinstance(dss_filename, str)
 	assert isinstance(logger, logging.Logger)
-	SCADA_COST = 50000
-	MG_CONTROL_COST = 100000
-	MG_DESIGN_COST = 100000
+	services = service_requirements(dss_filename, data.get('jsCircuitModel', ()))
 	mg_loads = data['MICROGRIDS'][mg_name]['loads']
 	switch_name = microgridup_validation._microgrid_switch(data['MICROGRIDS'][mg_name])
 	overrides = data['MICROGRIDS'][mg_name]['parameter_overrides']
 	single_cost = float(overrides.get('singlePhaseRelayCost', data['singlePhaseRelayCost']))
 	three_cost = float(overrides.get('threePhaseRelayCost', data['threePhaseRelayCost']))
-	load_phases = _load_phase_counts(dss_filename)
-	composites = {}
-	if 'jsCircuitModel' in data:
-		for encoded in json.loads(data['jsCircuitModel']):
-			element = json.loads(encoded)
-			if 'singlePhaseLoadCount' in element or 'threePhaseLoadCount' in element:
-				composites[element['name'].lower()] = element
 	messages = set()
 	mg_cost_csv_filename = f'mg_add_cost_{mg_name}.csv'
 	with open(mg_cost_csv_filename, 'w', newline='') as outcsv:
 		writer = csv.writer(outcsv)
 		writer.writerow(['Microgrid','Location', 'Recommended Upgrade', 'Component Count', 'Cost Estimate ($)'])
-		writer.writerow([mg_name, mg_name, 'Microgrid Design', '1', MG_DESIGN_COST])
-		writer.writerow([mg_name, mg_name, 'Microgrid Controls', '1', MG_CONTROL_COST])
-		writer.writerow([mg_name, switch_name, 'SCADA disconnect switch', '1', SCADA_COST])
+		writer.writerow([mg_name, mg_name, 'Microgrid Design', '1', services['design']])
+		writer.writerow([mg_name, mg_name, 'Microgrid Controls', '1', services['controls']])
+		writer.writerow([mg_name, switch_name, 'SCADA disconnect switch', '1', services['switch']])
 		for load in mg_loads:
-			composite = composites.get(load.lower())
-			if composite is not None:
-				# The wizard may combine both service types into a single DSS load.
-				singles = int(composite.get('singlePhaseLoadCount', 0))
-				threes = int(composite.get('threePhaseLoadCount', 0))
-			else:
-				phases = load_phases[f'load.{load.lower()}']
-				singles, threes = (1, 0) if phases == 1 else (0, 1)
+			singles, threes = services['counts'][load.lower()]
 			if min(singles, threes) < 0:
 				raise ValueError(f'Negative load count for {load}.')
 			if threes:

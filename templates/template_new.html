@@ -42,7 +42,7 @@
     </header>
     {% endif %}
     <main>
-        <div id='introInfo' class='step'>
+        <section id="introInfo" class="step" data-step="1" aria-labelledby="step1-heading">
             {% if not iframe_mode %}
             <p id="project-starting" role="status">Loading project controls…</p>
             <script>
@@ -61,37 +61,15 @@
             </script>
             {% endif %}
             {% if in_data.retry_revision %}<p id="retry-note" data-revision="{{ in_data.retry_revision }}">Review the latest attempt’s saved settings and files before running again.</p>{% endif %}
-            <h3>Step 1: Input project information</h3>
+            <h3 id="step1-heading">1. Site and data</h3>
+                {% if not iframe_mode and not editing %}
+                <div class="sample-row">
+                    <button type="button" id="load-test-files" disabled>Load Lehigh test files</button>
+                    <small id="test-files-status" role="status">Quick test · 8 critical loads · 1 microgrid</small>
+                </div>
+                {% endif %}
             <form id="modelInfoForm" enctype="multipart/form-data"{% if in_data.edit_revision %} data-edit-revision="{{ in_data.edit_revision }}"{% endif %}>
-                <h5>Site and Energy Provider</h5>
-                <div id='MODEL_DIR'></div>
-                <div id='QSTS_STEPS'></div>
-                <br>
-                <div class="chunk">
-                    <label class="tooltip" for="DESCRIPTION">Description<span class="classic">Include an optional description of the project. Max 140 characters.</span></label>
-                    <textarea id="DESCRIPTION" name="DESCRIPTION" rows="1" cols="30">{{in_data.DESCRIPTION}}</textarea>
-                    <p id="characterCount" style="display:inline">0 / 140</p>
-                </div>
-                <div>
-                    <i class="fa fa-plus-square"></i>
-                    <a href="javascript:void(0)" class="toggle show">Advanced inputs</a>
-                    <div style="display:none">
-                        <div id="energyCost"></div>
-                        <div id="demandCost"></div>
-                        <div id="wholesaleCost"></div>
-                        <div id="solarCanCurtail"></div>
-                        <div id="solarCanExport"></div>
-                        <div class="chunk">
-                            <label class="tooltip" for="urdbResponseSwitch">Use Custom URDB JSON?<span class="classic">Yes replaces Energy Cost and Demand Cost with a rate pasted in URDB JSON format. Switching back to No clears the pasted rate. Exported Power Cost applies either way.</span></label>
-                            <select id="urdbResponseSwitch">
-                                <option value="false" selected>No</option>
-                                <option value="true">Yes</option>
-                            </select>
-                        </div>
-                        <div id="urdbResponse"></div>
-                    </div>
-                </div>
-                <h5>Load Profile</h5>
+                <div id="MODEL_DIR"></div>
                 {% if in_data.get('legacy_adjusted_loads') %}
                 <p>This project only saved the adjusted load data. Growth has been reset to zero.
                    {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}Reuse of the additional profile is off to avoid adding it twice.{% endif %}
@@ -101,24 +79,25 @@
                     {% if in_data.get('LOAD_CSV') %}
                         <label class="tooltip" for="LOAD_CSV_NAME">Load Data (.csv)<span class="classic">Please upload a .csv file representing the hourly load shape. See Appendix A in the help for formatting details.</span></label>
 						{% set load_path_as_list = in_data.get('LOAD_CSV').split('/') %}
-                        <input type="text" name="LOAD_CSV_NAME" value="{{ load_path_as_list[-1] }}" class="file-input" readonly>
+                        <input type="text" id="LOAD_CSV_NAME" name="LOAD_CSV_NAME" value="{{ load_path_as_list[-1] }}" class="file-input" readonly>
                         <button type="button" class="remove-btn">Remove File</button>
                     {% else %}
                         <div id='csvLoadParserInsert'></div>
                     {% endif %}
                 </div>
-                <div id="analysisYears"></div>
-                {% if not iframe_mode and not editing %}
+                <div id="year"></div>
+                <p class="hint">Use lowercase letters, digits and hyphens for the name. Supply 8,760 hourly kW readings per meter and check the load year.</p>
+                <div id="load-summary" class="study-summary" role="status"></div>
+                <details{% if in_data.DESCRIPTION %} open{% endif %}><summary>Project description</summary>
                 <div class="chunk">
-                    <button type="button" id="load-test-files" disabled>Load Lehigh test files</button>
-                    <small id="test-files-status" role="status">CSV and DSS for one microgrid</small>
+                    <label class="tooltip" for="DESCRIPTION">Description<span class="classic">Include an optional description of the project. Max 140 characters.</span></label>
+                    <textarea id="DESCRIPTION" name="DESCRIPTION" rows="1" cols="30">{{in_data.DESCRIPTION}}</textarea>
+                    <p id="characterCount" style="display:inline">0 / 140</p>
                 </div>
-                {% endif %}
-                <div>
-                    <i class="fa fa-plus-square"></i>
-                    <a href="javascript:void(0)" class="toggle show">Advanced inputs</a>
-                    <div style="display:none">
-                        <div id="year"></div>
+                </details>
+                <details{% if in_data.LOAD_GROWTH_PERCENT or in_data.LOAD_GROWTH_SPECIFIC or in_data.ADDITIONAL_LOADSHAPE_CSV %} open{% endif %}>
+                    <summary>Load growth and additional profiles</summary>
+                    <div class="field-grid">
                         <div id="LOAD_GROWTH_PERCENT"></div>
                         <div id="LOAD_GROWTH_SPECIFIC"></div>
                         <div class="chunk">
@@ -127,74 +106,37 @@
                             <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv"{% if not in_data.get('legacy_adjusted_loads') %} checked{% endif %}>
                                 Reuse additional_loadshape.csv unless replaced</label>
                             {% endif %}
-                            <input type="file" name="ADDITIONAL_LOADSHAPE" accept=".csv">
+                            <input type="file" id="ADDITIONAL_LOADSHAPE" name="ADDITIONAL_LOADSHAPE" accept=".csv">
                         </div>
                         <div class="chunk">
-                            <label class="tooltip" for="ADDITIONAL_LOADSHAPE_METER">Meter for Additional Loadshape<span class="classic">Select which meter to apply the additional loadshape to. The dropdown populates automatically based on the meters in your load CSV.</span></label>
+                            <label class="tooltip" for="additionalLoadshapeMeterSelect">Meter for Additional Loadshape<span class="classic">Select which meter to apply the additional loadshape to. The dropdown populates automatically based on the meters in your load CSV.</span></label>
                             <select name="ADDITIONAL_LOADSHAPE_METER" id="additionalLoadshapeMeterSelect">
                                 <option value="">Select a meter</option>
                             </select>
                         </div>
                     </div>
-                </div>
-                <h5>Resilience</h5>
-                <div class="chunk">
-                    <div id='outageLocationInputInsert'></div>
-                </div>
-                <div id="outageDuration"></div>
-				<div class="chunk">
-                    {% if in_data.get('OUTAGE_CSV') %}
-                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
-						{% set outages_path_as_list = in_data.get('OUTAGE_CSV').split('/') %}
-                        <input type="text" name="HISTORICAL_OUTAGES" value="{{ outages_path_as_list[-1] }}" class="file-input" readonly>
-                        <button type="button" class="remove-btn">Remove File</button>
-                    {% else %}
-                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
-                        <input type="file" name="HISTORICAL_OUTAGES" class="file-input" accept=".csv">
-                        <button type="button" class="remove-btn">Remove File</button>
-                    {% endif %}
-                </div>
-                <div>
-                    <i class="fa fa-plus-square"></i>
-                    <a href="javascript:void(0)" class="toggle show">Advanced inputs</a>
-                    <div style="display:none;">
-                        <div id='maxRuntimeSeconds'></div>
-                    </div>
-                </div>
-                <h5>Financial</h5>
-                <div id="value_of_lost_load"></div>
-                <div id="singlePhaseRelayCost"></div>
-                <div id="threePhaseRelayCost"></div>
-                <div>
-                    <i class="fa fa-plus-square"></i>
-                    <a href="javascript:void(0)" class="toggle show">Advanced inputs</a>
-                    <div style="display:none">
-                        <div id="omCostEscalator"></div>
-                        <div id='discountRate'></div>
-                    </div>
-                </div>
+                </details>
             </form>
-
-            <h3>Step 2: Specify existing circuit</h3>
-            <p>Please select your circuit creation method:</p>
-			<input type="radio" id="wizard" name="circuit" value="Creator" />
-            <label for="wizard">Build circuit manually</label><br>
-            <input type="radio" id="upload" name="circuit" value="Upload" />
-            <label for="upload">Upload circuit from file</label><br>
-
+            <h5>Existing circuit</h5>
+            <div class="circuit-choices">
+                <label><input type="radio" id="upload" name="circuit" value="Upload"> Upload circuit from file</label>
+                <label><input type="radio" id="wizard" name="circuit" value="Creator"> Build circuit manually</label>
+            </div>
 			<div id="circuitCreator" class="desc">
                 {% if in_data.get('estimated_wizard_location') %}
                 <p>The original site coordinates were not saved. Check the coordinates taken from the first circuit bus before resubmitting.</p>
                 {% endif %}
+                <p>Enter the site coordinates in decimal degrees. The starter feeder includes small existing assets. Adjust or remove them to match your site.</p>
                 <div id='latitude'></div>
                 <div id='longitude'></div>
 			</div>
             <div id="circuitUpload" class="desc" style="margin-top:10px">
+                <p>Choose the circuit and click Upload to check it. Enter coordinates only if the circuit lacks a geographic location.</p>
                 <div class="chunk">
                     <form id="upload-file" method="post" enctype="multipart/form-data">
                         {% if in_data.get('BASE_DSS') %}
                             <fieldset>
-                                <label class="tooltip" for="BASE_DSS_NAME">Circuit Definition (.dss or .zip)<span class="classic">An OpenDSS circuit file, or a .zip of the circuit's files with its master file named master.dss.</span></label>
+                                <label class="tooltip" for="circuitPostCreation">Circuit Definition (.dss or .zip)<span class="classic">An OpenDSS circuit file, or a .zip of the circuit's files with its master file named master.dss.</span></label>
 								{% set dss_path_as_list = in_data.get('BASE_DSS').split('/') %}
                                 <input id="circuitPostCreation" type="text" name="BASE_DSS_NAME" value="{{ dss_path_as_list[-1] }}" class="file-input" readonly />
                             </fieldset>
@@ -211,7 +153,7 @@
                         {% else %}
                             <fieldset>
                                 <label class="tooltip" for="BASE_DSS_NAME">Circuit Definition (.dss or .zip)<span class="classic">An OpenDSS circuit file, or a .zip of the circuit's files with its master file named master.dss.</span></label>
-                                <input name="BASE_DSS_NAME" type="file" class="file-input" accept=".dss,.zip">
+                                <input name="BASE_DSS_NAME" id="BASE_DSS_NAME" type="file" class="file-input" accept=".dss,.zip">
                             </fieldset>
                             <fieldset>
                                 <label class="tooltip" for="uploadLatitude">Latitude<span class="classic">The circuit's latitude in degrees, such as 32.4. It is needed only for a circuit file without coordinates on a real map.</span></label>
@@ -232,16 +174,44 @@
                     <ul id="importNotesList"></ul>
                 </div>
             </div>
+            <div id="circuit-summary" class="study-summary" role="status"></div>
 
-            <div id="critLoads">
-            </div>
+        </section>
 
-        </div>
-
-        <div id="partitionPreviewerContainer" class="step">
-            <h3>Step 3: Partition circuit into microgrids</h3>
+        <section class="step" data-step="2" aria-labelledby="step2-heading">
+            <h3 id="step2-heading">2. Backup requirements</h3>
+            <div id="critical-summary" class="study-summary" role="status"></div>
+            <input id="meter-filter" type="search" aria-label="Filter critical loads" placeholder="Find a meter" hidden>
+            <div id="critLoads"></div>
+            <form id="backupForm" enctype="multipart/form-data">
+                <div id="outageDuration"></div>
+                <span class="hint">Size each microgrid around its own critical peak.</span>
+                <details{% if in_data.FAULTED_LINES or in_data.OUTAGE_CSV %} open{% endif %}>
+                    <summary>Control simulation and historical outages</summary>
+                    <p class="hint">Choose a line after submitting the circuit to test all islands together. Leave it blank to run sizing without the control test. Add an outage CSV for a separate historical assessment.</p>
+                    <div class="field-grid">
+                        <div class="chunk"><div id="outageLocationInputInsert"></div></div>
+                        <div class="chunk">
+                    {% if in_data.get('OUTAGE_CSV') %}
+                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
+						{% set outages_path_as_list = in_data.get('OUTAGE_CSV').split('/') %}
+                        <input type="text" id="HISTORICAL_OUTAGES" name="HISTORICAL_OUTAGES" value="{{ outages_path_as_list[-1] }}" class="file-input" readonly>
+                        <button type="button" class="remove-btn">Remove File</button>
+                    {% else %}
+                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
+                        <input type="file" id="HISTORICAL_OUTAGES" name="HISTORICAL_OUTAGES" class="file-input" accept=".csv">
+                        <button type="button" class="remove-btn">Remove File</button>
+                    {% endif %}
+                        </div>
+                        <div id="value_of_lost_load"></div>
+                    </div>
+                </details>
+            </form>
+        </section>
+        <section id="partitionPreviewerContainer" class="step" data-step="3" aria-labelledby="step3-heading">
+            <h3 id="step3-heading">3. Microgrids</h3>
             <div id="stepThree" class="chunk">
-                <label class="tooltip" for="MG_DEF_METHOD">Microgrid Definition Method<span class="classic">Select a method by which the circuit should be partitioned into microgrids.</span></label>
+                <label class="tooltip" for="partitionMethod">Partition method<span class="classic">Select a method by which the circuit should be partitioned into microgrids.</span></label>
                 <select id="partitionMethod" name="MG_DEF_METHOD" style="margin-right:6px" disabled>
                     <option value="" disabled selected>Select method</option>
                     <option value="branch" {% if in_data.MG_DEF_METHOD == 'branch' %}selected{% endif %}>Branch</option>
@@ -249,7 +219,7 @@
                     <option value="criticalLoads" {% if in_data.MG_DEF_METHOD == 'critical_loads' %}selected{% endif %}>Critical Loads</option>
 					<option value="loadGrouping" {% if in_data.MG_DEF_METHOD == 'loadGrouping' %}selected{% endif %}>Load Grouping</option>
                     <option value="manual" {% if in_data.MG_DEF_METHOD == 'manual' %}selected{% endif %}>Manual</option>
-                </select></br>
+                </select><br>
 				<div id="branchDescription" class="partitionDescription">
 					<p>Divide circuit into microgrids at the first bus from which there are multiple feeders.</p>
 					<!-- <p>Divide circuit into microgrids at branch points.</p> Uncomment and remove this sentence when transitioning to new_nx_group_branch(). -->
@@ -288,66 +258,107 @@
                 <button id="previewPartitionsButton" type="button" disabled>Preview partitions</button>
                 <div id="partitionsPreviewDiv"></div>
             </div>
-        </div>
+            <div id="island-summary"></div>
+            <div id="cost-summary" class="study-summary"></div>
+        </section>
 
-        <div id='techSelect' class='step'>
-            <h3>Step 4: Select technologies to be used in microgrids</h3>
+        <div id="techSelect" class="step">
             <form id="techParamForm" enctype="multipart/form-data">
-                <div id='solar'></div>
-                <div id='battery'></div>
-                <div id='fossil'></div>
-                <div id='wind'></div>
-                <div id="solarDiv" style="display:none">
-                    <h5>Solar</h5>
-                    <div id='solarCost'></div>
-                    <div id="solarMax"></div>
-                    <div id="solarMin"></div>
-                    <div id='solarMacrsOptionYears'></div>
-                    <div id='solarItcPercent'></div>
-                </div>
-                <div id="batteryDiv" style="display:none">
-                    <h5>Battery</h5>
-                    <div id='batteryCapacityCost'></div>
-                    <div id='batteryCapacityMax'></div>
-                    <div id='batterySocMinFraction'></div>
-                    <div id='batteryCapacityMin'></div>
-                    <div id='batteryPowerCost'></div>
-                    <div id="batteryPowerMax"></div>
-                    <div id="batteryPowerMin"></div>
-                    <div id='batteryMacrsOptionYears'></div>
-                    <div id="batteryItcPercent"></div>
-                    <div id="batteryPowerCostReplace"></div>
-                    <div id='batteryCapacityCostReplace'></div>
-                    <div id="batteryPowerReplaceYear"></div>
-                    <div id='batteryCapacityReplaceYear'></div>
-                </div>
-                <div id=fossilDiv style="display:none">
-                    <h5>Fossil</h5>
-                    <div id='dieselGenCost'></div>
-                    <div id='dieselMax'></div>
-                    <div id='dieselMin'></div>
-                    <div id='fuelAvailable'></div>
-                    <div id='minGenLoading'></div>
-                    <div id='dieselFuelCostGal'></div>
-                    <div id='dieselCO2Factor'></div>
-                    <div id='dieselOMCostKw'></div>
-                    <div id='dieselOMCostKwh'></div>
-                    <div id='dieselOnlyRunsDuringOutage'></div>
-                    <div id='dieselMacrsOptionYears'></div>
-                </div>
-                <div id="windDiv" style="display:none">
-                    <h5>Wind</h5>
-                    <div id='windCost'></div>
-                    <div id='windMax'></div>
-                    <div id='windMin'></div>
-                    <div id='windMacrsOptionYears'></div>
-                    <div id='windItcPercent'></div>
-                </div>
-                <h3>Step 5 (Optional): Override technology parameters per-microgrid</h3>
-                <div id="reoptParametersMVC" class="chunk"></div>
-                <br>
+                <section data-step="4" aria-labelledby="step4-heading">
+                    <h3 id="step4-heading">4. Equipment and economics</h3>
+                    <h5>Allow new equipment</h5>
+                    <p class="hint">Existing equipment comes from the circuit. Check prices, incentives and site limits before running.</p>
+                    <div class="technologies">
+                        <div id="solar"></div><div id="battery"></div><div id="fossil"></div><div id="wind"></div>
+                    </div>
+                    <div id="solarDiv" class="technology" style="display:none">
+                        <div class="field-grid"><div id="solarCost"></div><div id="solarMax"></div><div id="solarItcPercent"></div></div>
+                        <details><summary>Solar minimum and depreciation</summary>
+                            <div id="solarMin"></div><div id="solarMacrsOptionYears"></div>
+                        </details>
+                    </div>
+                    <div id="batteryDiv" class="technology" style="display:none">
+                        <div class="field-grid"><div id="batteryCapacityCost"></div><div id="batteryPowerCost"></div><div id="batteryItcPercent"></div></div>
+                        <div class="field-grid"><div id="batteryCapacityMax"></div><div id="batteryPowerMax"></div></div>
+                        <details><summary>Battery minimums, reserve and replacement</summary>
+                            <div class="field-grid">
+                                <div id="batterySocMinFraction"></div>
+                                <div id="batteryCapacityMin"></div><div id="batteryPowerMin"></div><div id="batteryMacrsOptionYears"></div>
+                                <div id="batteryPowerCostReplace"></div><div id="batteryCapacityCostReplace"></div>
+                                <div id="batteryPowerReplaceYear"></div><div id="batteryCapacityReplaceYear"></div>
+                            </div>
+                        </details>
+                    </div>
+                    <div id="fossilDiv" class="technology" style="display:none">
+                        <div class="field-grid"><div id="dieselGenCost"></div><div id="dieselMax"></div><div id="dieselOnlyRunsDuringOutage"></div></div>
+                        <details><summary>Generator minimums, operations, emissions and depreciation</summary>
+                            <div class="field-grid">
+                                <div id="dieselMin"></div><div id="minGenLoading"></div><div id="dieselCO2Factor"></div>
+                                <div id="dieselOMCostKw"></div><div id="dieselOMCostKwh"></div><div id="dieselMacrsOptionYears"></div>
+                            </div>
+                        </details>
+                    </div>
+                    <div id="windDiv" class="technology" style="display:none">
+                        <div class="field-grid"><div id="windCost"></div><div id="windMax"></div><div id="windItcPercent"></div></div>
+                        <details><summary>Wind minimum and depreciation</summary>
+                            <div id="windMin"></div><div id="windMacrsOptionYears"></div>
+                        </details>
+                    </div>
+                    <h5>Generator fuel</h5>
+                    <div class="field-grid">
+                        <div class="chunk">
+                            <label for="fuelScope">Limit applies to</label>
+                            <select id="fuelScope" name="fuelScope">
+                                <option value="site"{% if in_data.SITE_FUEL_GAL is defined %} selected{% endif %}>Whole site</option>
+                                <option value="island"{% if in_data.SITE_FUEL_GAL is not defined %} selected{% endif %}>Each microgrid</option>
+                            </select>
+                        </div>
+                        <div id="fuelAvailable"></div><div id="dieselFuelCostGal"></div>
+                    </div>
+                    <p id="fuel-summary" class="study-summary" role="status"></p>
+                    <p class="hint">Enter usable diesel inventory for existing and new generators. Preview the layout to set individual tank limits.</p>
+                    <details id="tank-limits" hidden>
+                        <summary>Edit tank limits by microgrid</summary>
+                        <p class="hint">Leave a tank blank for its automatic allocation. Enter 0 for no usable fuel at that location.</p>
+                        <div class="field-grid" id="tank-fields"></div>
+                    </details>
+                    <h5>Electricity rates</h5>
+                    <div class="field-grid">
+                        <div id="energyCost"></div><div id="demandCost"></div><div id="solarCanExport"></div><div id="wholesaleCost"></div>
+                    </div>
+                    <details id="rate-options"><summary>Custom tariff and curtailment</summary>
+                        <div id="solarCanCurtail"></div>
+                        <div class="chunk">
+                            <label for="urdbResponseSwitch">Use custom URDB JSON?</label>
+                            <select id="urdbResponseSwitch">
+                                <option value="false">No</option>
+                                <option value="true">Yes</option>
+                            </select>
+                        </div>
+                        <div id="urdbResponse"></div>
+                        <p class="hint">A custom rate replaces purchase energy and demand charges. Export terms apply separately. Selecting No clears the custom rate.</p>
+                    </details>
+                    <h5>Financial assumptions</h5>
+                    <div class="field-grid"><div id="analysisYears"></div><div id="discountRate"></div></div>
+                    <details><summary>Operating cost escalation and disconnect costs</summary>
+                        <div class="field-grid"><div id="omCostEscalator"></div><div id="singlePhaseRelayCost"></div><div id="threePhaseRelayCost"></div></div>
+                    </details>
+                </section>
+                <section data-step="5" aria-labelledby="step5-heading">
+                    <h3 id="step5-heading">5. Review and run</h3>
+                    <div id="run-summary"></div>
+                    <p id="comparison-warning" role="status" class="study-summary summary-warning"></p>
+                    <details id="override-options"><summary>Per-microgrid overrides</summary>
+                        <p class="hint">Preview the layout first. Set tank limits under Generator fuel in Step 4.</p>
+                        <div id="reoptParametersMVC" class="chunk"></div>
+                    </details>
+                    <details><summary>Simulation settings</summary><div id="QSTS_STEPS"></div><div id="maxRuntimeSeconds"></div></details>
+                    {% if not iframe_mode %}
+                    <p id="project-next" role="status"></p>
+                    <button id="submitEverything" type="button" disabled>Run Project</button>
+                    {% endif %}
+                </section>
             </form>
-            <button id="submitEverything" type="button" disabled>Run Project</button>
         </div>
         <div id="loading-background"></div>
         <div id="loading-indicator">
@@ -362,10 +373,15 @@
 	import { initializeProjectInputs, toggleRemoveButton } from '/static/js/components/projectInputs.js';
 	import { initializeCircuit, chooseCircuitSource, loadSavedCircuit, showImportNotes } from '/static/js/components/projectCircuit.js';
 	import {
-		initializePartitionControls, collectPartitionParams, createPartitionWarnings, getTickedCriticalLoads,
+		initializePartitionControls, collectPartitionParams, createPartitionWarnings, getTickedCriticalLoads, updateManualCoverage,
 		METHODS_WITH_COUNTS, METHODS_THAT_ASSIGN_LOADS, describeDroppedCounts, describeMissingCounts
 	} from '/static/js/components/partitionInputs.js';
 	import { collectRunInputs } from '/static/js/components/runInputs.js';
+	import { PartitionOverrides } from '/static/js/components/partitionOverrides.js';
+	import { initializeStudySummary } from '/static/js/components/studySummary.js';
+	import { initializeStudyEditor } from '/static/js/components/studyEditor.js';
+
+	const overrides = new PartitionOverrides();
 
 	let finishDraft;
 	// The outage location widget also uses these transitions.
@@ -380,7 +396,8 @@
 			// - Every box that gets ticked sends a change event, like a tick by hand, so that the page forgets a partition preview that was made for
 			//   the old choice of critical loads. These events don't ask for the counts of microgrids. Select All asks once itself, at once, and that
 			//   also stops the timer of a tick by hand. With every box already ticked and no timer running, nothing has changed and nothing is asked
-			const unticked = [...criticalLoadsForm.querySelectorAll('input[type="checkbox"]:not(:checked)')];
+			const unticked = [...criticalLoadsForm.querySelectorAll('input[type="checkbox"]:not(:checked)')]
+				.filter(box => box.closest('label').style.display !== 'none');
 			selectingAllCriticalLoads = true;
 			unticked.forEach(checkbox => {
 				checkbox.checked = true;
@@ -390,6 +407,8 @@
 			if (unticked.length > 0 || partitionCountTimer !== null) {
 				// - The saved count of an edited project is no longer picked, because the critical loads have changed
 				window.savedMicrogridCount = null;
+				checkSavedCoverage();
+				updateManualCoverage();
 				refreshPartitionCounts();
 			}
 		});
@@ -433,11 +452,32 @@
 		}
 		document.getElementById('stepThree').style.display = 'block';
 		oldPartitionsDiv.style.display = 'none';
-		window.createReoptParametersMVC({});
+		holdOverrides(in_data.MICROGRIDS, window.circuitVersion);
 		document.getElementById('previewPartitionsButton').disabled = false;
 		document.getElementById('partitionMethod').disabled = false;
 	}
 
+
+	// Saved boundaries can still serve a changed set of critical loads.
+	// A draft restore also sends a change event, even for the original set.
+	function checkSavedCoverage() {
+		const old = document.getElementById('oldPartitionDiv');
+		if (!old || old.style.display === 'none') return;
+		const selected = getTickedCriticalLoads().map(name => name.toLowerCase());
+		const covered = new Set(Object.values(in_data.MICROGRIDS).flatMap(mg => mg.loads.map(name => name.toLowerCase())));
+		if (selected.some(name => !covered.has(name))) {
+			resetPartitionPreview();
+			return;
+		}
+		const saved = new Set(in_data.CRITICAL_LOADS.map(name => name.toLowerCase()));
+		document.getElementById('savedCoverageNote')?.remove();
+		if (selected.length === saved.size && selected.every(name => saved.has(name))) return;
+		const note = document.createElement('p');
+		note.id = 'savedCoverageNote';
+		note.setAttribute('role', 'status');
+		note.textContent = 'The map shows the saved study. Run will use these boundaries with the current critical loads from Step 2.';
+		old.prepend(note);
+	}
 
 	/** Show previously selected partitions on edit flow. */
 	async function showOldPartitions(MODEL_DIR, MICROGRIDS, CRITICAL_LOADS) {
@@ -448,6 +488,7 @@
 		document.getElementById('partitionPreviewerContainer').appendChild(oldPartitionsDiv);
 		// Restore overrides from the saved project even if the map is slow or unavailable.
 		window.createReoptParametersMVC(MICROGRIDS);
+		document.dispatchEvent(new Event('partitionschanged'));
 		// Grab a NetworkX diagram of current partition layout.
 		const data = {
 			MODEL_DIR: MODEL_DIR,
@@ -468,6 +509,7 @@
 			if (response.ok) {
 				const iframe = document.createElement('iframe');
 				iframe.id = 'oldPartitionPreview';
+				iframe.title = 'Saved microgrid boundaries';
 				iframe.src = responseJson.map_url;
 				oldPartitionsDiv.prepend(iframe);
 				// - The saved microgrids get the warnings of a new preview, listed under the map
@@ -533,7 +575,7 @@
 	function attachPartitionButtonEventHandler() {
 		async function previewPartitions() {
 			if (window.circuitIsSpecified === false) {
-				showProblem('Submit the circuit in Step 2 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
+				showProblem('Submit the circuit in Step 1 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
 				return;
 			}
 			const critLoads = getTickedCriticalLoads();
@@ -594,6 +636,7 @@
 					// Create iframe.
 					const iframe = document.createElement('iframe');
 					iframe.id = 'previewIframe';
+					iframe.title = 'Proposed microgrid boundaries';
 					iframe.src = responseJson.map_url;
 					const previewDiv = document.getElementById('partitionsPreviewDiv');
 					previewDiv.innerHTML = '';
@@ -603,12 +646,14 @@
 					if (warningsDiv) {
 						previewDiv.appendChild(warningsDiv);
 					}
-					// - Remember the microgrids on the map, because Run Project sends exactly these. Load Grouping and Manual are the exception. Run
-					//   Project sends their assignments and typed inputs again, and their microgrids in Step 5 stay the ones that Go made
-					if (!assignsLoads) {
-						window.previewedMicrogrids = responseJson.MICROGRIDS;
-						window.createReoptParametersMVC(responseJson.MICROGRIDS);
-					}
+					// Manual and Load Grouping acquire their real island names, switches
+					// and generation buses here. Run still sends their original inputs.
+					previewCircuitVersion = window.circuitVersion;
+					window.previewedMicrogrids = responseJson.MICROGRIDS;
+					window.createReoptParametersMVC(overrides.restore(previewCircuitVersion, window.previewedMicrogrids));
+					overrides.showReview();
+					updateManualCoverage();
+					document.dispatchEvent(new Event('partitionschanged'));
 				} else {
 					throw new Error(responseJson.message);
 				}
@@ -679,6 +724,13 @@
 		if (!METHODS_WITH_COUNTS.includes(method) || window.circuitIsSpecified !== true || window.filename === '') {
 			return;
 		}
+		const critLoads = getTickedCriticalLoads();
+		const status = document.getElementById('partitionCountMessage');
+		if (!critLoads.length) {
+			status.textContent = 'Choose critical loads in Step 2 to see available counts.';
+			return;
+		}
+		status.textContent = 'Checking available microgrid counts…';
 		try {
 			const response = await fetchProject('/getPartitionCounts', {
 				method: 'POST',
@@ -686,7 +738,7 @@
 					'Content-Type': 'application/json'
 				},
 				body: JSON.stringify({
-					critLoads: getTickedCriticalLoads(),
+					critLoads,
 					fileName: window.filename,
 					circuit_version: window.circuitVersion,
 					method: method,
@@ -721,6 +773,13 @@
 				+ 'seconds on this circuit. For some counts, Preview may show an error instead of the microgrids.' : '';
 			document.getElementById('partitionCountMessage').textContent = [unchecked, describeMissingCounts(responseJson.missing),
 				describeDroppedCounts(responseJson.dropped)].filter(text => text !== '').join(' ');
+			if (!offered.length && !status.textContent) status.textContent = 'No feasible counts. Try another method.';
+			// New projects only. The Lehigh shortcut requests its own one-island
+			// preview, and unchecked counts must be previewed explicitly.
+			if (method === 'criticalLoads' && !window.onEditFlow && offered.length === 1 &&
+					responseJson.checked === true && !document.getElementById('load-test-files')?.disabled) {
+				document.getElementById('previewPartitionsButton').click();
+			}
 			return offered;
 		} catch (error) {
 			if (request === partitionCountRequest) {
@@ -753,25 +812,27 @@
 	window.onEditFlow = false;
 	window.loadsList = []; // Cached full list of load names, set once known so the manual/loadGrouping "Go" handler can build per-microgrid multi-select widgets later.
 	window.loadAssignmentState = {}; // Canonical loadName -> mgId|null map driving the multi-select widgets and submit-time PARTITION_PARAMS.pairings collection.
-	// - The microgrids on the partition preview map, or null when there is no preview. Branch, Bottom-Up and Critical Loads run with exactly these
+	// Resolved membership is available for all preview methods. The circuit
+	// version belongs to the preview, even if a new file just replaced it.
 	window.previewedMicrogrids = null;
+	let previewCircuitVersion;
 	let previewRevision = 0;
 
-	/** Forget the partition preview. This happens when something that the preview was made from changes, which is the choice of critical loads, the
-	 *  partition method, the count of microgrids, the circuit, or what the user assigned and typed for Load Grouping or Manual. Remove the map and
-	 *  its warnings. The microgrids of a Branch, Bottom-Up or Critical Loads preview go too, together with their parameter overrides in Step 5, so
-	 *  that the page never shows one set of microgrids while Run Project would use another. Run Project then asks for a new preview. Load Grouping
-	 *  and Manual keep the microgrids of Go in Step 5, because Run Project sends their inputs again. */
+	function holdOverrides(microgrids, version) {
+		overrides.hold(version, microgrids, window.reoptParametersModel.getExportData());
+		window.createReoptParametersMVC({});
+		overrides.showReview();
+		document.dispatchEvent(new Event('partitionschanged'));
+	}
+
 	function forgetPreviewedMicrogrids() {
-		// A pending request can finish after a selection changes, even when no map is visible.
+		// A pending request may return after another change, even without a map.
 		previewRevision++;
 		document.body.style.cursor = 'default';
-		document.getElementById('partitionsPreviewDiv').innerHTML = '';
-		if (window.previewedMicrogrids === null) {
-			return;
-		}
+		document.getElementById('partitionsPreviewDiv').replaceChildren();
+		const previous = window.previewedMicrogrids;
 		window.previewedMicrogrids = null;
-		window.createReoptParametersMVC({});
+		if (previous) holdOverrides(previous, previewCircuitVersion);
 	}
 
 	/** No circuit is submitted any more. This happens when the user switches between the two circuit choices, chooses or removes a circuit file,
@@ -779,10 +840,15 @@
 	 *  the page never shows one circuit while Run Project would use another. The circuit counts as submitted again after Upload or "Submit circuit". */
 	function forgetSubmittedCircuit() {
 		window.circuitRevision++;
-		window.circuitVersion = null;
+		document.getElementById('manualPartitioningContainer').style.display = 'none';
 		resetPartitionPreview();
+		forgetPreviewedMicrogrids();
+		window.circuitVersion = null;
 		window.filename = '';
 		window.circuitIsSpecified = false;
+		document.getElementById('partitionMethod').disabled = true;
+		document.getElementById('previewPartitionsButton').disabled = true;
+		refreshPartitionCounts();
 		document.getElementById('critLoads').innerHTML = '';
 		window.outageLocationInputView.clearOptions();
 		showImportNotes([]);
@@ -813,6 +879,9 @@
 				fileInput.value = '';
 				event.target.style.display = 'none';
 				toggleRemoveButton(chunk);
+				if (fileInputName === 'HISTORICAL_OUTAGES') {
+					document.getElementById('HISTORICAL_OUTAGES').dispatchEvent(new Event('change', {bubbles: true}));
+				}
 				if (fileInputName === 'LOAD_CSV' || fileInputName === 'LOAD_CSV_NAME') {
 					window.csvLoadParser.clear();
 				}
@@ -854,23 +923,23 @@
 			}
 		});
 
-		// - A preview shows the microgrids for one choice of critical loads in one circuit, so it is forgotten when either one changes. A tick in the
-		//   list of critical loads sends a change event. The list is replaced when a circuit is uploaded or submitted and emptied when the page
-		//   forgets the submitted circuit, and the MutationObserver reports both
-		// - The counts of microgrids that the dropdown offers depend on the same two, so the dropdown is filled again. A new circuit asks at once, and
-		//   a tick asks once the ticks have paused
+		// acceptCircuit dispatches a method change after creating the meter list.
+		// Listen for selections only. Filtering or decorating that list must never
+		// invalidate a finished preview.
 		const critLoadsContainer = document.getElementById('critLoads');
-		critLoadsContainer.addEventListener('change', forgetPreviewedMicrogrids);
-		critLoadsContainer.addEventListener('change', refreshPartitionCountsAfterTick);
-		new MutationObserver(() => {
+		critLoadsContainer.addEventListener('change', event => {
+			if (event.target !== critLoadsContainer && !event.target.matches('#criticalLoadsSelect input[type=checkbox]')) return;
 			forgetPreviewedMicrogrids();
-			refreshPartitionCounts();
-		}).observe(critLoadsContainer, {childList: true, subtree: true});
-		// - A Load Grouping or Manual preview shows what the user assigned and typed for the count of microgrids of Go, so its map goes when any of
-		//   them changes. The listener sits on the container, because "Remove File" puts a new copy of Step 3 in place
+			if (!selectingAllCriticalLoads) {
+				checkSavedCoverage();
+				updateManualCoverage();
+			}
+			refreshPartitionCountsAfterTick();
+		});
 		document.getElementById('partitionPreviewerContainer').addEventListener('change', function(event) {
 			if (event.target.closest('#manualPartitioningContainer, #partitionManuallyForm')) {
 				forgetPreviewedMicrogrids();
+				updateManualCoverage();
 			}
 		});
 
@@ -994,9 +1063,12 @@
 					input.dispatchEvent(new Event('change', {bubbles: true}));
 				}
 				const selected = csv.files[0];
-				if (!await uploadCircuit(in_data.CRITICAL_LOADS) || csv.files[0] !== selected) return;
-				method.value = 'criticalLoads';
-				method.dispatchEvent(new Event('change', {bubbles: true}));
+				if (!await uploadCircuit(in_data.TEST_CRITICAL_LOADS) || csv.files[0] !== selected) return;
+				const year = document.getElementById('year');
+				if (year.value === String(in_data.REOPT_INPUTS.year)) {
+					year.value = '2017';
+					year.dispatchEvent(new Event('change', {bubbles: true}));
+				}
 				if (!(await countsReady)?.includes('1') || csv.files[0] !== selected) return;
 				document.getElementById('partitionCount').value = '1';
 				await previewPartitions();
@@ -1041,6 +1113,13 @@
 			status.setAttribute('role', 'alert');
 		}
 		{% endif %}
+		for (const initialize of [initializeStudyEditor, initializeStudySummary]) {
+			try {
+				initialize(in_data);
+			} catch (error) {
+				console.warn('Could not initialize ' + initialize.name, error);
+			}
+		}
 	}
 
 	const in_data = {{ in_data | tojson }};

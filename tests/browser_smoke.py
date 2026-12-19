@@ -57,7 +57,7 @@ def editor_startup(page):
 	# Recovery is optional. A partial saved wizard must not break a fresh run.
 	page.evaluate("""() => window.addEventListener('pagehide', () => {
 		sessionStorage.setItem('microgridup:draft:/new', JSON.stringify({
-			settings: {}, wizard: [{type:'load', name:'clinic', namespace:'element', parent:'element.missing'}]
+			settings: {}, percentFields: true, wizard: [{type:'load', name:'clinic', namespace:'element', parent:'element.missing'}]
 		}));
 	})""")
 	page.reload()
@@ -65,11 +65,20 @@ def editor_startup(page):
 	expect(page.locator('#project-starting')).to_have_count(0)
 	expect(page.locator('#submitEverything')).to_be_enabled()
 	page.locator('#submitEverything').click()
-	expect(page.locator('#project-error')).to_contain_text('CSV')
+	expect(page.locator('#project-error')).to_contain_text('project name')
 
 
 def test_files(page):
 	page.goto('/new')
+	expect(page.locator('#MODEL_DIR')).to_have_value('')
+	expect(page.locator('#fuelScope')).to_have_value('site')
+	expect(page.locator('#fuelAvailable')).to_have_value('12000')
+	expect(page.locator('#dieselFuelCostGal')).to_have_value('3')
+	expect(page.locator('#discountRate')).to_have_value('8.3')
+	expect(page.locator('#solarCanExport')).to_have_value('false')
+	expect(page.locator('#wholesaleCost')).to_be_hidden()
+	page.locator('#solarCanExport').select_option('true')
+	expect(page.locator('#wholesaleCost')).to_be_visible()
 	with page.expect_response('**/previewPartitions', timeout=30000) as preview:
 		page.get_by_role('button', name='Load Lehigh test files').click()
 	assert set(preview.value.json()['MICROGRIDS']) == {'mg0'}
@@ -79,6 +88,17 @@ def test_files(page):
 		assert page.locator(f'[name={field}]').evaluate('input => input.files[0].name') == name
 	expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(8)
 	expect(page.locator('#partitionCount')).to_have_value('1')
+	expect(page.locator('#year')).to_have_value('2017')
+	expect(page.locator('#load-summary')).to_contain_text('15 of 15')
+	expect(page.locator('#circuit-summary')).to_contain_text('solar_634_existing')
+	expect(page.locator('#run-summary')).to_contain_text('41.4 MWh')
+	expect(page.locator('#run-summary')).to_contain_text('$333,300')
+	expect(page.locator('#island-summary')).to_contain_text('8 critical of 15')
+	page.locator('#outageDuration').fill('24')
+	expect(page.locator('#critical-summary')).to_contain_text('22.2 MWh')
+	page.locator('#meter-filter').fill('634')
+	expect(page.locator('#criticalLoadsSelect label:visible')).to_have_count(3)
+	expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(8)
 	expect(page.locator('#submitEverything')).to_be_enabled()
 	page.once('dialog', lambda dialog: dialog.dismiss())
 	page.locator('#load-test-files').click()
@@ -89,6 +109,8 @@ def test_files(page):
 def wizard(page):
 	new_project(page, 'wizard')
 	page.locator('#wizard').check()
+	page.locator('#latitude').fill('39.78')
+	page.locator('#longitude').fill('-89.65')
 	selects = page.locator('#circuitUserControlsView select')
 	selects.first.select_option('load')
 	selects.nth(1).select_option('634a_data_center')
@@ -143,7 +165,9 @@ def manual_project(page):
 	page.locator('[name=LOAD_CSV]').set_input_files(dict(name='campus.csv', mimeType='text/csv', buffer=profile.encode()))
 	expect(page.locator('#additionalLoadshapeMeterSelect option')).to_have_count(4)
 	page.locator('#wizard').check()
-	delete = page.get_by_role('button', name='Delete substation substation_1')
+	page.locator('#latitude').fill('39.78')
+	page.locator('#longitude').fill('-89.65')
+	delete = page.get_by_role('button', name='Remove substation substation_1')
 	page.once('dialog', lambda dialog: dialog.dismiss())
 	delete.click()
 	expect(page.locator('#circuitTableView button.delete')).to_have_count(6)
@@ -170,6 +194,7 @@ def manual_project(page):
 	page.get_by_label('library kvar at peak', exact=True).fill('12')
 	expect(table).to_contain_text('0.9459 power factor')
 	page.get_by_role('button', name='Submit circuit').click()
+	page.locator('#backupForm summary').click()
 	page.locator('#outageLocationSelect').select_option('main')
 	for meter in ('clinic', 'waterpump'):
 		page.locator('#criticalLoadsSelect label').filter(has_text=meter).locator('input').check()
@@ -200,6 +225,7 @@ def upload_partition_cancel(page):
 	expect(options).not_to_have_count(1)
 	page.locator('[name=BASE_DSS_NAME]').set_input_files(FIXTURES / 'lehigh_base_phased.dss')
 	page.locator('#upload-file-btn').click()
+	page.locator('#backupForm summary').click()
 	page.locator('#outageLocationSelect').select_option(label='650632')
 	params = json.loads((FIXTURES / 'test_params.json').read_text())
 	for meter in params['crit_loads']:
@@ -216,8 +242,32 @@ def upload_partition_cancel(page):
 		assert set(islands[name]['loads']) == set(island['loads']), name
 	assert '634a_data_center' in preview.value.text()
 	expect(page.locator('#previewIframe')).to_be_visible()
-	print('DSS upload and three-island preview succeeded.')
+	expect(page.locator('#fuel-summary')).to_contain_text('3 × 4,000 gal')
+	page.locator('#fuelScope').select_option('island')
+	expect(page.locator('#fuelAvailable')).to_have_value('4000')
+	page.locator('#fuelScope').select_option('site')
+	expect(page.locator('#fuelAvailable')).to_have_value('12000')
+	page.locator('#tank-limits summary').click()
+	tank = page.get_by_label('mg0 tank limit (gal)')
+	tank.fill('13000')
+	expect(page.locator('#project-next')).to_contain_text('Check the fuel limit')
+	page.locator('#submitEverything').click()
+	expect(page.locator('#project-error')).to_contain_text('above the site limit')
+	tank.fill('5000')
+	expect(page.locator('#fuel-summary')).to_contain_text('2 × 3,500 gal')
+	with page.expect_response('**/previewPartitions') as again:
+		page.locator('#previewPartitionsButton').click()
+	assert again.value.ok
+	expect(page.locator('#previewIframe')).to_be_visible()
+	expect(tank).to_have_value('5000')
+	expect(page.locator('#project-next')).to_have_text('Ready to run')
+	print('DSS upload, tank limits and three-island re-preview succeeded.')
 	start_and_cancel(page, 'uploaded')
+	page.goto('/edit/uploaded')
+	expect(page.locator('#fuelAvailable')).to_have_value('12000')
+	expect(page.locator('#fuel-summary')).to_contain_text('2 × 3,500 gal')
+	expect(tank).to_have_value('5000')
+	expect(page.locator('#discountRate')).to_have_value('8.3')
 
 
 def start_and_cancel(page, name):
@@ -276,6 +326,18 @@ def duplicate_edit_results(page):
 	expect(name).to_be_editable()
 	expect(page.locator('#criticalLoadsSelect input:checked').first).to_be_visible()
 	expect(page.locator('#oldPartitionPreview')).to_be_visible()
+	expect(page.locator('#fuelScope')).to_have_value('island')
+	expect(page.locator('#critical-summary')).to_contain_text('78.5 MWh')
+	page.locator('#tank-limits summary').click()
+	tank = page.get_by_label('mg0 tank limit (gal)')
+	tank.fill('9000')
+	page.reload()
+	expect(tank).to_have_value('9000')
+	expect(page.locator('#run-summary')).to_contain_text('Historical assessment')
+	page.locator('#backupForm .remove-btn').click()
+	expect(page.locator('#run-summary')).to_contain_text('No historical assessment')
+	if not page.locator('#DESCRIPTION').is_visible():
+		page.get_by_text('Project description', exact=True).click()
 	page.locator('#DESCRIPTION').fill('Updated study')
 	rename = page.get_by_role('button', name='Rename', exact=True)
 	expect(rename).to_be_disabled()
