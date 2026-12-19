@@ -521,11 +521,22 @@ contain at least one load.
    loads and outage location again.
 
 The Circuit Builder models balanced three-phase loads at the substation's
-line-to-line voltage. Each feeder is 1,333 ft long and uses the
+line-to-line voltage. Under each feeder’s **Advanced** settings, enter
+length in feet and normal ampacity in amps. Defaults are 1,333 ft and
+400 A. The emergency rating is 1.5 times normal. Each feeder uses the
 [OpenDSS default line impedance](https://opendss.epri.com/Line.html)
 per 1,000 ft. Check bus voltages and delivered power. A converged solution
 can still serve much less than the specified kW at low voltage. Upload
 a circuit if these assumptions do not match your system.
+
+After submitting or uploading a circuit, check the OpenDSS snapshot in
+Step 1. It uses the circuit’s own load and generator settings. The wizard
+sets each meter to its individual maximum, which can overstate simultaneous
+demand. The CSV summary shows the highest combined hourly kW alongside
+the sum of the separate peaks. Check equipment units if a rating reaches
+ten times the site peak. Warnings about thermal limits, voltage outside
+0.95–1.05 pu or a failed snapshot are advisory. They do not replace the
+hourly power flow and outage checks.
 
 Older wizard projects retain their original 660 kvar per load. To update
 one, open **Edit** and click **Use 0.95 PF for unchanged legacy loads**
@@ -620,6 +631,11 @@ export terms separately. New projects assume no exports or investment
 tax credits. Enter percentages as displayed, e.g. 8.3 for an 8.3%
 discount rate or 30 for a 30% investment tax credit. See [Microgrid
 Specifications](#microgrid-specifications) for the other defaults.
+
+The diesel hours estimate divides the allocated gallons times 13.1 kWh/gal
+by that island’s peak critical kW. It assumes enough generator capacity and
+constant output. It does not model dispatch, storage or renewable generation.
+See **Critical load coverage** in the finished report for outage replay.
 
 #### Step 5. Review and run
 

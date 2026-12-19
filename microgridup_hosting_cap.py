@@ -201,8 +201,8 @@ def get_microgrid_coordinates(microgrid):
 	raise ValueError(f"Couldn't determine latitude and longitude for generation bus {microgrid['gen_bus']}.")
 
 
-def _hosting_baseline_warning(circuit):
-	"""Check OMF's converted snapshot before any trial generator is added."""
+def _snapshot(circuit):
+	"""Use the same phase voltages and equipment limits in the editor and hosting report."""
 	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
 	try:
 		opendss.runDSS(circuit, strict=True)
@@ -210,6 +210,7 @@ def _hosting_baseline_warning(circuit):
 		# terminals cannot be compared against a single winding's amp rating.
 		lines = opendss.line_loading_percent()
 		overloads = []
+		rated = []
 		for element, normal, emergency in zip(dss.PDElements.AllNames(),
 				dss.PDElements.AllPctNorm(AllNodes=False), dss.PDElements.AllPctEmerg(AllNodes=False)):
 			kind, _, name = element.lower().partition('.')
@@ -219,6 +220,9 @@ def _hosting_baseline_warning(circuit):
 				dss.PDElements.Name(element)
 				if dss.PDElements.IsShunt():
 					continue
+			if not np.isfinite(normal) or not np.isfinite(emergency):
+				raise ValueError('OpenDSS returned an invalid equipment loading.')
+			rated.append((normal, element))
 			if normal > 100:
 				overloads.append((normal, element, 'normal'))
 			elif emergency > 100:
@@ -233,13 +237,37 @@ def _hosting_baseline_warning(circuit):
 			os.chdir(cwd)
 	if not voltages or not all(np.isfinite(pu) for pu, _ in voltages):
 		raise ValueError('OpenDSS did not return usable phase voltages.')
+	return min(voltages), max(voltages), max(rated, default=None), overloads
+
+
+def editor_snapshot(circuit):
+	"""Screen the submitted ratings. This is not a simulation of the CSV peak hour."""
+	(low, low_node), (high, high_node), highest, overloads = _snapshot(circuit)
+	parts = [f'OpenDSS snapshot at circuit settings · {low:.3f}–{high:.3f} pu']
+	if low < 0.95:
+		parts.append(f'low voltage at {low_node}')
+	if high > 1.05:
+		parts.append(f'high voltage at {high_node}')
+	if overloads:
+		percent, element, rating = max(overloads)
+		parts.append(f'{len(overloads)} overloaded ({element} at {percent:.1f}% of {rating} rating)')
+	elif highest:
+		percent, element = highest
+		parts.append(f'{element} at {percent:.1f}% of normal rating')
+	warning = bool(overloads) or low < 0.95 or high > 1.05
+	if warning:
+		parts.append('Check voltage bases, load ratings and feeder data before running.')
+	return dict(text=' · '.join(parts), warning=warning)
+
+
+def _hosting_baseline_warning(circuit):
+	"""Check OMF's converted snapshot before any trial generator is added."""
+	(low, low_node), (high, high_node), _, overloads = _snapshot(circuit)
 	issues = []
 	if overloads:
 		percent, element, rating = max(overloads)
 		plural = 's' if len(overloads) > 1 else ''
 		issues.append(f'{len(overloads)} element{plural} above thermal ratings ({element} at {percent:.1f}% of its {rating} rating)')
-	high, high_node = max(voltages)
-	low, low_node = min(voltages)
 	if high > 1.05:
 		issues.append(f'maximum voltage {high:.3f} pu at {high_node}')
 	if low < 0.95:
