@@ -454,6 +454,11 @@ From the Home screen you can:
 
 - Duplicate, edit, or delete an existing project.
 
+To rename a project, open **Edit**, change **Project Name** and click
+**Rename**. The saved report moves to the new name without rerunning the
+study. Other changes remain in the editor. If you already submitted a
+replacement circuit, submit or upload it again under the new name.
+
 ### Creating a New Project
 
 On the Home screen, click **+ New Project**. For a quick test, click
@@ -503,10 +508,14 @@ contain at least one load.
    choose the feeder that serves it. A single feeder is preselected.
    Choose **All remaining meters** to assign the rest together. Click
    **Add Element**.
-4. Check peak kW, power factor and service counts for each meter. New
-   loads start at 0.95 lagging power factor with one three-phase service.
-   Older projects may show a fixed 660 kvar instead. Service counts
-   determine disconnect costs.
+4. Check peak kW and choose **Power factor** or **kvar at peak** for
+   each meter. New loads start at 0.95 lagging. At 35 kW this gives
+   11.50 kvar. Use negative values for leading loads or a power
+   factor of 1 for zero kvar. The selected value stays fixed if you
+   replace the CSV. Hourly kvar scales with hourly kW.
+   Each meter starts with one three-phase service. Adjust the service
+   counts for disconnect costs. Deleting a substation or feeder also
+   removes its downstream elements after confirmation.
 5. Click **Submit circuit**. If you change the circuit, its coordinates
    or the circuit source, resubmit or upload it and check the critical
    loads and outage location again.
@@ -518,9 +527,12 @@ per 1,000 ft. Check bus voltages and delivered power. A converged solution
 can still serve much less than the specified kW at low voltage. Upload
 a circuit if these assumptions do not match your system.
 
-To update feeder units and voltage bases in an older wizard project,
-open the Circuit Builder and resubmit the circuit. Check the coordinates
-before resubmitting if they were estimated from the first bus.
+Older wizard projects retain their original 660 kvar per load. To update
+one, open **Edit** and click **Use 0.95 PF for unchanged legacy loads**
+or enter the measured values individually. Check the service counts and
+coordinates, then click **Submit circuit** to regenerate the ratings,
+feeder units and voltage bases. Review critical loads and partitions
+before running.
 
 #### Step 2. Backup requirements
 

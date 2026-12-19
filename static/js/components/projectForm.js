@@ -19,7 +19,7 @@ export function acceptCircuit(data, saved = false) {
     window.circuitServices = data.services;
     window.circuitInventory = data.inventory;
     window.outageLocationInputView.setOptions(data.outage_locations);
-    document.getElementById('MODEL_DIR').readOnly = true;
+    document.getElementById('MODEL_DIR').readOnly = !document.getElementById('modelInfoForm').dataset.editRevision;
 
     const manual = document.getElementById('manualPartitioningContainer');
     manual.style.display = 'none';
@@ -138,7 +138,8 @@ function inputProblem(root) {
     const caution = [...root.querySelectorAll('.caution')].find(node =>
         !node.closest('#circuitCreator') || document.getElementById('wizard').checked);
     if (!caution) return;
-    const field = caution.closest('tr, .div--modal')?.querySelector('input:not([type=hidden]), select, textarea');
+    const row = caution.closest('tr, .div--modal');
+    const field = row?.querySelector('input:not([type=hidden]), textarea') ?? row?.querySelector('select');
     const label = field?.labels?.[0]?.firstChild?.textContent.trim();
     return issue(label ? 'Check ' + label : 'Check inputs', field ?? caution, caution);
 }
@@ -152,15 +153,72 @@ export function hasInvalidInput(root = document) {
     return !report(inputProblem(root));
 }
 
-function nameProblem() {
+function nameProblem(renaming = false) {
     const name = document.getElementById('MODEL_DIR');
     if (!/^[a-z0-9-]+$/.test(name.value)) {
         return issue('Enter a project name', name, 'Enter a project name using lowercase letters, digits and hyphens.');
     }
+    if (!renaming && name.dataset?.savedName && name.value !== name.dataset.savedName) {
+        return issue('Apply the project name', name,
+            'Click Rename to apply this name or restore “' + name.dataset.savedName + '” before continuing.');
+    }
 }
 
-export function validProjectName() {
-    return report(nameProblem());
+export function validProjectName(renaming = false) {
+    return report(nameProblem(renaming));
+}
+
+// Keep preview requests on the saved project while its proposed name is being typed.
+export function projectName() {
+    const field = document.getElementById('MODEL_DIR');
+    return field.dataset.savedName ?? field.value;
+}
+
+export function enableRename(inputs, forgetSubmittedCircuit) {
+    const form = document.getElementById('modelInfoForm');
+    if (!form.dataset.editRevision) return;
+    const field = document.getElementById('MODEL_DIR');
+    field.dataset.savedName = inputs.MODEL_DIR;
+    field.readOnly = false;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Rename';
+    button.disabled = true;
+    const note = document.createElement('small');
+    note.setAttribute('role', 'status');
+    field.after(button, note);
+    field.addEventListener('input', () => {
+        button.disabled = field.value === field.dataset.savedName;
+        note.textContent = button.disabled ? '' : 'Rename saves only the name. Other edits stay in this tab.';
+    });
+    button.addEventListener('click', async () => {
+        if (!validProjectName(true)) return;
+        button.disabled = field.readOnly = true;
+        try {
+            const response = await fetchProject('/rename', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({project: field.dataset.savedName, new_name: field.value})
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(result.message);
+            inputs.MODEL_DIR = field.dataset.savedName = result.project;
+            inputs.edit_revision = form.dataset.editRevision = result.edit_revision;
+            history.replaceState(null, '', result.url);
+            note.textContent = 'Renamed to ' + result.project + '.';
+            // A staged upload belongs to the old project name. Keep its form
+            // fields and selected file, but never reuse another tab's upload.
+            if (window.filename && window.filename !== document.getElementById('circuitPostCreation')?.value) {
+                forgetSubmittedCircuit();
+                note.textContent += ' Submit or upload the edited circuit again before running.';
+            }
+        } catch (error) {
+            note.textContent = '';
+            showProblem(error, field);
+        } finally {
+            field.readOnly = false;
+            button.disabled = field.value === field.dataset.savedName;
+        }
+    });
 }
 
 function locationProblem() {

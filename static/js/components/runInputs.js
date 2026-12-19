@@ -6,7 +6,7 @@ import { METHODS_WITH_COUNTS, METHODS_THAT_ASSIGN_LOADS, getTickedCriticalLoads,
 // Keep all fields in place if a validation step or the request fails.
 export function collectRunInputs(in_data) {
     if (!window.filename || !window.circuitVersion) {
-        const target = document.getElementById('wizard').checked ? '#circuitCreator .div--singleButtonDiv button'
+        const target = document.getElementById('wizard').checked ? '#submit-circuit'
             : document.getElementById('upload').checked ? '#upload-file-btn' : '#wizard';
         showProblem('Upload or submit the circuit in Step 1.', target);
         return;
@@ -98,7 +98,7 @@ export function collectRunInputs(in_data) {
     // the server rejects this run, and reuse the saved wizard only for its circuit.
     const elements = window.circuitModel.getElements();
     const savedWizard = dssPath?.value === 'circuit.dss' && window.filename === dssPath.value;
-    const properties = elements.length ? wizardProperties(elements) : savedWizard && in_data.jsCircuitModel;
+    const properties = savedWizard ? in_data.jsCircuitModel : wizardProperties(elements);
     if (Array.isArray(properties) && properties.length) {
         form.append('jsCircuitModel', JSON.stringify(properties.map(element => JSON.stringify(element))));
         // The site inputs are outside both forms. Keep the exact wizard center on edits.

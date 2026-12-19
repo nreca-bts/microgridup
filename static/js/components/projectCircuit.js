@@ -1,4 +1,4 @@
-import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView, starterEquipment, meterSummary } from './circuitBuilder/circuitBuilder.js';
+import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView, starterEquipment } from './circuitBuilder/circuitBuilder.js';
 
 export function initializeCircuit(in_data, forgetSubmittedCircuit) {
     window.CircuitElement = CircuitElement;
@@ -11,6 +11,7 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
     circuitModel.addObserver(view);
     const csvLoadParser = new CsvLoadParser();
     const controls = new CircuitUserControlsView(circuitController, csvLoadParser);
+    document.getElementById('upload').addEventListener('change', () => controls.modal.setBanner('', ['hidden']));
     csvLoadParser.addObserver(controls);
     circuitModel.addObserver(controls);
     // - The modal div elements must be appended to the DOM before elements are added to the model in order for the modals to update properly
@@ -55,7 +56,7 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
             if (select.options.length > 1) selected = select.value;
             select.options.length = 1;
             if (!loads) return;
-            if (refreshWizardLoads(circuitModel.getElements())) forgetSubmittedCircuit();
+            if (refreshWizardLoads(circuitModel.getElements(), view)) forgetSubmittedCircuit();
             for (const load of loads) {
                 const name = load.getProperty('name');
                 select.add(new Option(name, name, false, name === selected));
@@ -66,7 +67,7 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
 
 // The wizard writes each meter's peak kW to OpenDSS. Replacing a CSV
 // must update the read-only fields and the data sent by Submit circuit.
-function refreshWizardLoads(elements) {
+function refreshWizardLoads(elements, view) {
     const loads = window.csvLoadParser.getLoads();
     if (!elements.length || !loads) return false;
     // An edit can display annual energy from the saved CSV. Only a new upload
@@ -77,21 +78,18 @@ function refreshWizardLoads(elements) {
     for (const element of elements) {
         if (element.getProperty('type') !== 'load') continue;
         const meter = meters.get(element.fullName.toLowerCase());
-        if (!meter) continue;
-        if (replacing && Number(element.getProperty('kw')) !== meter.getProperty('kw')) {
-            element.setProperty('kw', meter.getProperty('kw'));
+        element.setProperty('missingMeter', meter ? undefined : true, 'meta');
+        if (!meter) {
             changed = true;
+        } else {
+            if (replacing && Number(element.getProperty('kw')) !== meter.getProperty('kw')) {
+                element.setProperty('kw', meter.getProperty('kw'));
+                changed = true;
+            }
+            element.setProperty('loadProfile', meter.getProperty('loadProfile'));
         }
-        element.setProperty('loadProfile', meter.getProperty('loadProfile'));
-    }
-    // Preserve unsaved edits and validation messages on other circuit elements.
-    for (const field of document.querySelectorAll('#circuitTableView [data-meter]')) {
-        const meter = meters.get(field.dataset.meter.toLowerCase());
-        if (field.dataset.property === 'loadProfile') {
-            field.textContent = meter ? meterSummary(meter.getProperty('loadProfile')) : 'Missing from CSV';
-        } else if (meter && replacing) {
-            field.value = meter.getProperty('kw');
-        }
+        // A draft has no view until the user switches back to the wizard.
+        view?.refreshMeter(element);
     }
     return changed;
 }
@@ -142,7 +140,7 @@ export function loadSavedCircuit(in_data) {
         document.getElementById('wizard').checked = true;
         document.getElementById('circuitCreator').style.display = 'block';
         for (const props of in_data.jsCircuitModel) {
-            window.circuitModel.addElement(new CircuitElement(props));
+            window.circuitModel.addElement(CircuitElement.fromSaved(props));
         }
     } else {
         // Uploaded circuit: existing behavior unchanged.

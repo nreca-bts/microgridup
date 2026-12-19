@@ -18,6 +18,22 @@ export function meterSummary(profile) {
 }
 
 class CircuitElement {
+    static defaultPowerFactor = 0.95;
+
+    static fromSaved(props) {
+        // Older projects did not record the wizard's fixed rating in the editor.
+        if (props.type === 'load' && !('pf' in props) && !('kvar' in props)) {
+            return new CircuitElement({...props, kvar: 660}, {legacyKvar: true});
+        }
+        // Run can reuse the saved circuit while the editor attaches hourly profiles.
+        return new CircuitElement({...props});
+    }
+
+    static equivalentPower(kw, unit, value) {
+        // OpenDSS uses a negative sign for a leading load in either unit.
+        if (unit === 'pf') return kw * Math.sqrt(1 - value * value) / value;
+        return kw && value ? Math.sign(value) * kw / Math.hypot(kw, value) : 1;
+    }
     
     // - Namespaces used to match OpenDSS, but David wants a global uniqueness constraint, so now there's only one namespace
     //static namespaces = ['substation', 'feeder', 'load', 'generator', 'storage'];
@@ -43,6 +59,9 @@ class CircuitElement {
         }
         if (!props.hasOwnProperty('type')) {
             throw Error('The "props" argument is missing required property "type".');
+        }
+        if (props.type === 'load' && !('pf' in props) && !('kvar' in props)) {
+            props = {...props, pf: CircuitElement.defaultPowerFactor};
         }
         for (const [key, val] of Object.entries(props)) {
             CircuitElement.validateProperty(key, val, 'props');
@@ -129,6 +148,11 @@ class CircuitElement {
             if (namespace === 'meta') {
                 this.#meta[property] = propertyVal;
             } else {
+                // Save just the quantity the user entered. The other depends on the CSV peak.
+                if (property === 'pf' || property === 'kvar') {
+                    delete this.#props[property === 'pf' ? 'kvar' : 'pf'];
+                    delete this.#meta.legacyKvar;
+                }
                 this.#props[property] = propertyVal;
             }
         }
@@ -185,18 +209,18 @@ class CircuitElement {
                     throw Error(`The name component of the "parent" property can only include (1) alphanumeric characters, (2) "-", and (3) "_". Please change the value.`);
                 }
             }
-            if (property === 'pf' && !(/^\d*\.?\d+$/.test(propertyVal) && Number(propertyVal) > 0 && Number(propertyVal) <= 1)) {
-                throw Error('Enter a lagging power factor greater than 0 and no more than 1.');
+            if (property === 'pf' && !(Math.abs(propertyVal) > 0 && Math.abs(propertyVal) <= 1)) {
+                throw Error('Enter a nonzero power factor between −1 and 1.');
             }
-            if (['kw', 'kwh', 'basekv', 'kvar'].includes(property)) {
-                if (!onlyNumbers.test(propertyVal)) {
-                    throw Error(`"${property}" can only include positive numbers. Please change the value.`);
-                }
+            if (property === 'kvar' && (!String(propertyVal).trim() || !Number.isFinite(Number(propertyVal)))) {
+                throw Error('Enter a finite kvar value.');
             }
-            if (['singlePhaseLoadCount', 'threePhaseLoadCount'].includes(property)) {
-                if (!onlyIntegers.test(propertyVal)) {
-                    throw Error('Enter a whole number of services, including zero.');
-                }
+            if (['kw', 'kwh', 'basekv'].includes(property)
+                && (!onlyNumbers.test(propertyVal) || !Number.isFinite(+propertyVal) || (property === 'basekv' && +propertyVal === 0))) {
+                throw Error(property === 'basekv' ? 'Enter a base voltage greater than zero.' : 'Enter zero or a positive number.');
+            }
+            if (['singlePhaseLoadCount', 'threePhaseLoadCount'].includes(property) && !onlyIntegers.test(propertyVal)) {
+                throw Error('Enter zero or a positive whole number.');
             }
             if (['loadProfile'].includes(property)) {
                 if (!(propertyVal instanceof Array)) {
@@ -346,7 +370,6 @@ class CsvLoadParser {
                 element.setProperty('kw', Math.max(...loadProfile));
                 // The wizard models a balanced three-phase load. These service counts
                 // govern the cost of disconnects, not the phases used in OpenDSS.
-                element.setProperty('pf', 0.95);
                 element.setProperty('singlePhaseLoadCount', 0);
                 element.setProperty('threePhaseLoadCount', 1);
                 csvLoadsElements.push(element);
@@ -694,7 +717,7 @@ class CircuitModel {
         }
         const [namespace, oldName] = fullName.split('.');
         const newFullName = `${namespace}.${newName}`;
-        if (this.#nameToKey.hasOwnProperty(newFullName) && oldName !== newName) {
+        if (this.#nameToKey.hasOwnProperty(newFullName.toLowerCase()) && oldName.toLowerCase() !== newName.toLowerCase()) {
             throw Error(`The name "${newName}" is already taken by another object.`);
         }
         for (const e of this.getChildElements(fullName)) {
@@ -716,6 +739,8 @@ class CircuitModel {
         if (typeof fullName !== 'string') {
             throw TypeError('The "fullName" argument must be typeof "string".');
         }
+        // OpenDSS ignores case. Keep the original spelling on each element.
+        fullName = fullName.toLowerCase();
         if (!this.#nameToKey.hasOwnProperty(fullName)) {
             this.#nameToKey[fullName] = key;
         } else {
@@ -724,6 +749,7 @@ class CircuitModel {
     }
 
     #getKey(fullName) {
+        fullName = fullName.toLowerCase();
         if (this.#nameToKey.hasOwnProperty(fullName)) {
             return this.#nameToKey[fullName];
         } else {
@@ -732,6 +758,7 @@ class CircuitModel {
     }
 
     #removeFromNameToKey(fullName) {
+        fullName = fullName.toLowerCase();
         if (this.#nameToKey.hasOwnProperty(fullName)) {
             const key = this.#nameToKey[fullName];
             delete this.#nameToKey[fullName];
@@ -863,6 +890,7 @@ class CircuitUserControlsView {
      *   model. That's how it works. If I break that assumption I need a new event type
      */
     handleParsedCsv() {
+        this.modal.setBanner('', ['hidden']);
         this.refreshContent();
     }
 
@@ -877,6 +905,9 @@ class CircuitUserControlsView {
     }
 
     handleChangedProperty(element, property, oldPropertyVal, namespace) {
+        if (property !== 'name') return;
+        const parent = this.#circuitElementParentNameSelect;
+        if (parent?.value === 'element.' + oldPropertyVal) parent.selectedOptions[0].value = element.fullName;
         this.refreshContent();
     }
 
@@ -1025,6 +1056,10 @@ class CircuitUserControlsView {
             // - Don't let form be submitted
             e.preventDefault();
             const circuitElement = this.#circuitElementSelect.value;
+            if (document.querySelector('#circuitTableView .caution')) {
+                hasInvalidInput(document.getElementById('circuitTableView'));
+                return;
+            }
             if (circuitElement === '<select element>') {
                 // - TODO: setBanner()
                 this.modal.setBanner('Please select a circuit element to add.', ['caution']);
@@ -1063,9 +1098,9 @@ class CircuitUserControlsView {
                     return;
                 }
             } else {
-                const childName = this.#circuitElementNameElement.value;
+                const childName = this.#circuitElementNameElement.value.trim();
                 if (childName === '<select name>') {
-                    showProblem(this.#circuitElementNameElement.selectedOptions[0].text, this.#circuitElementNameElement);
+                    this.modal.setBanner(this.#csvLoadParser.getLoads() ? 'Choose an unused meter from the load CSV.' : 'Choose a load CSV in Step 1 first.', ['caution']);
                     return;
                 }
                 let parentType = this.#circuitElementParentTypeSelect.value; // - For now, this is always "feeder"
@@ -1115,12 +1150,17 @@ class CircuitUserControlsView {
         button.classList.add('button--modalButton');
         const span = document.createElement('span');
         button.append(span);
-        button.id = 'submit-circuit';
         span.textContent = 'Submit circuit';
+        button.id = 'submit-circuit';
         button.addEventListener('click', async (e) => {
             // - Don't let form be submitted
             e.preventDefault();
             if (!validProjectName() || hasInvalidInput(document.getElementById('circuitCreator')) || !validateWizardLocation()) return;
+            const csv = document.querySelector('[name=LOAD_CSV]');
+            if (csv && !this.#csvLoadParser.getLoads()) {
+                showProblem(csv.files.length ? 'Wait for the load CSV to finish loading.' : 'Choose the load CSV in Step 1.', csv);
+                return;
+            }
             if (!this.#controller.model.getElements(element => element.getProperty('type') === 'load').length) {
                 showProblem('Add at least one load from the hourly CSV before submitting the circuit.', this.#circuitElementSelect);
                 return;
@@ -1174,8 +1214,8 @@ class CircuitUserControlsView {
         }
         const select = document.createElement('select');
         const option = document.createElement('option');
-        option.label = '<select name>'
-        option.value = '<select name>'
+        option.label = '<select name>';
+        option.value = '<select name>';
         select.add(option);
         const elements = this.#controller.model.getElements(e => e.getProperty('type') == type);
         for (const e of elements) {
@@ -1199,7 +1239,7 @@ class CircuitUserControlsView {
         select.setAttribute('aria-label', 'Meter');
         const loads = this.#remainingMeters();
         const prompt = !this.#csvLoadParser.getLoads() ? 'Choose a load CSV first'
-            : loads.length ? 'Select meter' : 'No meters remaining';
+            : loads.length ? 'Select meter' : 'No unused meters';
         select.add(new Option(prompt, '<select name>'));
         // An asterisk is not a legal meter ID, so this cannot shadow a real meter.
         if (loads.length > 1) select.add(new Option(`All remaining meters (${loads.length})`, '*'));
@@ -1213,6 +1253,11 @@ class CircuitUserControlsView {
 }
 
 class CircuitTableView {
+    #refreshMeter = new WeakMap();
+
+    refreshMeter(element, resetRating = false) {
+        this.#refreshMeter.get(element)?.(resetRating);
+    }
 
     modal;          // - The outermost modal that wraps all of the inner modals
     #controller;    // - A CircuitController instance
@@ -1234,9 +1279,31 @@ class CircuitTableView {
         const modal = new Modal();
         modal.divElement.id = 'circuitTableView';
         modal.setTitle('Circuit Builder');
-        const note = document.createElement('p');
-        note.textContent = 'Each meter is modeled as a balanced three-phase load. Service counts determine disconnect costs.';
-        modal.divElement.append(note);
+        const loads = this.#controller.model.getElements(e => e.getProperty('type') === 'load');
+        if (loads.length) {
+            const note = document.createElement('p');
+            note.textContent = 'Each meter is modeled as a balanced three-phase load. Enter power factor or kvar at peak kW. Use negative values for leading loads. Service counts determine disconnect costs.';
+            modal.divElement.append(note);
+        }
+        const legacy = loads.filter(e => e.hasProperty('legacyKvar', 'meta'));
+        if (legacy.length) {
+            const notice = document.createElement('p');
+            notice.textContent = 'This older circuit used 660 kvar per load. ';
+            const reset = document.createElement('button');
+            reset.type = 'button';
+            reset.textContent = 'Use 0.95 PF for unchanged legacy loads';
+            reset.addEventListener('click', () => {
+                for (const load of legacy) {
+                    if (load.hasProperty('legacyKvar', 'meta')) {
+                        this.#controller.setProperty(load.fullName, 'pf', CircuitElement.defaultPowerFactor);
+                        this.refreshMeter(load, true);
+                    }
+                }
+                notice.remove();
+            });
+            notice.append(reset);
+            modal.divElement.append(notice);
+        }
         const substationElements = this.#controller.model.getElements(element => {
             return element.getProperty('type') === 'substation';
         });
@@ -1263,9 +1330,7 @@ class CircuitTableView {
                     const row = this.#getElementRow(childElement);
                     childModal.insertTBodyRow(row);
                     modal.divElement.append(childModal.divElement);
-                    //if (!['load'].includes(childElement.getProperty('type'))) {
-                        this.#insertPropertiesModal(modal, childElement, ['indent-level-3']);
-                    //}
+                    this.#insertPropertiesModal(modal, childElement, ['indent-level-3']);
                 }
             }
         }
@@ -1303,8 +1368,11 @@ class CircuitTableView {
         }
         const button = document.createElement('button');
         button.classList.add('delete');
+        button.type = 'button';
         button.append(getTrashCanSvg());
         button.addEventListener('click', () => {
+            const count = this.#controller.model.getConnectedElements(element.fullName).length;
+            if (count && !confirm(`Delete ${element.getProperty('name')} and ${count} connected element${count === 1 ? '' : 's'}?`)) return;
             this.#controller.model.removeElement(element.fullName);
         });
         const circuitElementSpan = document.createElement('span');
@@ -1341,45 +1409,98 @@ class CircuitTableView {
         return [button, circuitElementSpan, circuitElementNameElement, errorElement];
     }
 
+    #loadRows(element) {
+        const name = element.getProperty('name');
+        const peak = document.createElement('input');
+        peak.readOnly = true;
+        peak.dataset.meter = element.fullName;
+        peak.dataset.property = 'kw';
+        peak.setAttribute('aria-label', name + ' Peak load (kW)');
+        const summary = document.createElement('div');
+        summary.dataset.meter = element.fullName;
+        summary.dataset.property = 'loadProfile';
+        const unit = document.createElement('select');
+        unit.setAttribute('aria-label', name + ' reactive power input');
+        unit.add(new Option('Power factor', 'pf'));
+        unit.add(new Option('kvar at peak', 'kvar'));
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.step = 'any';
+        const detail = document.createElement('div');
+        detail.setAttribute('aria-live', 'polite');
+
+        // Only the selected input goes to OpenDSS. Recompute its equivalent
+        // on a meter change without resetting other edits or validation errors.
+        const update = (commit = false) => {
+            const kw = Number(element.getProperty('kw'));
+            const value = input.valueAsNumber;
+            input.setAttribute('aria-label', name + ' ' + unit.selectedOptions[0].text);
+            try {
+                CircuitElement.validateProperty(unit.value, value, 'props');
+                if (unit.value === 'kvar' && !kw && value !== 0) throw Error('Use zero kvar for a zero kW peak.');
+                if (commit) this.#controller.setProperty(element.fullName, unit.value, value);
+                detail.classList.remove('caution');
+                const other = CircuitElement.equivalentPower(kw, unit.value, value);
+                detail.textContent = element.hasProperty('missingMeter', 'meta') ? '' : unit.value === 'pf'
+                    ? other.toFixed(2) + ' kvar at peak' : other.toFixed(4) + ' power factor';
+            } catch (error) {
+                detail.textContent = error.message;
+                detail.classList.add('caution');
+            }
+        };
+        const refresh = resetRating => {
+            if (resetRating) {
+                unit.value = element.hasProperty('pf') ? 'pf' : 'kvar';
+                input.value = element.getProperty(unit.value);
+            }
+            const absent = element.hasProperty('missingMeter', 'meta');
+            summary.textContent = absent ? `Meter "${name}" is missing. Restore it in the CSV or remove this load.`
+                : meterSummary(element.getProperties().loadProfile);
+            summary.classList.toggle('caution', absent);
+            peak.value = absent ? '' : element.getProperty('kw');
+            update();
+        };
+        this.#refreshMeter.set(element, refresh);
+        refresh(true);
+        // pagehide can save a draft before this field loses focus.
+        input.addEventListener('input', () => update(true));
+        unit.addEventListener('change', () => {
+            if (element.hasProperty(unit.value)) return;
+            const source = unit.value === 'pf' ? 'kvar' : 'pf';
+            const other = CircuitElement.equivalentPower(Number(element.getProperty('kw')), source, Number(element.getProperty(source)));
+            input.value = Number(other.toPrecision(8));
+            update(true);
+            input.focus();
+            input.select();
+        });
+        return [[null, 'Peak load (kW)', peak, summary], [null, unit, input, detail]];
+    }
+
     #getElementPropertiesRows(element) {
         const isLoad = element.getProperty('type') === 'load';
+        const rows = isLoad ? this.#loadRows(element) : [];
         const labels = {
-            basekv: 'Line voltage (kV)', kw: isLoad ? 'Peak load (kW)' : 'Power (kW)', kwh: 'Energy (kWh)',
-            pf: 'Power factor (lagging)', kvar: 'Reactive power (kvar)',
+            basekv: 'Line voltage (kV)', kw: 'Power (kW)', kwh: 'Energy (kWh)',
             singlePhaseLoadCount: 'Single-phase services', threePhaseLoadCount: 'Three-phase services'
         };
-        const rows = [];
-        const properties = {...element.getProperties()};
-        // A saved wizard without a power factor used 660 kvar per load. Make that
-        // assumption editable while retaining it if the user resubmits unchanged.
-        if (isLoad && !('pf' in properties) && !('kvar' in properties)) properties.kvar = 660;
-        for (const [key, val] of Object.entries(properties)) {
-            if (['namespace', 'name', 'type', 'parent', 'loadProfile'].includes(key)) continue;
-            const label = labels[key] ?? key;
-            const detail = document.createElement('div');
-            const input = document.createElement('input');
-            input.setAttribute('aria-label', `${element.getProperty('name')} ${label}`);
-            input.value = val;
-            if (isLoad && key === 'kw') {
-                input.readOnly = true;
-                input.dataset.meter = detail.dataset.meter = element.fullName;
-                input.dataset.property = 'kw';
-                detail.dataset.property = 'loadProfile';
-                detail.textContent = meterSummary(properties.loadProfile);
-            } else {
-                input.inputMode = key.endsWith('Count') ? 'numeric' : 'decimal';
-                input.addEventListener('change', () => {
-                    try {
-                        this.#controller.setProperty(element.fullName, key, input.value.trim());
-                        detail.textContent = '';
-                        detail.classList.remove('caution');
-                    } catch (error) {
-                        detail.textContent = error.message;
-                        detail.classList.add('caution');
-                    }
-                });
-            }
-            rows.push([null, label, input, detail]);
+        for (const [key, val] of Object.entries(element.getProperties())) {
+            if (!(key in labels) || (isLoad && key === 'kw')) continue;
+            const errorElement = document.createElement('div');
+            const valueInput = document.createElement('input');
+            valueInput.value = val;
+            valueInput.inputMode = key.endsWith('Count') ? 'numeric' : 'decimal';
+            valueInput.setAttribute('aria-label', element.getProperty('name') + ' ' + labels[key]);
+            valueInput.addEventListener('change', () => {
+                try {
+                    this.#controller.setProperty(element.fullName, key, valueInput.value.trim());
+                    errorElement.textContent = '';
+                    errorElement.classList.remove('caution');
+                } catch (e) {
+                    errorElement.textContent = e.message;
+                    errorElement.classList.add('caution');
+                }
+            });
+            rows.push([null, labels[key], valueInput, errorElement]);
         }
         return rows;
     }

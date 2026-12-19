@@ -75,7 +75,8 @@ export function restoreOverrides(draft, revision, savedLayout, initial, apply) {
 }
 
 export function watchDraft(revision) {
-    const key = 'microgridup:draft:' + location.pathname;
+    // A successful rename updates both the edit URL and its revision in place.
+    const key = () => 'microgridup:draft:' + location.pathname;
     const initial = JSON.stringify(captureSettings(fields()));
     const initialOverrides = window.reoptParametersModel.getExportData();
     const savedLayout = () => {
@@ -89,7 +90,7 @@ export function watchDraft(revision) {
         document.getElementById(id).addEventListener('input', () => { selectionChanged = true; });
     }
     const discard = () => {
-        try { sessionStorage.removeItem(key); } catch { /* Private storage may be disabled. */ }
+        try { sessionStorage.removeItem(key()); } catch { /* Private storage may be disabled. */ }
     };
     const save = () => {
         if (submitted) return;
@@ -110,9 +111,10 @@ export function watchDraft(revision) {
             return;
         }
         const selected = [...document.querySelectorAll('#criticalLoadsSelect input:checked')].map(box => box.closest('label').textContent);
-        const draft = {percentFields: true, revision, settings, wizard, selected, ...overrides,
+        const current = document.getElementById('modelInfoForm').dataset.editRevision ?? revision;
+        const draft = {percentFields: true, revision: current, settings, wizard, selected, ...overrides,
             circuit: window.circuitVersion, lines: document.getElementById('FAULTED_LINES').value};
-        try { sessionStorage.setItem(key, JSON.stringify(draft)); } catch { discard(); }
+        try { sessionStorage.setItem(key(), JSON.stringify(draft)); } catch { discard(); }
     };
     // pagehide runs synchronously on a normal refresh, including before a text
     // field has lost focus. Ordinary navigation to New should still start fresh.
@@ -121,7 +123,7 @@ export function watchDraft(revision) {
     let draft;
     try {
         if (performance.getEntriesByType('navigation')[0]?.type === 'reload') {
-            draft = JSON.parse(sessionStorage.getItem(key));
+            draft = JSON.parse(sessionStorage.getItem(key()));
         }
     } catch { /* Storage unavailable or a stale draft. */ }
     discard();

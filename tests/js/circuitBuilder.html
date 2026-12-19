@@ -90,12 +90,12 @@
             const peak = select('clinic Peak load (kW)');
             check(peak.readOnly && peak.value === '3', 'Meter peak must come from the CSV');
             check(peak.closest('tr').textContent.includes('26,280 kWh'), 'Missing annual energy summary');
-            const pf = select('clinic Power factor (lagging)');
+            const pf = select('clinic Power factor');
             pf.value = '1.1';
-            pf.dispatchEvent(new Event('change'));
+            pf.dispatchEvent(new Event('input'));
             check(pf.closest('tr').querySelector('.caution'), 'Invalid power factor accepted');
             pf.value = '.8';
-            pf.dispatchEvent(new Event('change'));
+            pf.dispatchEvent(new Event('input'));
             check(!pf.closest('tr').querySelector('.caution') && Number(clinic.getProperty('pf')) === .8,
                 'Did not keep the edited power factor');
             check(parser.getLoads()[1].getProperty('pf') === .95, 'Edited the source CSV meter');
