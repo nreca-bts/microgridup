@@ -2,7 +2,7 @@
 
 Each push to `main` starts a full build. A newer push cancels the previous build if it is still running. A successful build publishes the tested image to GHCR as `sha-<commit>` and records its registry digest. Merging alone changes neither the desktop tag nor the live site.
 
-Both releases use that digest. Wait for **build-and-test** on the current `main` commit. If the release record is missing or expired, rerun the **push** build for that commit. PRs and manual test runs do not publish release images.
+Both releases use that digest. Desktop promotion and the standard `deploy` option require **build-and-test** to pass on the current `main` commit. If the release record is missing or expired, rerun the **push** build for that commit. PRs and manual test runs do not publish release images.
 
 ## Desktop and Docker users
 
@@ -10,12 +10,13 @@ Run **Actions → [Promote desktop image](https://github.com/nreca-bts/microgrid
 
 ## Shared host
 
-Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup/actions/workflows/deploy.yml) → Run workflow** on `main`. Run `check` (the default) first. If it succeeds, start a new run and choose `deploy`. Confirm the commit and operation when reviewing the production request.
+Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup/actions/workflows/deploy.yml) → Run workflow** on `main`. Run `check` (the default) first. If it succeeds, start a new run and choose the desired deployment option. Confirm the commit and operation when reviewing the production request.
 
 | Operation | Result |
 | --- | --- |
 | `check` | Verify the existing service, image, data mounts, idle state, internal health and protected HTTPS endpoint. Use this first. |
 | `deploy` | Release the image tested by the successful push build for the selected main commit. The site briefly returns 503 while the host snapshots data and replaces the service. |
+| `deploy latest successful build` | Use the newest successful **build-and-test** push on `main` at selection time, even if a newer build is running, cancelled or failed. The run summary identifies the selected build, commit and digest. The commit must still be in main’s history. A missing or invalid release record stops deployment. |
 | `rollback` | Switch to the previous local image digest after another snapshot. Keep the current project files. Use only for data-compatible versions. |
 
 Use a fresh dispatch for every operation. A second rollback can swap the two versions again. Checks and rollbacks do not need a successful build of the new version.
