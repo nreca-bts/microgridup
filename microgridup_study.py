@@ -88,6 +88,8 @@ def warning_hint(message):
 		return 'Warning', 'Equipment', '#island-results'
 	if message.startswith('Outages CSV:'):
 		return 'Warning', 'Resilience', 'output_resilience.html'
+	if 'hosting capacity snapshot' in message:
+		return 'Warning', 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'
 	if message.startswith(('Grid-connected', 'Hosting capacity')):
 		return 'Warning', 'Interconnection', 'timeseries_load.csv.plot.html'
 	if message.startswith(('Control simulation', 'Control simulates', 'Islanded')) or any(phrase in message for phrase in (
@@ -106,4 +108,13 @@ def warnings_by_priority(text):
 		message = message.strip()
 		if message and message != 'None':
 			items[message] = warning_hint(message)
-	return dict(sorted(items.items(), key=lambda row: row[1][0] == 'Note'))
+
+	def priority(row):
+		message, (kind, label, _) = row
+		if any(phrase in message for phrase in ('simulated outage dispatch', 'critical service voltage', 'kVA rating in')):
+			return 0
+		if label == 'Coverage':
+			return 1
+		return 3 if kind == 'Note' else 2
+
+	return dict(sorted(items.items(), key=priority))

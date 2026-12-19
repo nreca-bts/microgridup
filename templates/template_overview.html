@@ -22,13 +22,31 @@
         {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list if warnings is string else warnings %}
         <section class="notes" aria-label="Design warnings">
             <h3>Design warnings{% if warnings is mapping and 'Note' in warnings.values() | map(attribute=0) %} and notes{% endif %} ({{ messages | length }})</h3>
+            {% macro warning_list(group) %}
             <ul>
-            {% for message in messages %}
+            {% for message in group %}
                 {% if warnings is mapping %}{% set kind, label, target = warnings[message] %}{% endif %}
                 <li>{% if kind == 'Note' %}<strong>Note.</strong> {% endif %}{{ message | e }}{% if target %}
                     <a href="{{ target | e }}"{% if not target.startswith('#') %} data-report="{{ label | e }}" target="_blank" rel="noopener"{% endif %}>{{ label | e }}</a>{% endif %}</li>
             {% endfor %}
             </ul>
+            {% endmacro %}
+            {% set ordered = messages | list %}
+            {{ warning_list(ordered[:3]) }}
+            {% if ordered | length > 3 %}
+            <details id="more-warnings">
+                <summary>{{ ordered | length - 3 }} more</summary>
+                {{ warning_list(ordered[3:]) }}
+            </details>
+            <script>
+                window.addEventListener('beforeprint', () => {
+                    const more = document.getElementById('more-warnings');
+                    if (more.open) return;
+                    more.open = true;
+                    window.addEventListener('afterprint', () => { more.open = false; }, {once: true});
+                });
+            </script>
+            {% endif %}
         </section>
         {% endif %}
         {% if service %}

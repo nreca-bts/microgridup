@@ -78,3 +78,18 @@ class StudyDetailsTests(unittest.TestCase):
 		self.assertIn('&lt;2017&gt;', page)
 		self.assertIn('<summary>Study details</summary>', page)
 		self.assertIn('Design warnings and notes (3)', page)
+
+	def test_long_lists_keep_electrical_limits_and_missed_starts_in_view(self):
+		messages = ['Existing equipment', 'Before adding generation, the hosting capacity snapshot shows',
+			'Supporting critical loads across microgrids assumes AMI', 'mg0 falls short for 8 outage starts',
+			'mg1 critical service voltage was outside limits', 'mg2 cannot follow the simulated outage dispatch']
+		hints = study.warnings_by_priority('\n'.join(messages))
+		template = Path(__file__).resolve().parents[1] / 'templates/template_overview.html'
+		page = Template(template.read_text()).render(inputs={}, summary={'Microgrid Name': []}, warnings=hints)
+		first, rest = page.split('<details id="more-warnings">')
+		for message in messages[3:]:
+			self.assertIn(message, first)
+		for message in messages[:3]:
+			self.assertIn(message, rest)
+		self.assertIn('hosting_capacity/traditionalGraphTable.html', rest)
+		self.assertIn('<summary>3 more</summary>', rest)
