@@ -573,7 +573,10 @@ def test_mackelroy():
 			"windMin": 0.0,
 			"windMacrsOptionYears": 0,
 			"windItcPercent": 0.26,
-			"maxRuntimeSeconds": 240
+			# With grid-connected diesel, HiGHS needs up to 8,760 on/off
+			# decisions per island. Allow for CPU contention with Lehigh
+			# on the release runner. Keep the same 5% gap and all checks.
+			"maxRuntimeSeconds": 360
 		},
 		"MICROGRIDS": {
 			"mg0": {
