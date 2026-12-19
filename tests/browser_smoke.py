@@ -283,9 +283,13 @@ def duplicate_edit_results(page):
 	page.locator('#submitEverything').click()
 	expect(page.locator('#project-error')).to_contain_text('Click Rename')
 	expect(name).to_be_focused()
+	# At phone width Rename wraps below the field, where a tooltip used to block it.
+	desktop = page.viewport_size
+	page.set_viewport_size({'width': 320, 'height': 800})
 	with page.expect_response('**/rename?edit=*') as renamed:
 		rename.click()
 	assert renamed.value.status == 200
+	page.set_viewport_size(desktop)
 	page.wait_for_url('**/edit/copy-2')
 	expect(rename).to_be_disabled()
 	expect(page.locator('#DESCRIPTION')).to_have_value('Updated study')

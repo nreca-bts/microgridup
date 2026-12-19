@@ -262,6 +262,8 @@ main > .step {
     width: min(20rem, 80vw);
     box-shadow: 0 2px 6px rgb(0 0 0 / 15%);
 }
+/* Keep the wrapped Rename button reachable while the name field has focus. */
+.step .tooltip:has(+ #MODEL_DIR[data-saved-name]:focus) .classic { display: none; }
 .step .tooltip .classic a { color: white; text-decoration: underline; }
 .step :is(fieldset, .advanced) { min-width: 0; max-width: 100%; }
 .step :is(#circuitTableView, #reoptParametersMVC) { overflow-x: auto; }
