@@ -19,6 +19,7 @@ import microgridup_hosting_cap
 import microgridup_resilience
 import microgridup_validation
 import microgridup_study
+from microgridup_map import add_schematic
 
 
 # - All path referencing should be done though these constants in this module
@@ -193,6 +194,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		with open(new_path, 'w+') as out_file:
 			json.dump(omd, out_file, indent=4)
 		geo.map_omd(new_path, 'circuit_map', open_browser=False)
+		add_schematic('circuit_map')
 		# - Perform a control sim on circuit_plug_mgAll.dss. An empty list of outage locations means that the user chose "None (no outage simulation)",
 		#   so the sim is skipped and the Control tab says so
 		control_completed = False

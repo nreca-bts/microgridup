@@ -11,6 +11,9 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.browser_drafts import saved_drafts
+from tests.editor_check import editor_check
+
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
 
@@ -241,6 +244,10 @@ def upload_partition_cancel(page):
 	for name, island in expected.items():
 		assert set(islands[name]['loads']) == set(island['loads']), name
 	assert '634a_data_center' in preview.value.text()
+	offline = page.frame_locator('#previewIframe').locator('#circuit-schematic')
+	expect(offline).to_be_visible()
+	expect(offline).to_contain_text('634a_data_center')
+	expect(offline.locator('svg circle').first).to_be_visible()
 	expect(page.locator('#previewIframe')).to_be_visible()
 	expect(page.locator('#fuel-summary')).to_contain_text('3 × 4,000 gal')
 	page.locator('#fuelScope').select_option('island')
@@ -374,7 +381,7 @@ def smoke(base):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (editor_startup, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
+		for check in (editor_check, editor_startup, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())

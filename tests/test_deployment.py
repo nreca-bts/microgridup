@@ -91,6 +91,10 @@ class Deployment(unittest.TestCase):
                 os.environ["OPERATION"] = op
                 deploy.plan(TARGET)
                 self.assertIn("release=" + op, Path(tmp, "out").read_text().splitlines())
+                summary = Path(tmp, "summary").read_text()
+                self.assertIn("/static/editor-check.html", summary)
+                for private_value in TARGET.values():
+                    self.assertNotIn(private_value, summary)
             with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), self.assertRaises(SystemExit):
                 deploy.plan(TARGET)
             api.return_value = {"object": {"sha": "d"*40}}

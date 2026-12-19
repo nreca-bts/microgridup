@@ -84,6 +84,8 @@ def plan(config):
         print(f"role={config['role']}\nrelease={release}", file=output)
     with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"Requested **{op}** for `{sha}` · `{release}`", file=summary)
+        print("\nAfter the host command succeeds, open `/static/editor-check.html` on the shared site "
+              "in your signed-in browser to verify the live editor.", file=summary)
 
 
 def ssm(*args):

@@ -47,15 +47,19 @@ runs:
       run: |
         set -o pipefail
         docker run --rm mguim -m tests.backend_full "$GROUP" 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
-    - name: Wait for a successful response from the GUI
+    - name: Check the release image's actual New Project controls in Chrome
       if: inputs.group != 'mackelroy'
       shell: bash
       run: |
+        python3 -m venv "$RUNNER_TEMP/browser"
+        python="$RUNNER_TEMP/browser/bin/python"
+        "$python" -m pip install playwright==1.55.0
         docker run --rm -d -p 127.0.0.1:5000:5000 --name mgucont mguim
         trap 'docker stop mgucont' EXIT
         for i in {1..40}; do
           if curl -fsS --max-time 3 http://127.0.0.1:5000/ -o /dev/null; then
             if curl -fsS --max-time 3 http://127.0.0.1:5000/healthcheck | jq -e '.status == "running"'; then
+              "$python" -m tests.editor_check
               exit 0
             fi
           fi
@@ -71,8 +75,5 @@ runs:
           -e OMF_GRIDLABD_AUTO_INSTALL=0 -e OMF_SPLAT_AUTO_INSTALL=0 \
           -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests.browser_server --docker
         trap 'docker stop mgu-browser' EXIT
-        python3 -m venv "$RUNNER_TEMP/browser"
-        python="$RUNNER_TEMP/browser/bin/python"
-        "$python" -m pip install playwright==1.55.0
         curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 http://127.0.0.1:5001/healthcheck
-        "$python" -m tests.browser_smoke --docker
+        "$RUNNER_TEMP/browser/bin/python" -m tests.browser_smoke --docker

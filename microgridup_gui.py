@@ -1153,6 +1153,7 @@ def previewOldPartitions():
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
 	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
+	microgridup.add_schematic(output_dir)
 	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
@@ -1544,6 +1545,7 @@ def previewPartitions():
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
 	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
+	microgridup.add_schematic(output_dir)
 	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 

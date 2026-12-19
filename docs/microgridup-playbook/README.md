@@ -466,6 +466,12 @@ On the Home screen, click **+ New Project**. For a quick test, click
 circuit, selects eight critical loads and previews one microgrid.
 Review the settings in Steps 4 and 5 before clicking **Run Project**.
 
+Use **Save draft** to keep one unfinished new project, including its files,
+in this browser profile. Anyone using that profile can open it. Choose
+**Resume draft** on New Project to return. Submit the same circuit again
+to restore its critical loads and layout, then preview before running.
+**Delete draft** removes the local copy and leaves the form unchanged.
+
 The walkthrough video uses ten critical loads and compares two manual
 layouts. To reproduce that study, follow the settings in the
 [transcript](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt).
@@ -705,6 +711,11 @@ outputs:
 <caption><p>Figure 1. Screenshot of sample graphs from Overview tab</p></caption>
 
 ### Map
+
+The circuit preview and Map tab include a schematic you can use without
+map tiles or online mapping libraries. Select a load to locate it on
+the circuit. The interactive map needs its online resources for editing.
+Use **Refresh report** to add the schematic to an older saved map.
 
 The Map tab includes a GIS map of modeled microgrid or network of
 microgrids, with different colors indicating distinct microgrids. This

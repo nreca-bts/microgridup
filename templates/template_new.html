@@ -57,6 +57,14 @@
                     retry.textContent = 'Reload controls';
                     retry.addEventListener('click', () => location.reload());
                     message.append(retry);
+                    if (window.self === window.top) {
+                        const check = document.createElement('a');
+                        check.href = '/static/editor-check.html';
+                        check.target = '_blank';
+                        check.rel = 'noopener';
+                        check.textContent = 'Check editor';
+                        message.append(' ', check);
+                    }
                 });
             </script>
             {% endif %}
@@ -66,6 +74,13 @@
                 <div class="sample-row">
                     <button type="button" id="load-test-files" disabled>Load Lehigh test files</button>
                     <small id="test-files-status" role="status">Quick test · 8 critical loads · 1 microgrid</small>
+                </div>
+                <div class="sample-row" id="draft-controls">
+                    <button type="button" id="save-draft" disabled>Save draft</button>
+                    <button type="button" id="resume-draft" hidden>Resume draft</button>
+                    <button type="button" id="delete-draft" hidden>Delete draft</button>
+                    <small>One draft with files, stored only in this browser. Anyone using this profile can open it.</small>
+                    <small role="status" id="draft-status"></small>
                 </div>
                 {% endif %}
             <form id="modelInfoForm" enctype="multipart/form-data"{% if in_data.edit_revision %} data-edit-revision="{{ in_data.edit_revision }}"{% endif %}>
@@ -1104,7 +1119,15 @@
 		// A damaged draft or a missing progress badge must not disable Run.
 		try {
 			watchSteps();
-			finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
+			if (!(location.hash === '#editor-check' && window.self !== window.top)) {
+				finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
+				if (document.getElementById('draft-controls')) {
+					// Local storage is optional. Failure must never disable the editor.
+					import('/static/js/components/localDraft.js')
+						.then(module => module.initializeLocalDraft(overrides, finishDraft))
+						.catch(() => document.getElementById('draft-status').textContent = 'Draft storage unavailable.');
+				}
+			}
 			status.remove();
 		} catch (error) {
 			console.warn('Could not initialize project helpers', error);
