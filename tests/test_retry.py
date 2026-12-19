@@ -1,4 +1,4 @@
-"""A retry uses the failed attempt's saved inputs, never a mixture of versions."""
+"""Editing or retrying a project uses a single version of its saved inputs."""
 import fcntl
 from io import BytesIO
 import json
@@ -65,6 +65,44 @@ class RetryTests(unittest.TestCase):
 		match = re.search(r'id="retry-note" data-revision="([a-f0-9]+)"', page.text)
 		self.assertIsNotNone(match)
 		return '?retry=' + match[1]
+
+	def edit_query(self):
+		page = self.client.get('/edit/west')
+		self.assertEqual(page.status_code, 200, page.data[:200])
+		match = re.search(r'data-edit-revision="([a-f0-9]+)"', page.text)
+		self.assertIsNotNone(match)
+		return '?edit=' + match[1]
+
+	def test_edit_selects_original_meters_even_if_saved_path_is_bare_or_stale(self):
+		saved = self.live / 'allInputData.json'
+		for stored, actual in [('loads_original.csv', 'loads_original.csv'), ('loads.csv', 'loads_original.csv'),
+				('loads_original.csv', 'loads.csv')]:
+			with self.subTest(stored=stored, actual=actual):
+				if actual == 'loads.csv':
+					(self.live / 'loads_original.csv').unlink()
+				saved.write_text(json.dumps(dict(json.loads(saved.read_text()), LOAD_CSV=stored)))
+				page = self.client.get('/edit/west')
+				self.assertIn(f'name="LOAD_CSV_NAME" value="{actual}"', page.text)
+				with self.client.get(f'/rfile/west/{actual}' + self.edit_query()) as meters:
+					self.assertEqual(meters.text.splitlines()[:2], ['clinic', '90' if actual == 'loads.csv' else '80'])
+
+	def test_stale_edit_cannot_mix_new_inputs_with_the_old_form_or_stage_uploads(self):
+		form = dict(MODEL_DIR='west', onEditFlow='true', DSS_PATH='circuit.dss',
+			circuit_version=gui._circuit_version(self.live / 'circuit.dss'))
+		for name in ('loads_original.csv', 'additional_loadshape.csv', 'outages.csv', 'allInputData.json', 'loads.csv'):
+			with self.subTest(name=name), patch.object(gui.multiprocessing, 'Process') as worker:
+				if name == 'loads.csv':
+					(self.live / 'loads_original.csv').unlink()
+				query = self.edit_query()
+				path = self.live / name
+				path.write_bytes(path.read_bytes() + b'\n')
+				self.assertNotEqual(query, self.edit_query())
+				self.assertEqual(self.client.get(f'/rfile/west/{name}' + query).status_code, 409)
+				response = self.client.post('/run' + query, data=dict(form, LOAD_CSV=(BytesIO(b'new'), 'new.csv')))
+				self.assertEqual(response.status_code, 409)
+				self.assertIn('Saved inputs changed', response.json['message'])
+				worker.assert_not_called()
+				self.assertFalse((self.root / 'uploads' / 'LOAD_CSV_west').exists())
 
 	def test_reopened_editor_reads_only_the_selected_version(self):
 		progress = self.client.get('/load/west').text

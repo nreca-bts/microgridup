@@ -361,14 +361,19 @@ def _saved_form(directory, target=None):
 	return inputs, form
 
 
-def _retry_revision(directory):
+def _saved_load_name(directory):
+	"""Edit and Run must use the same pre-growth meters, including for legacy studies."""
+	return 'loads_original.csv' if (directory / 'loads_original.csv').is_file() else 'loads.csv'
+
+
+def _input_revision(directory):
 	"""Identify the saved attempt even if two runs have the same CREATION_DATE."""
 	if not _inputs_ready(directory):
 		return None
 	# main replaces allInputData.json atomically. Also notice file replacements
 	# without hashing a full year of every meter on each editor request.
 	files = []
-	for name in ('allInputData.json', 'circuit.dss', 'loads_original.csv', 'outages.csv', 'additional_loadshape.csv'):
+	for name in ('allInputData.json', 'circuit.dss', _saved_load_name(directory), 'outages.csv', 'additional_loadshape.csv'):
 		try:
 			stat = (directory / name).stat()
 		except FileNotFoundError:
@@ -381,7 +386,7 @@ def _retry_form(directory, status):
 	"""Offer a retry only for a stopped attempt with its own saved inputs."""
 	if status not in ('crashed', 'cancelled', 'interrupted'):
 		return {}
-	revision = _retry_revision(directory)
+	revision = _input_revision(directory)
 	_, form = _saved_form(directory)
 	if form.get('MODEL_DIR') != directory.name or not form.get('MICROGRIDS'):
 		return {}
@@ -396,9 +401,9 @@ def _retry_form(directory, status):
 
 
 @app.before_request
-def _select_retry():
-	"""Pin all editor requests to one attempt. Writers already hold the project lock."""
-	revision = request.args.get('retry')
+def _select_editor_version():
+	"""Pin all editor requests to one version. Writers already hold the project lock."""
+	revision = request.args.get('retry', request.args.get('edit'))
 	if revision is None:
 		return
 	if request.endpoint == 'rfile':
@@ -414,9 +419,14 @@ def _select_retry():
 	if not isinstance(name, str) or not re.fullmatch('[a-z0-9-]+', name):
 		raise ValueError('Invalid project name.')
 	project = Path(microgridup.PROJ_DIR, name)
+	if 'retry' not in request.args:
+		if revision != _input_revision(project):
+			return jsonify(message='Saved inputs changed since you opened this project. Your edits are still here. '
+				'Open the latest project in another tab to compare before running.'), 409
+		return
 	status = _project_status(project)
 	source = _attempt(project)
-	if status not in ('crashed', 'cancelled', 'interrupted') or revision != _retry_revision(source):
+	if status not in ('crashed', 'cancelled', 'interrupted') or revision != _input_revision(source):
 		return jsonify(message='This attempt has changed. Reopen the project to review its latest settings and files.'), 409
 	g.retry_source = source
 
@@ -556,10 +566,14 @@ def edit(project):
 	project_dir = Path(microgridup.PROJ_DIR, project)
 	if not (project_dir / 'allInputData.json').is_file():
 		return 'No saved project inputs were found.', 404
+	revision = _input_revision(project_dir)
 	_, in_data = _saved_form(project_dir)
-	if not in_data:
+	if not revision or not in_data:
 		return 'The saved project inputs are incomplete or unreadable.', 409
-	if not (project_dir / 'loads_original.csv').is_file() and (
+	in_data['edit_revision'] = revision
+	load_file = _saved_load_name(project_dir)
+	in_data['LOAD_CSV'] = load_file if (project_dir / load_file).is_file() else None
+	if load_file == 'loads.csv' and (
 		in_data.get('LOAD_GROWTH_PERCENT') or in_data.get('LOAD_GROWTH_SPECIFIC') or in_data.get('ADDITIONAL_LOADSHAPE_CSV')
 	):
 		# Legacy projects saved only the adjusted profile. It cannot be reliably inverted.
@@ -1458,7 +1472,7 @@ def run():
 			data['UPLOAD_LOCATION'] = location
 	# - Save uploaded files and get paths to files
 	data['OUTAGE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'outages.csv', f'{microgridup.MGU_DIR}/uploads/HISTORICAL_OUTAGES_{model_name}', request, 'HISTORICAL_OUTAGES', 'OUTAGES_PATH')
-	load_file = 'loads_original.csv' if Path(absolute_model_directory, 'loads_original.csv').is_file() else 'loads.csv'
+	load_file = _saved_load_name(Path(absolute_model_directory))
 	data['LOAD_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, load_file, f'{microgridup.MGU_DIR}/uploads/LOAD_CSV_{model_name}', request, 'LOAD_CSV', 'LOAD_CSV_NAME')
 	data['ADDITIONAL_LOADSHAPE_CSV'] = _additional_profile(absolute_model_directory, model_name, request)
 	data['ADDITIONAL_LOADSHAPE_METER'] = request.form.get('ADDITIONAL_LOADSHAPE_METER', '') if data['ADDITIONAL_LOADSHAPE_CSV'] else ''

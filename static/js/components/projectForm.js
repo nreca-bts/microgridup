@@ -1,8 +1,10 @@
-// The retry editor uses a separate saved version of the same project.
-// Keep the meter file, previews, uploads and run on that version across tabs.
+// Keep the meter file, previews, uploads and run on the version the user opened.
+// Retry reads a separate attempt. Edit always reads the published study.
 export function fetchProject(path, options) {
-    const revision = document.getElementById('retry-note')?.dataset.revision;
-    return fetch(revision ? path + '?retry=' + encodeURIComponent(revision) : path, options);
+    const retry = document.getElementById('retry-note')?.dataset.revision;
+    if (retry) return fetch(path + '?retry=' + encodeURIComponent(retry), options);
+    const edit = document.getElementById('modelInfoForm')?.dataset.editRevision;
+    return fetch(edit ? path + '?edit=' + encodeURIComponent(edit) : path, options);
 }
 
 // Shared by the wizard, circuit uploader, and editor. A selection is only as

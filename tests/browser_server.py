@@ -14,6 +14,7 @@ from werkzeug.serving import make_server
 
 import microgridup as mgu
 import microgridup_gui as gui
+import microgridup_study as study
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +28,8 @@ def _saved_report(projects):
 		shutil.copyfile(sample / filename, project / filename)
 	inputs = json.loads((project / 'allInputData.json').read_text())
 	templates = Environment(loader=FileSystemLoader(ROOT / 'templates'))
-	for pattern in ('mg_add_cost_*.csv', 'ultimate_rep_*.csv', 'reopt_mg0/*.json', 'reopt_mg0/*.csv'):
+	for pattern in ('mg_add_cost_*.csv', 'ultimate_rep_*.csv', 'reopt_mg0/*.json', 'reopt_mg0/*.csv',
+			'timeseries_*.csv.plot.html', 'hosting_capacity/traditionalGraph*.html', 'plotly-*.min.js'):
 		for source in sample.glob(pattern):
 			target = project / source.relative_to(sample)
 			target.parent.mkdir(exist_ok=True)
@@ -35,10 +37,14 @@ def _saved_report(projects):
 	os.chdir(project)
 	stats, upgrades = mgu._project_summary(sorted(inputs['MICROGRIDS']))
 	overview = templates.get_template('template_overview.html').render(
-		inputs=inputs, summary=stats, add_cost_rows=upgrades, chart_html=mgu.summary_charts(stats))
+		inputs=inputs, summary=stats, add_cost_rows=upgrades, chart_html=mgu.summary_charts(stats),
+		warnings=study.warnings_by_priority(
+			'Grid-connected load voltage outside limits.\n'
+			'Before adding generation, the hosting capacity snapshot shows overloads.'))
 	(project / 'overview.html').write_text(overview)
 	report = templates.get_template('template_output.html').render(
-		model_name=sample.name, mg_names_and_reopt_folders={'mg0': 'reopt_mg0'}, raw_files=['loads.csv'])
+		model_name=sample.name, mg_names_and_reopt_folders={'mg0': 'reopt_mg0'}, raw_files=['loads.csv'],
+		timeseries_gen_csv_plot_html_show=True, timeseries_control_csv_plot_html_show=True)
 	(project / 'output_final.html').write_text(report)
 
 
