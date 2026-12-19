@@ -19,7 +19,7 @@ from microgridup_gen_mgs import partition_omd, form_microgrids, form_mg_groups, 
 import microgridup_validation
 import microgridup_progress as progress
 import microgridup
-from microgridup_hosting_cap import service_requirements
+from microgridup_hosting_cap import editor_snapshot, service_requirements
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB
@@ -766,6 +766,19 @@ def _validate_location(lat, lon):
 		raise ValueError('Latitude must be between -90 and 90 and longitude between -180 and 180.')
 
 
+def _wizard_feeder_properties(feeder):
+	"""Keep OpenDSS's per-kft impedance and 400/600 A normal/emergency ratio."""
+	length_kft = microgridup_validation._input_number(feeder.get('lengthFt', 1333)) / 1000
+	amps = microgridup_validation._input_number(feeder.get('normalAmps', 400))
+	if not 0 < length_kft < math.inf:
+		raise ValueError(f'Feeder "{feeder["name"]}" needs a positive length in feet.')
+	if not 0 < amps * 1.5 < math.inf:
+		raise ValueError(f'Feeder "{feeder["name"]}" needs a positive normal ampacity in amps.')
+	# Leave the original line definition unchanged for the default rating.
+	rating = '' if amps == 400 else f' normamps={amps} emergamps={amps * 1.5}'
+	return f'length={length_kft} units=kft{rating}'
+
+
 def _wizard_load_power(load):
 	"""Write the peak kW first so OpenDSS applies the chosen PF or kvar to that rating."""
 	name = load['name']
@@ -844,9 +857,7 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			dssString += f'{command} object=vsource.{obName} basekv={stations[obName.lower()]} bus1={obName}_bus.1.2.3 pu=1.00 r1=0 x1=0.0001 r0=0 x0=0.0001 \n'
 			busList.append(f'{obName}_bus')
 		elif obType == 'feeder':
-			# Default line impedance is per 1,000 ft. Keep the physical length at 1,333 ft.
-			# https://opendss.epri.com/Line.html
-			dssString += f'new object=line.{obName} phases=3 bus1={ob["parent"]}_bus.1.2.3 bus2={obName}_end.1.2.3 length=1.333 units=kft\n'
+			dssString += f'new object=line.{obName} phases=3 bus1={ob["parent"]}_bus.1.2.3 bus2={obName}_end.1.2.3 {_wizard_feeder_properties(ob)}\n'
 			busList.append(f'{obName}_end')
 		elif obType == 'load':
 			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} {_wizard_load_power(ob)}\n'
@@ -884,7 +895,7 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	_remove_upload_files(dssFilePath)
 	with open(dssFilePath, "w") as outFile:
 		outFile.writelines(dssString)
-	loads, inventory = _circuit_inventory(dssFilePath)
+	loads, inventory = _circuit_inventory(dssFilePath, screen=not test_run)
 	if not test_run:
 		return jsonify(loads=loads, inventory=inventory, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath),
 			filename=dssFilePath, circuit_version=_circuit_version(dssFilePath), services=service_requirements(dssFilePath, elements))
@@ -961,7 +972,7 @@ def uploadDss():
 		clean_path = Path(folder, 'clean', 'circuit.dss')
 		clean_path.parent.mkdir()
 		log_path = _import_upload(upload_path, clean_path, center, folder)
-		loads, inventory = _circuit_inventory(str(clean_path))
+		loads, inventory = _circuit_inventory(str(clean_path), screen=True)
 		microgridup_validation.raise_for_circuit_without_loads(loads)
 		# - The sources are checked on the circuit as every partition method sees it, so that the user learns of a load without a source, or of two
 		#   sources that feed the same loads, before Step 3. Whether sources that each feed loads of their own can be partitioned depends on the
@@ -1131,7 +1142,7 @@ def getLoadsFromExistingFile():
 	request_json = request.get_json()
 	project = _editor_directory(request_json['MODEL_DIR'])
 	path = str(project / 'circuit.dss')
-	loads, inventory = _circuit_inventory(path)
+	loads, inventory = _circuit_inventory(path, screen=True)
 	critical = {name.casefold() for name in request_json.get('CRITICAL_LOADS', [])}
 	services = service_requirements(path, _saved_inputs(project).get('jsCircuitModel', ()))
 	return jsonify(loads=loads, inventory=inventory, services=services, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
@@ -1895,7 +1906,84 @@ def nice_pos(G):
 	# return nx.spring_layout(G, iterations=500)
 	return nx.kamada_kawai_layout(G)
 
-def _circuit_inventory(path):
+def _screen_worker(connection, circuit):
+	"""Never load a circuit into the web worker's process-wide OpenDSS engine."""
+	try:
+		os.chdir(Path(circuit).parent)
+		connection.send(editor_snapshot(circuit))
+	except Exception as exc:
+		if 'did not converge' in str(exc).lower():
+			connection.send(dict(warning=True, text='OpenDSS did not converge. Check voltage bases, connections and load ratings.'))
+		else:
+			connection.send(None)
+	finally:
+		connection.close()
+
+
+def _screen_circuit(path, timeout=5):
+	"""One bounded, advisory solve on a private copy of the normalized DSS."""
+	unavailable = dict(warning=True, text='OpenDSS snapshot unavailable. Review the circuit before relying on its results.')
+	try:
+		text = Path(path).read_text()
+		# Only standalone network descriptions are eligible for an automatic
+		# check. Skip command scripts, external profiles and time series.
+		for line in text.splitlines():
+			line = line.strip().lower()
+			if not line or line.startswith(('!', '//')):
+				continue
+			if (line.split()[0] not in ('clear', 'new', 'edit', 'enable', 'disable', 'open', 'close',
+					'makebuslist', 'setbusxy', 'calcvoltagebases', '~')
+					and not re.match(r'set\s+(defaultbasefreq(?:uency)?|earthmodel|voltagebases)\s*=', line)):
+				return unavailable
+			if re.search(r'\b(?:file|csvfile|sngfile|dblfile)\s*=', line):
+				return unavailable
+		with TemporaryDirectory() as folder:
+			circuit = Path(folder, 'circuit.dss')
+			circuit.write_text(text)
+			receiver, sender = multiprocessing.Pipe(duplex=False)
+			with receiver, sender:
+				process = multiprocessing.Process(target=_screen_worker, args=(sender, str(circuit)))
+				process.start()
+				sender.close()
+				try:
+					if receiver.poll(timeout):
+						return receiver.recv() or unavailable
+				finally:
+					if process.is_alive():
+						process.kill()
+					process.join()
+	except (OSError, ValueError, EOFError, RuntimeError, AssertionError):
+		app.logger.info('Could not complete circuit snapshot', exc_info=True)
+	return unavailable
+
+
+def _equipment_ratings(active):
+	"""Only show known nameplate quantities from connected equipment."""
+	ratings = []
+	for ob in active:
+		if ob.get('object') == 'storage':
+			kind = 'storage'
+		elif ob.get('object') == 'generator':
+			kind = {'fossil': 'generator', 'solar': 'solar', 'wind': 'wind'}.get(ob['name'].lower().partition('_')[0])
+			if not kind:
+				continue
+		else:
+			continue
+		try:
+			kw = float(ob['kwrated' if kind == 'storage' else 'kw'])
+			kwh = float(ob['kwhrated']) if kind == 'storage' else None
+		except (KeyError, TypeError, ValueError):
+			continue
+		if not 0 <= kw < math.inf or (kwh is not None and not 0 <= kwh < math.inf):
+			continue
+		rating = dict(name=ob['name'], type=kind, kw=kw)
+		if kwh is not None:
+			rating['kwh'] = kwh
+		ratings.append(rating)
+	return ratings
+
+
+def _circuit_inventory(path, *, screen=False):
 	"""Show the same connected loads and equipment used by the partitioner."""
 	omd = dssConvert.evilDssTreeToGldTree(dssConvert.dssToTree(path))
 	active = microgridup_validation.connected_omd(omd).values()
@@ -1905,7 +1993,10 @@ def _circuit_inventory(path):
 	buses = {ob['name']: ob for ob in active if ob.get('object') == 'bus'}
 	bus = next((ob for ob in buses.values() if microgridup_validation._valid_coordinates(ob)), None)
 	location = {key: bus[key] for key in ('name', 'latitude', 'longitude')} if bus else None
-	return loads, {'assets': assets, 'location': location}
+	inventory = {'assets': assets, 'location': location, 'ratings': _equipment_ratings(active)}
+	if screen:
+		inventory['snapshot'] = _screen_circuit(path)
+	return loads, inventory
 
 
 def getLoads(path):

@@ -31,6 +31,37 @@ function fuelText(scope, limit, count, allocation) {
     return gallons(total) + ' allocated across ' + count + (count === 1 ? ' microgrid' : ' microgrids') + ' · ' + pieces.join(' · ');
 }
 
+// Same diesel energy yield as microgridup._get_outage_feasibility_diagnostics.
+// This conversion says nothing about dispatch, installed capacity or survival.
+const kwhPerGallon = 13.105;
+export function fuelHours(demand, allocation, overrides, defaults) {
+    if (allocation.over) return [];
+    const estimates = [];
+    for (const {name, peakKw, existing} of demand) {
+        const settings = overrides[name]?.reopt_inputs;
+        if (!settings || !Number.isFinite(peakKw) || peakKw <= 0) continue;
+        const enabled = settings.fossil ?? defaults.fossil;
+        const maximum = settings.dieselMax ?? defaults.dieselMax;
+        if (!existing && !(enabled && maximum > 0)) continue;
+        const gallons = settings.fuelAvailable ?? allocation.share;
+        const hours = gallons * kwhPerGallon / peakKw;
+        if (Number.isFinite(hours) && hours >= 0) estimates.push({name, peakKw, hours});
+    }
+    return estimates;
+}
+
+function fuelAdvice(estimates) {
+    if (!estimates.length) return '';
+    const format = n => n.toLocaleString('en-US', {maximumFractionDigits: 1});
+    const display = n => n > 0 && n < 0.1 ? '<0.1' : format(n);
+    const describe = item => `${item.name} ≈ ${display(item.hours)} h at ${display(item.peakKw)} kW`;
+    // Keep large layouts compact but always identify the shortest and longest allowances.
+    if (estimates.length > 3) estimates.sort((a, b) => a.hours - b.hours);
+    const values = estimates.length <= 3 ? estimates.map(describe).join(' · ')
+        : [describe(estimates[0]), describe(estimates.at(-1))].join(' to ');
+    return ' Diesel equivalent at constant critical peak (13.1 kWh/gal, assuming sufficient capacity) · ' + values + '.';
+}
+
 function overrideLines(overrides) {
     const lines = [];
     for (const [name, {reopt_inputs, ...costs}] of Object.entries(overrides)) {
@@ -150,24 +181,36 @@ export function initializeStudyEditor() {
         limit.dispatchEvent(new Event('change', {bubbles: true}));
     });
     renderTanks();
-    document.addEventListener('partitionschanged', renderTanks);
+    let demand = [];
+    document.addEventListener('partitionschanged', () => {
+        demand = [];
+        renderTanks();
+    });
+    document.addEventListener('islanddemand', event => {
+        demand = event.detail;
+        update();
+    });
     function update() {
         const overrides = window.reoptParametersModel.getExportData();
         const count = getCount(overrides);
         const amount = getLimit();
         const allocation = fuelAllocation(scope.value, amount, count, overrides);
-        const summary = field('tank-fields').querySelector('.caution') ? 'Check the individual tank limits.'
-            : fuelText(scope.value, amount, count, allocation);
+        const tankError = field('tank-fields').querySelector('.caution');
+        const summary = tankError ? 'Check the individual tank limits.' : fuelText(scope.value, amount, count, allocation);
         const invalid = allocation.over || !Number.isFinite(amount) || amount < 0;
         limit.setCustomValidity(invalid ? summary : '');
-        if (output.textContent !== summary) output.textContent = summary;
-        output.classList.toggle('summary-warning', invalid);
+        const estimates = invalid || tankError || overridePanel.querySelector('.caution') ? []
+            : fuelHours(demand, allocation, overrides, {fossil: field('fossil').checked, dieselMax: Number(value('dieselMax'))});
+        const excessive = estimates.some(item => item.hours > 8760);
+        const message = summary + fuelAdvice(estimates) + (excessive ? ' Check tank limits. Fuel exceeds a year at critical peak.' : '');
+        if (output.textContent !== message) output.textContent = message;
+        output.classList.toggle('summary-warning', invalid || excessive);
         for (const input of field('tank-fields').querySelectorAll('input')) {
             input.placeholder = invalid ? '' : 'Auto · ' + gallons(allocation.share);
         }
         const credit = field('wholesaleCost').closest('.chunk');
         credit.hidden = value('solarCanExport') !== 'true' && !credit.querySelector('.caution');
-        review(summary, overrides);
+        review(message, overrides);
     }
     // 'change' bubbles after the parameter editor has committed a new limit.
     document.addEventListener('change', update);

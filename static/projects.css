@@ -360,6 +360,13 @@ main > .step {
 .step .step-status.ready, #project-next { color: var(--green); }
 .step .next-action { margin: 0; }
 #circuitTableView [data-property=loadProfile] { padding-left: .5rem; }
+#load-duration svg {
+    width: min(100%, 35rem);
+    display: block;
+    fill: var(--muted);
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+}
 #meter-filter { margin-block: .375rem; }
 @media (max-width: 38rem) {
     .step .step-status { display: block; margin: .25rem 0 0; }
