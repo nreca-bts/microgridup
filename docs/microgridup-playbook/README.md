@@ -649,6 +649,15 @@ Interconnection, Control, Microgrids, Files, and Inputs—and most output
 tabs include graphs or images. Where relevant, tabular outputs are also
 included for easy export to other tools such as Microsoft Excel.
 
+Open a tab or individual microgrid and copy the address to share that
+view with someone who can access the project. Back and Forward revisit
+earlier tabs. A link to a missing island opens Overview.
+
+In Overview, expand **Equipment procurement** to compare existing
+equipment, new purchases and total capacity in service. Replacing a
+battery can retire existing capacity. Print includes the expanded details
+and restores the interactive view afterward.
+
 ### Rerunning a design
 
 MicrogridUP preserves uploaded readings in `loads_original.csv`. Each run

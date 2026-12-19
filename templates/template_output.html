@@ -517,25 +517,47 @@
                 button.setAttribute('aria-expanded', div.classList.toggle('expanded'));
             });
         }
-        const buttons = document.getElementsByClassName('js-nav--sideNav')[0].getElementsByTagName('button');
+        const buttons = document.querySelectorAll('#reports button[data-content]');
+        const title = document.querySelector('.js-nav--topNav div > span.span--sectionTitle');
+        const project = document.title;
+        // Island positions can change after a report refresh. Keep names separate
+        // from tab names so a microgrid called "Control" can be linked safely.
+        const reports = new Map();
         for (const btn of buttons) {
-            btn.addEventListener('click', function() {
-                if (btn.dataset.content) {
-                    for (const b of buttons) b.removeAttribute('aria-current');
-                    btn.setAttribute('aria-current', 'page');
-                }
-                // - Change page title
-                const buttonText = btn.dataset.title ?? btn.dataset.content;
-                if (buttonText !== undefined) {
-                    document.getElementsByClassName('js-nav--topNav')[0].getElementsByClassName('span--sectionTitle')[1].textContent = buttonText;
-                }
+            const {content, title: name} = btn.dataset;
+            const key = name === undefined ? content.toLowerCase() : 'microgrid/' + encodeURIComponent(name);
+            reports.set(key, btn);
+            btn.addEventListener('click', () => {
+                if (!btn.hasAttribute('aria-current')) history.pushState(null, '', '#' + key);
+                // Overview links focus a chart as soon as this click returns.
+                select(btn);
             });
-            // - Connect side nav buttons to sections
-            const section = document.querySelector(`section[data-content='${btn.dataset.content}']`)
-            if (section !== null) {
-                btn.addEventListener('click', () => showReport(section));
-            }
         }
+
+        function select(btn) {
+            const current = document.querySelector('#reports [aria-current]');
+            current.removeAttribute('aria-current');
+            btn.setAttribute('aria-current', 'page');
+            const group = btn.closest('.js-div--dropdownContainer');
+            if (group) {
+                group.classList.add('expanded');
+                group.previousElementSibling.setAttribute('aria-expanded', 'true');
+            }
+            title.textContent = btn.dataset.title ?? btn.dataset.content;
+            document.title = project + ' » ' + title.textContent;
+            showReport(document.querySelector(`section[data-content="${btn.dataset.content}"]`));
+        }
+
+        function restore() {
+            // Only open reports actually present in this study. Never use
+            // a fragment as a selector or as the URL of an iframe.
+            const key = location.hash.slice(1);
+            const btn = reports.get(key.includes('/') ? key : key.toLowerCase());
+            if (key && !btn) history.replaceState(null, '', '#overview');
+            select(btn ?? reports.get('overview'));
+        }
+        window.addEventListener('hashchange', restore);
+        window.addEventListener('load', restore, {once: true});
     }
 
     function setupTopNav() {
@@ -576,8 +598,11 @@
         // Start Plotly and the map at their visible width. Keep each frame alive
         // between visits so a zoom or a selected trace survives a tab change.
         for (const frame of section.querySelectorAll('iframe[data-src]')) {
-            frame.src = frame.dataset.src;
-            delete frame.dataset.src;
+            // Setting src on a live blank iframe creates an extra Back step.
+            const loaded = frame.cloneNode();
+            loaded.src = frame.dataset.src;
+            delete loaded.dataset.src;
+            frame.replaceWith(loaded);
         }
     }
 

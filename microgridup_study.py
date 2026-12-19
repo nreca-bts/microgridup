@@ -39,6 +39,36 @@ def headline(inputs, summary, service):
 		f"in {row['count']:,} of 8,760 modeled starts.")
 
 
+def procurement(summary, service):
+	"""Aggregate island nameplates once, excluding the portfolio and any pooled scenarios."""
+	names = summary['Microgrid Name'][:-1]
+	if not names:
+		return []
+
+	def total(values):
+		if len(values) != len(names) or not all(isinstance(v, (int, float)) and 0 <= v < math.inf for v in values):
+			return None
+		value = round(math.fsum(values), 4)
+		return int(value) if value.is_integer() else value
+
+	installed = {row['name']: row['installed_storage'] for row in service[:len(names)] if 'installed_storage' in row}
+	rows = []
+	for field, label, storage_index in (
+			('Solar (kW)', 'Solar PV (kW)', None),
+			('Wind (kW)', 'Wind (kW)', None),
+			('Fossil Generation (kW)', 'Fossil generation (kW)', None),
+			('Battery Power (kW)', 'Battery power (kW)', 0),
+			('Battery Energy Storage (kWh)', 'Battery energy (kWh)', 1)):
+		existing = total(summary.get('Existing ' + field, [])[:-1])
+		new = total(summary.get('New ' + field, [])[:-1])
+		if storage_index is not None:
+			in_service = total([installed[name][storage_index] for name in names if name in installed])
+		else:
+			in_service = round(existing + new, 4) if existing is not None and new is not None else None
+		rows.append((label, existing, new, in_service))
+	return rows
+
+
 def details(inputs, folders):
 	"""Read saved data only, including for projects created before build IDs were captured."""
 	rows = []

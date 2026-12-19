@@ -87,7 +87,12 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
 @media print {
     @page { margin: 14mm; }
     body { margin: 0; color: black; font-size: 10pt; }
-    .generated button, .modebar-container, .notes summary { display: none; }
+    .generated button, .modebar-container, .hoverlayer, .notes summary { display: none; }
+    .footnote, .generated { color: black; font-size: 9pt; }
+    details { margin: .65rem 0; }
+    details > summary { display: block; font-weight: bold; break-after: avoid; }
+    details > summary::-webkit-details-marker { display: none; }
+    #procurement, .chunk { break-inside: avoid; }
     .notes ul, .tableDiv { max-height: none; overflow: visible; }
     .tableDiv tr > :first-child, .metrics th:not(:first-child) {
         position: static;
@@ -101,12 +106,14 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
         height: auto !important;
     }
     .plotly-graph-div {
+        print-color-adjust: exact;
         width: 660px !important;
         height: auto !important;
         margin-inline: auto;
     }
     tr, li, p, .tableDiv table:not(.metrics, .upgrades) { break-inside: avoid; }
     table { table-layout: fixed; }
+    thead { display: table-header-group; }
     th, td {
         font-size: 8.5pt;
         padding: 3pt;

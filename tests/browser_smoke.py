@@ -285,6 +285,8 @@ def start_and_cancel(page, name):
 
 
 def duplicate_edit_results(page):
+	from tests.browser_report_links import report_links
+	report_links(page)
 	page.goto('/')
 	expect(page.locator('[data-project=lehigh1mg] .status')).to_contain_text('Finished')
 	page.once('dialog', lambda dialog: dialog.accept('copy'))
@@ -299,11 +301,14 @@ def duplicate_edit_results(page):
 	widths = frame.locator('.plotly-graph-div').first.evaluate("""chart => {
 		const width = () => chart.querySelector('.main-svg').getBoundingClientRect().width;
 		const screen = width();
+		const closed = [...document.querySelectorAll("details:not([open])")];
 		window.dispatchEvent(new Event('beforeprint'));
 		const paper = width();
+		const shown = closed.every(section => section.open);
 		window.dispatchEvent(new Event('afterprint'));
-		return [screen, paper, width()];
+		return [screen, paper, width(), shown, closed.every(section => !section.open)];
 	}""")
+	assert all(widths[3:]), widths
 	assert 0 < widths[1] <= 688 < widths[0] == widths[2], widths
 	# Interconnection is a stack of six frames. Test both the first visit
 	# (deferred frames) and a return visit to a different chart.

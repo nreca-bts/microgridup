@@ -1562,9 +1562,11 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 						text=f'Min {min(hours):,} h · Mean {mean:,.1f} h · Max {max(hours):,} h · σ {stdev:,.1f} h',
 						hovertext='<br>'.join(f'Mean + {k}σ: {mean + k * stdev:,.3f} h' for k in (1, 2, 3)),
 						showarrow=False, font_size=12)
+				fig.update_traces(hovertemplate='Start hour %{x:,.0f}<br>%{y:,.4~f} h served<extra></extra>')
 				fig.update_xaxes(title_text='Hour of year when outage starts', separatethousands=True)
 				fig.update_yaxes(title_text='Hours', exponentformat='none', separatethousands=True)
 			elif v == 'resilienceProbData1':
+				fig.update_traces(hovertemplate='%{x:,.4~f} h outage<br>%{y:.2%} survival probability<extra></extra>')
 				fig.update_xaxes(title_text='Length of outage (hours)')
 				fig.update_yaxes(title_text='Probability', tickformat='.0%', hoverformat='.2%')
 			elif v == 'batteryChargeData1':
@@ -1573,12 +1575,17 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 				charge = allOutData.get('chargeLevelBattery1')
 				values = chart_data[0].get('y')
 				if charge and values == charge:
+					fig.update_traces(hovertemplate='%{x}<br>Charge · %{y:.2%}<extra></extra>')
 					fig.update_yaxes(tickformat='.0%', hoverformat='.2%')
 				elif charge and values == [100 * x for x in charge]:
+					fig.update_traces(hovertemplate='%{x}<br>Charge · %{y:.2f}%<extra></extra>')
 					fig.update_yaxes(ticksuffix='%', hoverformat='.2f')
 			else:
 				equipment_colors(fig)
+				fig.update_traces(hovertemplate='%{x}<br>%{fullData.name} · %{y:,.4~f} kW<extra></extra>')
 				fig.update_yaxes(title_text='kW', exponentformat='none', separatethousands=True)
+			if v not in ('resilienceData1', 'resilienceProbData1'):
+				fig.update_xaxes(hoverformat='%b %d, %Y · %H:%M')
 			fig.update_yaxes(rangemode="tozero")
 			style_chart(fig)
 			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
@@ -1602,6 +1609,9 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 		go.Bar(name='Average Load (kW)', x=df.columns.to_series(), y=df.loc['Average']),
 		go.Bar(name='Peak Load (kW)', x=df.columns.to_series(), y=df.loc['Peak']),
 	])
+	# This chart mixes power and energy, so each bar carries its own unit.
+	generation_fig.update_traces(customdata=[column.rsplit(' ', 1) for column in df.columns],
+		hovertemplate='%{customdata[0]}<br>%{fullData.name} · %{y:,.4~f} %{customdata[1]}<extra></extra>')
 	generation_fig.update_layout(
 		title='Generation Overview',
 		font=dict(family="sans-serif",
@@ -1643,6 +1653,7 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 	)
 	fin_fig.update_layout(
 		title = 'REopt lifecycle costs before project adjustments',
+		yaxis_tickprefix='$',
 		legend = legend_spec,
 		font = dict(
 			family="sans-serif",

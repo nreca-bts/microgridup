@@ -157,6 +157,8 @@ class HourlyMonitorTests(unittest.TestCase):
 		self.assertEqual(list(pd.to_datetime(trace.x)),
 			list(pd.to_datetime(['2024-01-01 00:00', '2024-02-29 00:00', '2024-12-30 23:00'])))
 		self.assertEqual(trace.name, 'monload-site_V1(PU)')
+		self.assertIn('%{y:.4f} pu', trace.hovertemplate)
+		self.assertIn('%H:%M', plot.call_args.args[0].layout.xaxis.hoverformat)
 
 	def test_derived_outage_plots_cannot_reuse_a_previous_source(self):
 		files = [Path('timezcontrol_source_and_gen.csv' + ext) for ext in (

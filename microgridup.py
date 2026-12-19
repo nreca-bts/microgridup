@@ -254,6 +254,7 @@ def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_avai
 		study=microgridup_study.details(inputs, names_and_folders),
 		warnings=microgridup_study.warnings_by_priority(warnings),
 		service=service,
+		procurement=microgridup_study.procurement(stats, service),
 		control_completed=control_completed,
 		summary=stats,
 		central_available=central_available,
@@ -611,6 +612,11 @@ def _service_screen(names, central_available, logger):
 		row = _dispatch_screen(results, start, duration)
 		row.update(name=name, target=duration, count=None if hits is None else int(hits.sum()),
 			minimum=None if values is None else min(values))
+		# Reuse the saved sizes while the output is in memory. Replacement
+		# batteries can take existing inverters and energy out of service.
+		storage = [output.get(key) for key in ('powerBattery1', 'capacityBattery1', 'batteryKwExisting1', 'batteryKwhExisting1')]
+		if all(isinstance(v, (int, float)) and 0 <= v < np.inf for v in storage):
+			row['installed_storage'] = microgridup_hosting_cap._battery_installation(*storage)[2:]
 		if values is not None and row['minimum'] == int(row['minimum']):
 			row['minimum'] = int(row['minimum'])
 		kw = results.get('Generator', {}).get('size_kw', 0)
