@@ -52,6 +52,16 @@ class StudyDetailsTests(unittest.TestCase):
 			study.RUN_FILE.write_text('broken')
 			self.assertIn(('Build revisions', 'Not recorded'), study.details(self.inputs, {}))
 
+	def test_voltage_and_equipment_links_point_to_the_matching_evidence(self):
+		message = 'More than one load voltage is specified on microgrid mg0. Check Oneline diagram.'
+		self.assertEqual(study.warning_hint(message)[1], 'Map')
+		Path('circuit_oneline.html').touch()
+		self.assertEqual(study.warning_hint(message)[2], 'circuit_oneline.html')
+		self.assertEqual(study.warning_hint('Pre-existing battery x will not be utilized.')[2], '#island-results')
+		for warning in ('Control simulates one 48-hour outage.', 'mg2 critical service voltage was outside'):
+			self.assertEqual(study.warning_hint(warning)[1], 'Control')
+		self.assertEqual(study.warning_hint('Grid-connected load voltage outside')[1], 'Interconnection')
+
 	def test_warnings_come_first_and_links_use_existing_sections(self):
 		note = 'Supporting critical loads across microgrids assumes an AMI metering system.'
 		warning = 'mg1 falls short of 48 hours for 50 of 8,760 outage starts.'

@@ -74,9 +74,8 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
     font-size: .9375rem;
 }
 .notes h3 { color: #75500e; font-size: 1rem; margin: 0; }
+.notes a { color: #216c40; text-underline-offset: .15em; }
 .notes ul {
-    max-height: 13rem;
-    overflow-y: auto;
     margin: .25rem 0 0;
     padding-left: 1.25rem;
 }

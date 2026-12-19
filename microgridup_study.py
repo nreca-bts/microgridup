@@ -80,11 +80,19 @@ def warning_hint(message):
 		return 'Note', 'Inputs', 'view_inputs.html'
 	if 'outage starts' in message or 'hourly survival' in message:
 		return 'Warning', 'Coverage', '#coverage'
+	if 'Oneline diagram' in message and Path('circuit_oneline.html').is_file():
+		return 'Warning', 'Oneline', 'circuit_oneline.html'
+	if 'Oneline diagram' in message or 'loads use phases' in message or 'no coordinates' in message:
+		return 'Warning', 'Map', 'circuit_map/geoJson_offline.html'
+	if message.startswith('Pre-existing battery') or 'of existing storage' in message:
+		return 'Warning', 'Equipment', '#island-results'
 	if message.startswith('Outages CSV:'):
 		return 'Warning', 'Resilience', 'output_resilience.html'
 	if message.startswith(('Grid-connected', 'Hosting capacity')):
 		return 'Warning', 'Interconnection', 'timeseries_load.csv.plot.html'
-	if message.startswith(('Control simulation', 'Islanded')) or 'simulated outage dispatch' in message:
+	if message.startswith(('Control simulation', 'Control simulates', 'Islanded')) or any(phrase in message for phrase in (
+		'simulated outage dispatch', 'critical service voltage', 'outage power readings',
+		'missing its power monitor', 'kVA rating in', 'outside the fuel tables')):
 		return 'Warning', 'Control', 'output_control.html'
 	if 'logs.log' in message:
 		return 'Warning', 'Files', 'logs.log'
