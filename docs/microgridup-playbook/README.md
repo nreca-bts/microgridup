@@ -567,13 +567,26 @@ match exactly.
 3.  When the Circuit Builder opens, it is populated with sample
     elements. You can edit or delete these, or add additional elements.
 
-    1.  To create an element, click **Add Element**. Complete the fields
-        to describe the element, then click **Add Element** again.
+    1.  Choose an element type and a name, select its parent if needed,
+        then click **Add Element**. Each load uses one meter from the
+        Step 1 CSV. The wizard shows its peak kW.
 
     2.  To edit an existing element, give it a new name or change its
         other values.
 
-    3.  To delete an element, click the red Trash icon next to it.
+    3.  Choose **Power factor** or **kvar at peak** for each load. New
+        loads default to 0.95 lagging. A 35 kW peak at 0.95 corresponds
+        to 11.50 kvar. Use a negative value for a leading load or a power
+        factor of 1 for zero kvar. The selected value stays fixed if you
+        replace the CSV. Hourly kvar scales with hourly kW.
+
+    4.  Set the number of single-phase and three-phase services for the
+        disconnect cost estimate. A new meter starts with one three-phase
+        service and zero single-phase services. These counts do not change
+        the phases in OpenDSS.
+
+    5.  Use the red trash icon to delete an element. Confirming deletion
+        of a feeder or substation also removes its downstream elements.
 
 4.  When you have finished configuring the circuit, click **Submit
     circuit**.
@@ -589,14 +602,16 @@ match exactly.
 The Circuit Builder assumes three-phase service at each substation's
 line-to-line voltage. Each feeder is 1,333 ft long and uses the
 [OpenDSS default line impedance](https://opendss.epri.com/Line.html)
-per 1,000 ft. Each load starts with a fixed 660 kvar rating. Check bus
+per 1,000 ft. Check bus
 voltages and delivered power before relying on results. A converged
 solution can still serve much less than the specified kW at low voltage.
 Upload a circuit file if these assumptions do not match your system.
 
-For older manually built projects, reopen the Circuit Builder and
-resubmit the circuit to regenerate the feeder units and voltage bases.
-Existing files do not change automatically.
+Older wizard projects retain their original 660 kvar per load. To update
+one, open **Edit** and click **Use 0.95 PF for unchanged legacy loads**
+or enter the measured values individually. Check the service counts, then
+click **Submit circuit** to regenerate the ratings, feeder units and
+voltage bases. Review the critical loads and partitions before running.
 
 <img src="./media/image8.png"/>
 

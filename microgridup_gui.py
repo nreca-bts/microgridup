@@ -1,4 +1,5 @@
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
+import math
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -673,6 +674,36 @@ def _validate_location(lat, lon):
 		raise ValueError('Latitude must be between -90 and 90 and longitude between -180 and 180.')
 
 
+def _wizard_load_power(load):
+	"""Write the peak kW first so OpenDSS applies the chosen PF or kvar to that rating."""
+	name = load['name']
+
+	def number(key, default=None):
+		try:
+			value = float(str(load.get(key, default)))
+		except ValueError:
+			value = math.nan
+		if not math.isfinite(value):
+			raise ValueError(f'Load "{name}" must have a finite numeric {key} value.')
+		return int(value) if value.is_integer() else value
+
+	kw = number('kw')
+	if kw < 0:
+		raise ValueError(f'Load "{name}" must have a nonnegative peak kW.')
+	if 'kvar' in load:
+		if 'pf' in load:
+			raise ValueError(f'Load "{name}" must specify either power factor or kvar, not both.')
+		kvar = number('kvar')
+		# Hourly meter profiles scale reactive demand by the ratio of kvar to kW.
+		if kw == 0 and kvar != 0:
+			raise ValueError(f'Load "{name}" cannot have nonzero kvar at zero peak kW.')
+		return f'kw={kw} kvar={kvar}'
+	pf = number('pf', 0.95)
+	if not 0 < abs(pf) <= 1:
+		raise ValueError(f'Load "{name}" needs a nonzero power factor between -1 and 1.')
+	return f'kw={kw} pf={pf}'
+
+
 @app.route('/wizard_to_dss', methods=['GET','POST'])
 def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=False, on_edit_flow=None):
 	if not model_dir:
@@ -726,7 +757,7 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			dssString += f'new object=line.{obName} phases=3 bus1={ob["parent"]}_bus.1.2.3 bus2={obName}_end.1.2.3 length=1.333 units=kft\n'
 			busList.append(f'{obName}_end')
 		elif obType == 'load':
-			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} kw={ob["kw"]} kvar=660 \n'
+			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} {_wizard_load_power(ob)}\n'
 		elif obType in ('solar', 'wind'):
 			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
 		elif obType == 'battery':

@@ -36,7 +36,7 @@ class HostingBaselineTests(unittest.TestCase):
 		self.assertTrue(all(row['thermally_limited'] and row['max_kw'] == 0 for row in rows))
 		overview = Path('user_warnings.txt').read_text()
 		table = (self.folder / 'traditionalGraphTable.html').read_text()
-		for text in ('4 elements', '477.7%', 'regnone', '0.787 pu'):
+		for text in ('4 elements', '458.2%', 'regnone', '0.822 pu'):
 			self.assertIn(text, overview)
 			self.assertIn(text, table)
 

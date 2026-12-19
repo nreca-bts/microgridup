@@ -3,12 +3,14 @@ import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 
 import opendssdirect as dss
 
 import microgridup_gui as gui
+from microgridup_hosting_cap import _make_full_dss
 
 
 class WizardPowerFlowTests(unittest.TestCase):
@@ -33,9 +35,11 @@ class WizardPowerFlowTests(unittest.TestCase):
 		return Path(gui.wizard_to_dss('example', 42, -71, self.elements, True, 'true'))
 
 	def solve(self):
-		dss.Text.Command(f'redirect "{self.build()}"')
+		path = self.build()
+		dss.Text.Command(f'redirect "{path}"')
 		dss.Solution.Solve()
 		self.assertTrue(dss.Solution.Converged())
+		return path
 
 	def test_feeder_impedance_and_delivered_power(self):
 		self.solve()
@@ -48,7 +52,55 @@ class WizardPowerFlowTests(unittest.TestCase):
 			self.assertTrue(0.97 < voltage < 1)
 		dss.Loads.Name('hospital')
 		self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), 200, delta=0.1)
-		self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), 660, delta=0.1)
+		self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), 200 * math.tan(math.acos(.95)), delta=0.1)
+
+	def test_meter_power_factors_and_kvar_at_peak_and_half_load(self):
+		# Include the 35 kW example that previously received 660 kvar by default.
+		ratings = {
+			'library': ({'kw': 35}, 11.50394),
+			'pump': ({'kw': '40', 'pf': '.8'}, 30),
+			'leading': ({'kw': 20, 'pf': -.8}, -15),
+			'unity': ({'kw': 15, 'pf': 1}, 0),
+			'measured': ({'kw': 35, 'kvar': '12'}, 12),
+			'capacitive': ({'kw': 10, 'kvar': -1.5}, -1.5),
+			'idle': ({'kw': 0, 'pf': .95}, 0),
+		}
+		self.elements[2:] = [dict(type='load', name=name, parent='main', **rating)
+			for name, (rating, _) in ratings.items()]
+
+		def check_power(scale):
+			for name, (rating, kvar) in ratings.items():
+				with self.subTest(name=name, scale=scale):
+					dss.Loads.Name(name)
+					powers = dss.CktElement.Powers()
+					self.assertAlmostEqual(sum(powers[::2]), float(rating['kw']) * scale, delta=.01)
+					self.assertAlmostEqual(sum(powers[1::2]), kvar * scale, delta=.01)
+
+		path = self.solve()
+		check_power(1)
+		# OpenDSS UseActual load shapes need the matching reactive profile.
+		row = ','.join(str(float(rating['kw']) / 2) for rating, _ in ratings.values())
+		Path('loads.csv').write_text(','.join(ratings) + '\n' + row + '\n')
+		Path('production_factor_series.csv').write_text('pv_production_factor_series\n0\n')
+		_make_full_dss(MappingProxyType({'gen_obs_existing': []}), [], str(path), 'hourly.dss')
+		dss.Text.Command(f'redirect "{Path("hourly.dss").resolve()}"')
+		dss.Text.Command('set mode=yearly stepsize=1h number=1')
+		dss.Solution.Solve()
+		self.assertTrue(dss.Solution.Converged())
+		check_power(.5)
+
+	def test_invalid_load_rating_leaves_previous_circuit_intact(self):
+		path = self.build()
+		saved = path.read_bytes()
+		invalid = [{key: value} for key in ('kw', 'pf', 'kvar')
+			for value in (None, True, 'bad', '', 'inf', 'nan')]
+		invalid.extend([{'kw': -1}, {'pf': 0}, {'pf': 1.01}, {'pf': -1.01},
+			{'pf': .9, 'kvar': 12}, {'kw': 0, 'kvar': 2}])
+		for rating in invalid:
+			with self.subTest(rating=rating), patch.dict(self.elements[-1], rating):
+				with self.assertRaisesRegex(ValueError, 'hospital'):
+					self.build()
+				self.assertEqual(path.read_bytes(), saved)
 
 	def test_each_feeder_uses_its_own_substation_voltage(self):
 		# A saved circuit may list children before their parents.
@@ -96,6 +148,7 @@ class WizardPowerFlowTests(unittest.TestCase):
 		self.assertTrue(dss.Solution.Converged())
 		dss.Loads.Name('hospital')
 		self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), 200, delta=.1)
+		self.assertAlmostEqual(dss.Loads.PF(), .95)
 		self.assertEqual(gui.microgridup_validation.get_suggested_outage_locations('roundtrip.dss'), ['main'])
 
 	def test_ambiguous_parent_names_do_not_replace_a_saved_circuit(self):

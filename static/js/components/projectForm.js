@@ -112,7 +112,8 @@ export function showProblem(message, target) {
 export function hasInvalidInput() {
     const caution = document.querySelector('.caution');
     if (!caution) return false;
-    const field = caution.closest('tr, .div--modal')?.querySelector('input:not([type=hidden]), select, textarea');
+    const row = caution.closest('tr, .div--modal');
+    const field = row?.querySelector('input:not([type=hidden]), textarea') ?? row?.querySelector('select');
     showProblem(caution, field ?? caution);
     return true;
 }
