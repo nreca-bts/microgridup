@@ -21,9 +21,9 @@ from tests import backend_results as checks
 class ResultAccountingTests(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
-		# Rebuild one circuit and CSV with today's code. Keep the saved solver
-		# results and original files untouched, including the legacy workbook.
-		project = Path(mgu.PROJ_DIR, 'lehigh4mgs')
+		# The single-island solution purchases both PV and storage, so a
+		# shifted PV schedule and an altered ending charge can be detected.
+		project = Path(mgu.PROJ_DIR, 'lehigh1mg')
 		temp = TemporaryDirectory()
 		cls.addClassCleanup(temp.cleanup)
 		root = Path(temp.name)
@@ -57,7 +57,7 @@ class ResultAccountingTests(unittest.TestCase):
 
 	def test_same_annual_generation_shifted_one_hour_in_dss(self):
 		self.energy()
-		key = 'loadshape.' + self.feeder['generator.solar_634']['yearly']
+		key = 'loadshape.' + self.feeder['generator.solar_' + self.island['gen_bus']]['yearly']
 		shape = self.feeder[key]
 		values = shape['mult'][1:-1].split(',')
 		shifted = dict(shape, mult='[' + ','.join(values[1:] + values[:1]) + ']')
@@ -80,11 +80,11 @@ class ResultAccountingTests(unittest.TestCase):
 
 	def test_opposite_capital_and_npv_errors_cannot_cancel(self):
 		row = self.row.copy()
-		checks.check_costs('mg0', row, self.costs, self.result, self.scenario, self.feeder, '634')
+		checks.check_costs('mg0', row, self.costs, self.result, self.scenario, self.feeder, self.island['gen_bus'])
 		row['CapEx after Tax Incentives ($)'] += 500
 		row['Net Present Value ($)'] -= 500
 		with self.assertRaisesRegex(AssertionError, 'CapEx after Tax Incentives'):
-			checks.check_costs('mg0', row, self.costs, self.result, self.scenario, self.feeder, '634')
+			checks.check_costs('mg0', row, self.costs, self.result, self.scenario, self.feeder, self.island['gen_bus'])
 
 	def test_overview_preserves_dollars_and_gallons_across_print_groups(self):
 		names = [f'mg{i}' for i in range(5)]

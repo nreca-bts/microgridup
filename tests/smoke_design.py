@@ -64,4 +64,5 @@ def _check_lehigh_design(data, mg_name, inputs, results):
 	lcc = results['Financial']['lcc']
 	assert np.isfinite(lcc) and lcc > 0
 	if results['status'] == 'optimal':
-		assert abs(1 - lcc / 16715965) < 0.05
+		# Cost of the bundled ten-meter, 12,000-gallon Lehigh solve.
+		assert abs(1 - lcc / 19_663_600) < 0.05

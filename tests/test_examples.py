@@ -70,8 +70,27 @@ class ExampleTests(unittest.TestCase):
 	def test_hosting_capacity(self):
 		def verify(project):
 			data = json.loads((project / 'allInputData.json').read_text())
-			# The bundled legacy solve used site-wide normal demand at each island.
-			# Its outage demand is island-specific. Full runs check all 8,760 hours.
+			# This temporary copy only rebuilds the feeder and island CSVs.
+			# Check the full year and workbooks on the intact projects below.
 			backend_results.check_design(project, data, pd.read_csv(project / 'loads.csv'), check_normal_load=False)
 
 		self.run_example('lehigh4mgs', hosting._tests, verify)
+
+	def test_saved_lehigh_pair(self):
+		# Validate the shipped studies without launching Julia or modifying either project.
+		studies = []
+		for name, count in [('lehigh1mg', 1), ('lehigh4mgs', 4)]:
+			project = Path(mgu.PROJ_DIR, name)
+			data = json.loads((project / 'allInputData.json').read_text())
+			self.assertEqual(len(data['MICROGRIDS']), count)
+			self.assertEqual(len(set(data['CRITICAL_LOADS'])), 10)
+			settings = data['REOPT_INPUTS'].copy()
+			self.assertEqual(settings.pop('fuelAvailable') * count, 12000)
+			self.assertTrue(settings['dieselOnlyRunsDuringOutage'])
+			self.assertEqual(settings['dieselFuelCostGal'], 3)
+			self.assertEqual(settings['outageDuration'], 48)
+			files = [(project / data[key]).read_bytes() for key in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV')]
+			studies.append((files, sorted(data['CRITICAL_LOADS']), settings))
+			data['LOAD_CSV'] = project / data['LOAD_CSV']
+			backend_results.check_project(project, data)
+		self.assertTrue(studies[0] == studies[1], 'Lehigh feeder, meters, outage history or settings differ')

@@ -34,7 +34,7 @@ class RefreshTests(unittest.TestCase):
 
 	def load_sample(self):
 		for pattern in ('allInputData.json', 'ultimate_rep_*.csv', 'mg_add_cost_*.csv', 'reopt_mg0/*.json',
-				'reopt_mg0/*.csv', 'loads.csv', 'circuit.dss'):
+				'reopt_mg0/*.csv', 'loads.csv', 'loads_original.csv', 'circuit.dss'):
 			for source in self.example.glob(pattern):
 				target = self.project / source.relative_to(self.example)
 				target.parent.mkdir(exist_ok=True)

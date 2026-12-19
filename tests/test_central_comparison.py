@@ -27,6 +27,9 @@ class ComparisonTests(unittest.TestCase):
 		self.addCleanup(os.chdir, Path.cwd())
 		os.chdir(folder.name)
 		self.data = json.loads((EXAMPLE / 'allInputData.json').read_text())
+		# The test solver serves every critical meter with diesel alone.
+		# Give the pooled case all four islands' fuel for this fixture.
+		self.data['REOPT_INPUTS']['fuelAvailable'] *= len(self.data['MICROGRIDS'])
 		self.logger = logging.getLogger(__name__)
 
 		for filename in ('loads.csv', 'circuit.dss'):
@@ -221,6 +224,8 @@ class ComparisonTests(unittest.TestCase):
 				self.assertEqual(grid['outage_end_time_step'], start_hour + duration - 1)
 
 	def test_economic_preserves_settings_and_does_not_double_existing_wind(self):
+		# Exercise uploads with an hour column, which normal processing removes.
+		shutil.copy(EXAMPLE / 'loads_original.csv', 'loads.csv')
 		circuit = Path('circuit.dss')
 		circuit.write_text(circuit.read_text().replace('! new object=generator.wind_634_existing', 'new object=generator.wind_634_existing'))
 		self.data['MICROGRIDS']['mg0']['gen_obs_existing'].append('wind_634_existing')
