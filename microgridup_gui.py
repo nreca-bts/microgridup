@@ -7,10 +7,11 @@ from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
 from flask import Flask, Request, g, request, redirect, render_template, jsonify, url_for, send_from_directory, Blueprint
 from omf import geo
 from omf.solvers.opendss import dssConvert
-from microgridup_gen_mgs import partition_omd, nx_group_branch, nx_group_lukes, nx_bottom_up_branch, nx_critical_load_branch, get_all_trees, form_microgrids, form_mg_groups, topological_sort, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
+from microgridup_gen_mgs import partition_omd, form_microgrids, form_mg_groups, move_switches_off_sets, get_count_partitions, get_bottom_up_missing_counts, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
 # from microgridup_gen_mgs import new_nx_group_branch # Add to above imports when transitioning to new_nx_group_branch().
 import microgridup_validation
 import microgridup
@@ -479,6 +480,8 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	if not os.path.isdir(f'{microgridup.MGU_DIR}/uploads'):
 		os.mkdir(f'{microgridup.MGU_DIR}/uploads')
 	dssFilePath = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}'
+	# - A circuit built on the page has no original upload and no importWarning.txt, so those of an earlier upload of the project go with it
+	_remove_upload_files(dssFilePath)
 	with open(dssFilePath, "w") as outFile:
 		outFile.writelines(dssString)
 	loads = getLoads(dssFilePath)
@@ -518,6 +521,17 @@ def _wizard_voltages(elements):
 
 @app.route('/uploadDss', methods = ['POST'])
 def uploadDss():
+	'''
+	Upload a circuit file. The upload goes through omf's import, which lets OpenDSS read it and writes a clean copy with importWarning.txt beside it,
+	and then through MicrogridUP's conventions, which change the clean copy where they can and add a sentence for each change to importWarning.txt.
+	Last come the checks of the circuit that every partition method needs. The clean copy becomes the project's staged circuit, with the original
+	upload, importWarning.txt and the latitude and longitude of the form beside it (_staged_upload_files()). A refused upload raises a ValueError
+	with its text and leaves the project's staged circuit as it was
+
+	:return: the circuit's loads, its suggested outage locations, the path and the version of the staged circuit, and the lines of
+		importWarning.txt for the page (microgridup.read_import_notes())
+	:rtype: flask.Response
+	'''
 	model_dir = request.form['MODEL_DIR']
 	# Check to see if user is on edit flow. If user is not on edit flow, ensure that model_dir is not already in data/projects.
 	on_edit_flow = request.form['onEditFlow']
@@ -531,16 +545,184 @@ def uploadDss():
 	# If the user does not select a file, the browser submits an empty file without a filename.
 	if file.filename == '':
 		raise ValueError('No selected file.')
-	if file and allowed_file(file.filename):
-		# - Check the file under a temporary name, so that a rejected file doesn't replace the project's current circuit file
-		dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}'
-		file.save(f'{dss_path}_unchecked')
-		loads = getLoads(f'{dss_path}_unchecked')
+	if not allowed_file(file.filename):
+		raise ValueError('The circuit file must be a .dss file, or a .zip file that holds the circuit\'s files. Choose such a file and upload it again.')
+	center = _upload_center(request.form)
+	dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}'
+	# - The upload is imported and checked in a folder of its own inside uploads/, so that a refused upload leaves the project's staged circuit in
+	#   place, and the files can be moved into place on the same file system. The folder goes when the request ends
+	with TemporaryDirectory(dir=f'{microgridup.MGU_DIR}/uploads', prefix=f'.import-{model_dir}-') as folder:
+		extension = file.filename.rsplit('.', 1)[1].lower()
+		# - The upload keeps its own name, so that the sentences of OpenDSS and of the import name the file as the user knows it. A name that
+		#   secure_filename() empties or strips of its extension becomes circuit.dss or circuit.zip
+		name = secure_filename(file.filename)
+		upload_path = Path(folder, name if name.lower().endswith(f'.{extension}') else f'circuit.{extension}')
+		file.save(upload_path)
+		clean_path = Path(folder, 'clean', 'circuit.dss')
+		clean_path.parent.mkdir()
+		log_path = _import_upload(upload_path, clean_path, center, folder)
+		loads = getLoads(str(clean_path))
 		microgridup_validation.raise_for_circuit_without_loads(loads)
-		outage_locations = microgridup_validation.get_suggested_outage_locations(f'{dss_path}_unchecked')
-		os.replace(f'{dss_path}_unchecked', dss_path)
-		return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path))
-	raise ValueError('Invalid file.')
+		# - The sources are checked on the circuit as every partition method sees it, so that the user learns of a load without a source, or of two
+		#   sources that feed the same loads, before Step 3. Whether sources that each feed loads of their own can be partitioned depends on the
+		#   method, which is not chosen yet
+		circuit = _prepare_circuit(str(clean_path))[0]
+		microgridup_validation.raise_for_loads_without_source(circuit)
+		microgridup_validation.raise_for_more_than_one_source_feeding_loads(circuit, '')
+		outage_locations = microgridup_validation.get_suggested_outage_locations(str(clean_path))
+		notes = microgridup.read_import_notes(log_path)
+		# - Every check passed. The original upload, importWarning.txt and the latitude and longitude of the form go beside the staged circuit,
+		#   where they replace those of an earlier upload, and the clean copy goes last
+		original, log, location = _staged_upload_files(dss_path)
+		_remove_upload_files(dss_path)
+		os.replace(upload_path, original[extension])
+		if log_path.is_file():
+			os.replace(log_path, log)
+		if center is not None:
+			Path(location).write_text(json.dumps({'latitude': center[0], 'longitude': center[1]}))
+		os.replace(clean_path, dss_path)
+	return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path), import_notes=notes)
+
+
+# - The file types that the upload accepts, a circuit file or a zip of a circuit's files with its master file
+UPLOAD_EXTENSIONS = ('dss', 'zip')
+
+# - The import's sentence for a circuit without a real place when it gets no center. The upload asks for the latitude and longitude in place of this
+#   sentence, which speaks of a center that the form doesn't name
+IMPORT_NO_PLACE_TEXT = 'The circuit has no coordinates in a real place, and no center was given.'
+
+
+def _upload_center(form):
+	'''
+	Read the latitude and longitude of the upload form. The import places a circuit around them when the file has no coordinates in a real place,
+	and ignores them otherwise
+
+	:param form: the posted form of the upload, with uploadLatitude and uploadLongitude
+	:type form: werkzeug.datastructures.MultiDict
+	:return: (latitude, longitude) in degrees, or None when both inputs are empty
+	:rtype: tuple or None
+	'''
+	latitude = form.get('uploadLatitude', '').strip()
+	longitude = form.get('uploadLongitude', '').strip()
+	if latitude == '' and longitude == '':
+		return None
+	if latitude == '' or longitude == '':
+		raise ValueError('Enter both the latitude and the longitude of the circuit, or leave both empty, and upload the circuit again.')
+	try:
+		center = (float(latitude), float(longitude))
+	except ValueError:
+		raise ValueError('The latitude and the longitude of the circuit must be numbers in degrees, such as 32.4 and -106.1. Correct them and upload the '
+			'circuit again.')
+	_validate_location(*center)
+	return center
+
+
+def _import_upload(upload_path, clean_path, center, work_dir):
+	'''
+	Import an uploaded circuit with omf's import and apply MicrogridUP's conventions to the clean file. The import refuses the kinds of issue of
+	microgridup_validation.IMPORT_STRICT_KINDS and fills in the coordinates of every bus that lacks them, around the center for a circuit without a
+	real place. Its error becomes a ValueError that says what to do, and a circuit without a real place and without a center gets a request for its
+	latitude and longitude. microgridup_validation.apply_circuit_conventions() then changes the clean file and adds its sentences to
+	importWarning.txt beside it, or raises the problems that no change can meet
+
+	:param upload_path: the uploaded .dss file, or a .zip file of a circuit's files with master.dss or one .dss file
+	:type upload_path: pathlib.Path
+	:param clean_path: where the clean file goes. importWarning.txt goes beside it
+	:type clean_path: pathlib.Path
+	:param center: (latitude, longitude) in degrees from the upload form, or None
+	:type center: tuple or None
+	:param work_dir: the folder for the import's temporary files
+	:type work_dir: str
+	:return: the path of importWarning.txt beside the clean file, which exists only when the import or the conventions wrote a sentence
+	:rtype: pathlib.Path
+	'''
+	try:
+		dssConvert.import_circuit(str(upload_path), str(clean_path), strict=list(microgridup_validation.IMPORT_STRICT_KINDS), work_dir=work_dir,
+			fill_coordinates=True, center=center)
+	except dssConvert.DssImportError as error:
+		if center is None and str(error) == IMPORT_NO_PLACE_TEXT:
+			raise ValueError('The circuit file gives no coordinates on a real map, so MicrogridUP can\'t tell where the circuit is. Enter its Latitude '
+				'and Longitude in the upload form and upload it again.') from error
+		raise ValueError(f'{error} Correct the circuit file, or put it in a .zip with every file that it reads, and upload it again.') from error
+	# - The file of the import's sentences, named by omf. This is the one place that reads omf's name, and MicrogridUP's own copies of the file
+	#   take microgridup.IMPORT_WARNING_FILE
+	log_path = clean_path.parent / dssConvert.IMPORT_WARNING_FILE
+	microgridup_validation.apply_circuit_conventions(clean_path, log_path)
+	return log_path
+
+
+def _staged_upload_files(dss_path):
+	'''
+	:param dss_path: the staged circuit of a project, uploads/BASE_DSS_<project>
+	:type dss_path: str
+	:return: the paths of the original upload beside it, one for each extension of UPLOAD_EXTENSIONS, the path of its importWarning.txt, and the
+		path of the JSON file with the latitude and longitude that the upload form gave
+	:rtype: tuple
+	'''
+	return ({extension: f'{dss_path}_original.{extension}' for extension in UPLOAD_EXTENSIONS}, f'{dss_path}_{microgridup.IMPORT_WARNING_FILE}',
+		f'{dss_path}_location.json')
+
+
+def _remove_upload_files(dss_path):
+	'''
+	Remove the original upload, importWarning.txt and the latitude and longitude that sit beside a staged circuit, so that they never describe
+	another circuit
+
+	:param dss_path: the staged circuit of a project, uploads/BASE_DSS_<project>
+	:type dss_path: str
+	:rtype: None
+	'''
+	original, log, location = _staged_upload_files(dss_path)
+	for path in [*original.values(), log, location]:
+		Path(path).unlink(missing_ok=True)
+
+
+def _upload_location(directory, dss_path, staged_circuit):
+	'''
+	Find the latitude and longitude that the upload form gave for the circuit of a run, so that the run saves them as UPLOAD_LOCATION and the Edit
+	page fills them in again. A new upload has them beside the staged circuit. A run that reuses the project's circuit.dss keeps the project's
+	saved ones. A circuit built on the page has none
+
+	:param directory: the project folder
+	:type directory: str
+	:param dss_path: the circuit of the run
+	:type dss_path: str
+	:param staged_circuit: the staged circuit of the project, uploads/BASE_DSS_<project>
+	:type staged_circuit: str
+	:return: {"latitude": ..., "longitude": ...} in degrees, or None
+	:rtype: dict or None
+	'''
+	if dss_path == staged_circuit:
+		location = Path(_staged_upload_files(staged_circuit)[2])
+		return json.loads(location.read_text()) if location.is_file() else None
+	if dss_path == f'{directory}/circuit.dss':
+		return _saved_inputs(Path(directory)).get('UPLOAD_LOCATION')
+	return None
+
+
+def _copy_upload_files(directory, dss_path):
+	'''
+	Put the original upload and importWarning.txt of a staged circuit into the project folder, as circuit_original.dss or circuit_original.zip and
+	importWarning.txt, beside the circuit.dss that microgridup.main() copies there. The project's older ones are removed first, so that they never
+	describe another circuit. A circuit built on the page has neither file, so only the older ones go
+
+	:param directory: the project folder
+	:type directory: str
+	:param dss_path: the staged circuit of the project, uploads/BASE_DSS_<project>
+	:type dss_path: str
+	:rtype: None
+	'''
+	original, log, _ = _staged_upload_files(dss_path)
+	os.makedirs(directory, exist_ok=True)
+	for extension, source in original.items():
+		target = Path(directory, f'circuit_original.{extension}')
+		target.unlink(missing_ok=True)
+		if Path(source).is_file():
+			shutil.copyfile(source, target)
+	target = Path(directory, microgridup.IMPORT_WARNING_FILE)
+	target.unlink(missing_ok=True)
+	if Path(log).is_file():
+		shutil.copyfile(log, target)
 
 @app.route('/getLoadsFromExistingFile', methods=['POST'])
 def getLoadsFromExistingFile():
@@ -575,30 +757,16 @@ def previewOldPartitions():
 	output_dir = os.path.join('static', 'preview_partition_maps', model_dir)
 	os.makedirs(output_dir, exist_ok=True)
 	omd_path = os.path.join(output_dir, 'preview_old_partitions_omd.omd')
-	omd = dssConvert.dssToOmd(filename, omd_path, RADIUS=0.0004, write_out=True)
-	G = dssConvert.dss_to_networkx(filename, omd=omd)
-	parts = []
-	for mg in MICROGRIDS:
-		cur_mg = []
-		cur_mg.append(MICROGRIDS[mg].get('gen_bus'))
-		try:
-			# Try to extend mg by all elements topographically downstream from gen_bus.
-			all_descendants = list(nx.descendants(G, MICROGRIDS[mg].get('gen_bus')))
-			cur_mg.extend(all_descendants)
-		except:
-			# If that didn't work, use old method.
-			cur_mg.extend([load for load in MICROGRIDS[mg].get('gen_obs_existing')])
-			cur_mg.extend([load for load in MICROGRIDS[mg].get('loads')])
-		parts.append(cur_mg)
-	# Check to see if omd contains coordinates for each important node.
-	if has_full_coords(omd):
-		pos = build_pos_from_omd(omd)
-		# If dss had coords, dssToOmd gave all important elements coords. Can remove all elements without coords.
-		remove_nodes_without_coords(G, omd)
-	else:
-		pos = nice_pos(G)
-		# Remove elements like 'clear' and 'set' which have no edges to other nodes.
-		remove_nodes_without_edges(G)
+	# - The saved microgrids get the checks and the warnings of a new preview, on the circuit prepared the same way. A saved circuit never passed
+	#   the checks of an upload, so its sources are checked here. No method made these microgrids, so sources that each feed loads of their own
+	#   are allowed, as for Load Grouping and Manual
+	circuit = _prepare_circuit(filename, omd_path)[0]
+	microgridup_validation.raise_for_more_than_one_source_feeding_loads(circuit, '')
+	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, circuit)
+	# - The warnings are shown under the map
+	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, circuit)
+		+ microgridup_validation.get_no_critical_load_warnings(MICROGRIDS, CRITICAL_LOADS)
+		+ microgridup_validation.get_buses_without_coordinates_warnings(circuit))
 	# Embed the map. 
 	microgrids_as_mapping_proxy_type = microgridup.get_immutable_dict(MICROGRIDS)
 	critical_loads_as_tuple = tuple(CRITICAL_LOADS)
@@ -611,112 +779,384 @@ def previewOldPartitions():
 	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
 	map_html_file = os.path.join(output_dir, 'geoJson_offline.html')
 	map_url = url_for('static', filename=f'preview_partition_maps/{model_dir}/{os.path.basename(map_html_file)}')
-	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS})
+	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
-def build_pos_from_omd(omd):
+# - The seconds that a partition method may run, as a guard against a method that never returns on some circuit. gunicorn ends a request after 100
+#   seconds, so the limit stays well below that
+PARTITION_METHOD_TIME_LIMIT_S = 60
+# - The seconds that the count list may spend checking its counts one by one. A count that starts after them is not checked, and the list then
+#   offers its counts unchecked, so that the dropdown fills on a large circuit too. Bottom-Up on IEEE 8500 has 148 counts, whose checks take minutes
+PARTITION_COUNT_TIME_LIMIT_S = 5
+
+def _send_method_result(connection, function, args):
 	'''
-	pos = {n: (n, n) for n in G}
-	return type: {obj_name: (x, y), etc.}
+	Run a function of a partition method and send what it returns, or the error that it raises, through the connection. _run_partition_method() runs
+	this function in a process of its own
+
+	:param connection: the sending end of a pipe
+	:type connection: multiprocessing.connection.Connection
+	:param function: the function of the method, form_mg_groups() for a preview or a run and _count_partitions() for the count list
+	:type function: callable
+	:param args: the arguments of the function
+	:type args: tuple
+	:rtype: None
 	'''
-	pos = {}
-	for key in omd:
-		ob = omd[key]
-		if 'latitude' in ob and 'longitude' in ob:
-			name = ob.get('name')
-			lat = float(ob.get('latitude'))
-			lon = float(ob.get('longitude'))
-			pos[name] = (lon,lat)
-	return pos
+	try:
+		connection.send(function(*args))
+	except Exception as error:
+		# - The traceback goes to the log of the server. The error goes to _run_partition_method(), which words the message for the user
+		traceback.print_exc()
+		connection.send(error)
 
-def has_full_coords(omd):
-	has_coords = True
-	should_have_coords = set(['vsource','load','generator','storage','capacitor','bus'])
-	for key in omd:
-		ob = omd[key]
-		if ob.get('object') in should_have_coords:
-			if not (ob.get('latitude') and ob.get('longitude')):
-				has_coords = False
-	return has_coords
+def _run_partition_method(partition_method, function, args):
+	'''
+	Return what a function of a partition method returns, run in a process of its own. A preview, a run and the count list all run their method
+	here, so a method gets the same time limit and the same named errors wherever it runs.
 
-def remove_nodes_without_coords(G, omd):
-	all_nodes_with_coords = set()
-	for key in omd:
-		ob = omd[key]
-		if 'latitude' in ob and 'longitude' in ob:
-			all_nodes_with_coords.add(ob.get('name'))
-	for node in list(G.nodes()):
-		if node not in all_nodes_with_coords:
-			G.remove_node(node)
+	The process is stopped when the function takes longer than PARTITION_METHOD_TIME_LIMIT_S. A method that MicrogridUP doesn't have gets the error
+	of raise_for_unknown_partition_method(). A function that fails with a Python error, stops without a result or doesn't finish raises a ValueError
+	that names the method and the cause, in place of a general alert that names neither. An error that already has a message for the user (a
+	ValueError or an error of microgridup_gen_mgs.py) is passed on as it is
 
-def remove_nodes_without_edges(G):
-	isolated_nodes = [node for node, degree in G.degree() if degree == 0]
-	G.remove_nodes_from(isolated_nodes)
+	:param partition_method: the key of the partition method, like "bottomUp"
+	:type partition_method: str
+	:param function: the function of the method to run, which must be a function of a module so that a process started by forkserver can read it
+	:type function: callable
+	:param args: the arguments of the function
+	:type args: tuple
+	:return: what the function returns
+	:rtype: object
+	'''
+	microgridup_validation.raise_for_unknown_partition_method(partition_method)
+	method_name = microgridup_validation.PARTITION_METHOD_NAMES[partition_method]
+	# - The process gets the function and its arguments as it starts, and it sends the result or the error back through a one-way pipe
+	receiving_end, sending_end = multiprocessing.Pipe(duplex=False)
+	process = multiprocessing.Process(target=_send_method_result, args=(sending_end, function, args))
+	process.start()
+	# - Only the process holds the sending end now, so the receiving end sees the end of the pipe when the process ends without an answer
+	sending_end.close()
+	try:
+		if not receiving_end.poll(PARTITION_METHOD_TIME_LIMIT_S):
+			raise ValueError(f'{method_name} did not finish within {PARTITION_METHOD_TIME_LIMIT_S} seconds on this circuit. Please choose a different '
+				'partitioning method.')
+		try:
+			result = receiving_end.recv()
+		except EOFError:
+			raise ValueError(f'{method_name} stopped without a result on this circuit. Please choose a different partitioning method.')
+	finally:
+		# - The process is stopped in every case, also when it is still working after the time limit
+		process.kill()
+		process.join()
+		receiving_end.close()
+	if isinstance(result, (ValueError, CycleDetectedError, InsufficientBranchPointsError, SwitchNotFoundError)):
+		raise result
+	if isinstance(result, Exception):
+		raise ValueError(f'{method_name} failed on this circuit with the Python error "{type(result).__name__}" ({result}). Please choose a '
+			'different partitioning method.')
+	return result
+
+def get_method_mg_groups(G, critical_loads, partition_method, algo_params):
+	'''
+	Return the microgrid groups that a partition method makes. Preview and Run both get their groups here, so the methods are called in one place.
+	The method runs in a process of its own, with the time limit and the named errors of _run_partition_method()
+
+	:param G: the circuit graph, as _prepare_circuit() makes it
+	:type G: networkx.DiGraph
+	:param critical_loads: the names of the critical loads
+	:type critical_loads: list
+	:param partition_method: the key of the partition method, like "bottomUp"
+	:type partition_method: str
+	:param algo_params: the parameters of the method, as form_mg_groups() takes them
+	:type algo_params: dict
+	:return: the names of the nodes in each microgrid
+	:rtype: list
+	'''
+	return _run_partition_method(partition_method, form_mg_groups, (G, critical_loads, partition_method, algo_params))
+
+def _count_partitions(G, critical_loads, partition_method, omd):
+	'''
+	Return the groups of every count of microgrids that the method makes and the counts that Bottom-Up refuses. get_partition_counts() runs this
+	function through _run_partition_method(), so the method part of the count list gets the time limit and the named errors of a preview
+
+	:param G: the partition graph, as _prepare_circuit() makes it
+	:type G: networkx.DiGraph
+	:param critical_loads: the names of the critical loads
+	:type critical_loads: list
+	:param partition_method: "branch", "bottomUp" or "criticalLoads"
+	:type partition_method: str
+	:param omd: the circuit with the bus aliases of partition_omd(), as _prepare_circuit() makes it
+	:type omd: dict
+	:return: the dict of get_count_partitions(), and the dict of get_bottom_up_missing_counts() for Bottom-Up or {} for the other methods
+	:rtype: tuple
+	'''
+	partitions = get_count_partitions(G, critical_loads, partition_method, omd)
+	missing = get_bottom_up_missing_counts(G, critical_loads, omd) if partition_method == 'bottomUp' else {}
+	return partitions, missing
+
+def _prepare_circuit(dss_path, omd_path=''):
+	'''
+	Read the circuit and prepare the page's own copy of it, which Preview, Run, the map of saved partitions, the Go button and the upload all use.
+	connected_omd() leaves out what the file disables or opens, remove_lines_on_one_bus() the lines and transformers with every end on one bus, and
+	orient_lines_from_source() turns the lines and transformers that are written toward the source. partition_omd() then gives the buses that share
+	a name with a device the aliases of the partition graph, and the graph keeps only its parts that a source feeds. The file itself is not changed,
+	and the omd file of a map keeps the circuit as the file writes it
+
+	:param dss_path: the path to the circuit file
+	:type dss_path: str
+	:param omd_path: the path of the omd file of a map, or '' when no map is drawn
+	:type omd_path: str
+	:return: the prepared circuit for the checks, the same circuit with the bus aliases of partition_omd() for the methods and form_microgrids(),
+		and the partition graph of the parts that a source feeds
+	:rtype: tuple
+	'''
+	omd = dssConvert.dssToOmd(dss_path, omd_path, RADIUS=0.0004, write_out=omd_path != '')
+	circuit = microgridup_validation.connected_omd(omd)
+	circuit = microgridup_validation.remove_lines_on_one_bus(circuit)
+	circuit = microgridup_validation.orient_lines_from_source(circuit)
+	partition_circuit = partition_omd(circuit)
+	G = dssConvert.dss_to_networkx(dss_path, omd=partition_circuit)
+	G = microgridup_validation.remove_nodes_without_source(G, partition_circuit)
+	return circuit, partition_circuit, G
+
+def _check_prepared_circuit(circuit, partition_method):
+	'''
+	Run the checks of the circuit that every partition method gets, before the method partitions it
+
+	:param circuit: the prepared circuit, as _prepare_circuit() makes it
+	:type circuit: dict
+	:param partition_method: the key of the partition method, like "bottomUp"
+	:type partition_method: str
+	:rtype: None
+	'''
+	microgridup_validation.raise_for_loads_without_source(circuit)
+	microgridup_validation.raise_for_more_than_one_source_feeding_loads(circuit, partition_method)
+	# - Manual works on a circuit with a closed loop, because the checks of the microgrids open each switch that the user typed
+	if partition_method != 'manual':
+		microgridup_validation.raise_for_circuit_with_loop(circuit)
+
+def _make_microgrids(dss_path, partition_method, critical_loads, quantity, partition_params_json, is_wizard_circuit=False, omd_path=''):
+	'''
+	Make the microgrids of a partition method, with the checks of the page in one order for every method. previewPartitions() and _get_microgrids()
+	both make their microgrids here, so a preview and a run make the same microgrids from the same inputs
+
+	:param dss_path: the path to the circuit file
+	:type dss_path: str
+	:param partition_method: the key of the partition method, like "bottomUp"
+	:type partition_method: str
+	:param critical_loads: the names of the critical loads
+	:type critical_loads: list
+	:param quantity: the number of microgrids that the user asked for, which only Bottom-Up and Critical Loads read
+	:type quantity: int
+	:param partition_params_json: the PARTITION_PARAMS of Load Grouping and Manual, which the other methods don't read
+	:type partition_params_json: str
+	:param is_wizard_circuit: whether the circuit was built on the page, where every microgrid is one feeder
+	:type is_wizard_circuit: bool
+	:param omd_path: the path of the omd file of the preview map, or '' for a run
+	:type omd_path: str
+	:return: the microgrids keyed by name, the prepared circuit that they were checked on, and the warnings about what the method did, which are
+		the switches that it moved and the loads that Load Grouping added
+	:rtype: tuple
+	'''
+	# - An unknown method stops before the circuit is read
+	microgridup_validation.raise_for_unknown_partition_method(partition_method)
+	circuit, omd, G = _prepare_circuit(dss_path, omd_path)
+	_check_prepared_circuit(circuit, partition_method)
+	switch_moves = []
+	if partition_method in ('loadGrouping', 'manual'):
+		# - The user chose these groups, so check them before the microgrids are formed. Only a wizard circuit puts each microgrid on one feeder
+		algo_params = json.loads(partition_params_json)
+		names = [name or mg_id for mg_id, name in algo_params.get('mg_name', {}).items()]
+		if len(set(names)) != len(names):
+			raise ValueError('Microgrid names must be unique, including the default names of unnamed microgrids.')
+		# - Manual lists only what the user typed, so a typed name that is no generator or battery would be dropped or taken for a load
+		if partition_method == 'manual':
+			microgridup_validation.raise_for_invalid_existing_generation(partition_params_json, circuit)
+		mg_groups = get_method_mg_groups(G, critical_loads, partition_method, {**algo_params, 'omd': omd})
+		# - A switch that Load Grouping found moves off several lines or transformers between the same two buses. A typed switch stays where it is,
+		#   and raise_for_invalid_microgrids() stops it when it is one of several
+		if partition_method == 'loadGrouping':
+			mg_groups, switch_moves = move_switches_off_sets(omd, mg_groups, partition_method, algo_params.get('switch'))
+		microgridup_validation.raise_for_empty_mg_groups(mg_groups, partition_params_json)
+		microgridup_validation.raise_for_mg_group_nodes_not_in_circuit(mg_groups, G, partition_params_json)
+		microgridup_validation.raise_for_mg_groups_not_in_one_tree(mg_groups, G, partition_params_json)
+		if is_wizard_circuit:
+			microgridup_validation.raise_for_mg_groups_not_on_one_feeder(mg_groups, omd, partition_params_json)
+		microgrids = form_microgrids(G, mg_groups, omd, switch_dict=algo_params.get('switch', None), gen_bus_dict=algo_params.get('gen_bus', None), mg_name_dict=algo_params.get('mg_name', None))
+	else:
+		# - Branch, Bottom-Up and Critical Loads walk the tree of the omd. Only Bottom-Up and Critical Loads read the count of microgrids, which is
+		#   exact. Every switch that they found moves off several lines or transformers between the same two buses
+		algo_params = {'branch': {'omd': omd}, 'bottomUp': {'num_mgs': quantity, 'omd': omd}, 'criticalLoads': {'num_mgs': quantity, 'omd': omd}}[partition_method]
+		mg_groups = get_method_mg_groups(G, critical_loads, partition_method, algo_params)
+		mg_groups, switch_moves = move_switches_off_sets(omd, mg_groups, partition_method)
+		microgrids = form_microgrids(G, mg_groups, omd)
+	method_warnings = _check_microgrids(microgrids, switch_moves, circuit, partition_method, partition_params_json)
+	return microgrids, circuit, method_warnings
+
+def _check_microgrids(microgrids, switch_moves, circuit, partition_method, partition_params_json):
+	'''
+	Run the checks of the microgrids that a method made and return the warnings about what the method did. _make_microgrids() runs them for a
+	preview and a run, and get_partition_counts() for every count it lists, so a count is offered only when its preview passes them
+
+	:param microgrids: the microgrids keyed by name, as form_microgrids() makes them
+	:type microgrids: dict
+	:param switch_moves: the moves of move_switches_off_sets(), or [] when no switch moved
+	:type switch_moves: list
+	:param circuit: the prepared circuit, as _prepare_circuit() makes it
+	:type circuit: dict
+	:param partition_method: the key of the partition method, like "bottomUp"
+	:type partition_method: str
+	:param partition_params_json: the PARTITION_PARAMS of Load Grouping and Manual, or '{}' for the other methods
+	:type partition_params_json: str
+	:return: the warnings about the switches that the method moved and the loads that Load Grouping added
+	:rtype: list
+	'''
+	microgridup_validation.raise_for_invalid_microgrids(microgrids, circuit, partition_method)
+	# - Manual is exactly what the user typed, so a load, generator or battery in the island of a microgrid must be in its lists
+	if partition_method == 'manual':
+		microgridup_validation.raise_for_untyped_loads_and_generators(microgrids, circuit)
+	# Validate that intended microgrids (from PARTITION_PARAMS.mg_name) actually exist in data['MICROGRIDS']
+	microgridup_validation.raise_for_missing_intended_microgrids(microgrids, partition_params_json)
+	# - A microgrid of Load Grouping is keyed by the name that the user typed, and a microgrid of the other methods by its id
+	method_warnings = microgridup_validation.get_moved_switch_warnings(switch_moves, partition_params_json if partition_method == 'loadGrouping' else None)
+	if partition_method == 'loadGrouping':
+		method_warnings += microgridup_validation.get_unassigned_load_warnings(microgrids, partition_params_json)
+	return method_warnings
+
+def get_partition_counts(dss_path, partition_method, critical_loads):
+	'''
+	Return the counts of microgrids that Branch, Bottom-Up or Critical Loads offers on a circuit with the critical loads, for the dropdown of the
+	page. When the checks finish within PARTITION_COUNT_TIME_LIMIT_S, a count is offered only when its preview would show a map, so the user can't
+	pick a count that stops with an error
+
+	- The circuit is prepared and checked once, as for a preview, so a circuit that the method can't partition raises the error of that check for
+	  the whole list
+	- get_count_partitions() gives the groups of every count that the method makes, with the switches moved as a preview moves them. The
+	  microgrids of each count are then formed and checked with the functions that a preview runs, form_microgrids(), _check_microgrids() and
+	  raise_for_unassigned_critical_loads(), on the circuit prepared once. A count whose preview would stop is dropped, with the first error that it
+	  meets, which is the error that its preview shows
+	- The counts are checked one after another, and the clock is read before each one. When PARTITION_COUNT_TIME_LIMIT_S have passed and counts
+	  are left, the checks stop, and the list offers every count whose switches can move, unchecked, with nothing dropped. The answer can come
+	  later than the limit by the time of one count's check
+	- Bottom-Up also returns the counts that its rounds give but that would leave a critical load in no microgrid, which it refuses
+	- As for a preview, the method runs in a process of its own through _run_partition_method(), so a method that fails or doesn't finish within
+	  PARTITION_METHOD_TIME_LIMIT_S raises the ValueError that a preview of the method raises. The limit of the method comes before and apart
+	  from the limit of the checks. The warnings of the method are not returned
+
+	:param dss_path: the path to the circuit file
+	:type dss_path: str
+	:param partition_method: "branch", "bottomUp" or "criticalLoads"
+	:type partition_method: str
+	:param critical_loads: the names of the critical loads
+	:type critical_loads: list
+	:return: a dict with "counts", the offered counts in ascending order, "missing", a list of dicts with a "count" that Bottom-Up refuses and the
+		"criticalLoads" that it would leave out, "dropped", a list of dicts with a "count" whose preview would stop and the "error" that it would
+		show, both also in ascending order, "checked", whether every count was checked in time, and "checkLimitSeconds", the limit of the checks
+	:rtype: dict
+	'''
+	if partition_method not in ('branch', 'bottomUp', 'criticalLoads'):
+		microgridup_validation.raise_for_unknown_partition_method(partition_method)
+		raise ValueError(f'{microgridup_validation.PARTITION_METHOD_NAMES[partition_method]} offers no counts of microgrids. Choose Branch, Bottom-Up or '
+			'Critical Loads.')
+	circuit, omd, G = _prepare_circuit(dss_path)
+	_check_prepared_circuit(circuit, partition_method)
+	partitions, missing = _run_partition_method(partition_method, _count_partitions, (G, critical_loads, partition_method, omd))
+	partitions = sorted(partitions.items())
+	counts, dropped = [], []
+	checked = True
+	start = time.monotonic()
+	for count, partition in partitions:
+		# - The clock is read before each count, so no count's check is cut off halfway. Past the limit the rest of the counts are not checked
+		if time.monotonic() - start >= PARTITION_COUNT_TIME_LIMIT_S:
+			checked = False
+			break
+		# - The steps of _make_microgrids() and previewPartitions() after the method, in their order. The first error is the one that the preview of
+		#   the count shows
+		try:
+			if isinstance(partition, ValueError):
+				raise partition
+			mg_groups, switch_moves = partition
+			microgrids = form_microgrids(G, mg_groups, omd)
+			_check_microgrids(microgrids, switch_moves, circuit, partition_method, '{}')
+			microgridup_validation.raise_for_unassigned_critical_loads(microgrids, critical_loads)
+		except (ValueError, SwitchNotFoundError) as error:
+			dropped.append({'count': count, 'error': str(error)})
+			continue
+		counts.append(count)
+	if not checked:
+		# - Not every count was checked in time. Every count whose switches can move is offered unchecked, and its preview checks it
+		counts = [count for count, partition in partitions if not isinstance(partition, ValueError)]
+		dropped = []
+	return {'counts': counts, 'missing': [{'count': count, 'criticalLoads': loads} for count, loads in sorted(missing.items())], 'dropped': dropped,
+		'checked': checked, 'checkLimitSeconds': PARTITION_COUNT_TIME_LIMIT_S}
+
+def _posted_circuit_path(request_json):
+	'''
+	Return the path of the circuit that a request of Step 3 names. An absolute "fileName" is a circuit in the uploads folder, and any other
+	"fileName" is a file in the project folder that "modelDir" names, which is the saved circuit of an edited project
+
+	:param request_json: the posted JSON, with "modelDir" and "fileName"
+	:type request_json: dict
+	:return: the path to the circuit file
+	:rtype: str
+	'''
+	circuit_path = request_json['fileName']
+	if not circuit_path.startswith('/'):
+		circuit_path = str(Path(microgridup.PROJ_DIR).resolve(True) / request_json['modelDir'] / circuit_path)
+	return circuit_path
+
+@app.route('/getPartitionCounts', methods=['POST'])
+def getPartitionCounts():
+	'''
+	Return the counts of microgrids that Branch, Bottom-Up or Critical Loads offers on the posted circuit with the posted critical loads, so that the
+	dropdown of Step 3 lists them before the user picks one. The circuit must still be the one that the page was given, and at least one critical
+	load must be ticked, as for a preview. A ValueError of a check reaches the page as a JSON 400 with its message, which the page shows under the
+	dropdown
+
+	:return: the JSON of the dict of get_partition_counts(), with "counts", the offered counts in ascending order, and "missing", the counts of
+		Bottom-Up that would leave a critical load in no microgrid, each with those "criticalLoads"
+	:rtype: flask.Response
+	'''
+	request_json = request.get_json()
+	circuit_path = _posted_circuit_path(request_json)
+	conflict = _stale_circuit(circuit_path, request_json.get('circuit_version'))
+	if conflict:
+		return conflict
+	critical_loads = request_json['critLoads']
+	# - The counts depend on the critical loads, and a preview is refused without one, so the list is refused too
+	microgridup_validation.raise_for_no_critical_loads(critical_loads)
+	return jsonify(get_partition_counts(circuit_path, request_json['method'], critical_loads))
 
 @app.route('/previewPartitions', methods = ['GET','POST'])
 @app.route('/edit/previewPartitions', methods = ['GET','POST'])
 def previewPartitions():
 	request_json = request.get_json()
 	MODEL_DIR = request_json['modelDir']
-	CIRC_FILE = request_json['fileName']
-	if not CIRC_FILE.startswith('/'):
-		CIRC_FILE = str(Path(microgridup.PROJ_DIR).resolve(True) / request_json['modelDir'] / CIRC_FILE)
+	CIRC_FILE = _posted_circuit_path(request_json)
 	conflict = _stale_circuit(CIRC_FILE, request_json.get('circuit_version'))
 	if conflict:
 		return conflict
 	CRITICAL_LOADS = request_json['critLoads']
 	METHOD = request_json['method']
 	MGQUANT = int(request_json['mgQuantity'])
+	# - Load Grouping and Manual post what the user assigned and typed, as Run Project posts it in PARTITION_PARAMS, and whether the circuit was
+	#   built on the page. Branch, Bottom-Up and Critical Loads post the count of microgrids that the user picked and read no partitionParams
+	PARTITION_PARAMS_JSON = json.dumps(request_json.get('partitionParams', {}))
+	IS_WIZARD_CIRCUIT = request_json.get('isWizardCircuit') is True
 	# - A project can't run without a critical load, so a preview is refused without one too
 	microgridup_validation.raise_for_no_critical_loads(CRITICAL_LOADS)
 	# Convert to omd to give coordinates to important grid items. Save in static directory.
 	output_dir = os.path.join('static', 'preview_partition_maps', MODEL_DIR)
 	os.makedirs(output_dir, exist_ok=True)
 	omd_path = os.path.join(output_dir, 'preview_partitions_omd.omd')
-	omd = dssConvert.dssToOmd(CIRC_FILE, omd_path, RADIUS=0.0004, write_out=True)
-	# Convert omd to NetworkX graph because omd has full coordinates.
-	circuit = microgridup_validation.connected_omd(omd)
-	omd = partition_omd(circuit)
-	G = dssConvert.dss_to_networkx(CIRC_FILE, omd=omd)
-	# Check to see if omd contains coordinates for each important node.
-	if has_full_coords(omd):
-		pos = build_pos_from_omd(omd)
-		# If dss had coords, dssToOmd gave all important elements coords. Can remove all elements without coords.
-		remove_nodes_without_coords(G, omd)
-	else:
-		pos = nice_pos(G)
-		# Remove elements like 'clear' and 'set' which have no edges to other nodes.
-		remove_nodes_without_edges(G)
-	algo_params={}
-	all_trees = get_all_trees(G)
-	all_trees_pruned = [tree for tree in all_trees if len(tree.nodes()) > 1]
-	num_trees_pruned = len(all_trees_pruned)
-	MG_GROUPS = []
-	try:
-		for tree in all_trees_pruned:
-			if METHOD == 'lukes':
-				default_size = int(len(tree.nodes())/3)
-				MG_GROUPS.extend(nx_group_lukes(tree, algo_params.get('size',default_size)))
-			elif METHOD == 'branch':
-				MG_GROUPS.extend(nx_group_branch(tree, i_branch=algo_params.get('i_branch',0), omd=omd))
-				# MG_GROUPS.extend(new_nx_group_branch(tree, MGQUANT, omd=omd)) # Uncomment when transitioning to new_nx_group_branch().
-			elif METHOD == 'bottomUp':
-				MG_GROUPS.extend(nx_bottom_up_branch(tree, num_mgs=MGQUANT/num_trees_pruned, large_or_small='large', omd=omd, cannot_be_mg=['regcontrol']))
-			elif METHOD == 'criticalLoads':
-				MG_GROUPS.extend(nx_critical_load_branch(tree, CRITICAL_LOADS, num_mgs=MGQUANT/num_trees_pruned, large_or_small='large'))
-			else:
-				print('Invalid algorithm. algo must be "branch", "lukes", "bottomUp", or "criticalLoads". No mgs generated.')
-				return {}
-	except InsufficientBranchPointsError as error:
-		raise error
-	except Exception:
-		return jsonify('Invalid partitioning method')
-	MICROGRIDS = form_microgrids(G, MG_GROUPS, omd)
-	microgridup_validation.raise_for_invalid_microgrids(MICROGRIDS, circuit, METHOD)
+	# - _get_microgrids() makes the microgrids of a run with the same function, so a preview and a run make the same microgrids
+	MICROGRIDS, circuit, method_warnings = _make_microgrids(CIRC_FILE, METHOD, CRITICAL_LOADS, MGQUANT, PARTITION_PARAMS_JSON, IS_WIZARD_CIRCUIT,
+		omd_path)
 	microgridup_validation.raise_for_unassigned_critical_loads(MICROGRIDS, CRITICAL_LOADS)
 	# - The warnings are shown under the map
-	warnings = (microgridup_validation.get_outside_load_warnings(MICROGRIDS, circuit)
+	warnings = (method_warnings
+		+ microgridup_validation.get_outside_load_warnings(MICROGRIDS, circuit)
 		+ microgridup_validation.get_no_critical_load_warnings(MICROGRIDS, CRITICAL_LOADS)
-		+ microgridup_validation.get_microgrid_count_warnings(MICROGRIDS, METHOD, MGQUANT))
+		+ microgridup_validation.get_buses_without_coordinates_warnings(circuit))
 	# Embed the map. 
 	microgrids_as_mapping_proxy_type = microgridup.get_immutable_dict(MICROGRIDS)
 	critical_loads_as_tuple = tuple(CRITICAL_LOADS)
@@ -741,13 +1181,10 @@ def has_cycles():
 		dss_path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss' # Reusing circuit.dss in project directory.
 	else:
 		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
-	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0, write_out=False)
-	G = dssConvert.dss_to_networkx(dss_path, omd=partition_omd(microgridup_validation.connected_omd(omd)))
-	try:
-		list(topological_sort(G))
-		return jsonify(result=False)
-	except CycleDetectedError as error:
-		raise error
+	# - The Go button of Load Grouping asks the loop check that its preview and its run make, on the circuit prepared the same way. A loop stops
+	#   with a ValueError that names the bus where the loop closes
+	microgridup_validation.raise_for_circuit_with_loop(_prepare_circuit(dss_path)[0])
+	return jsonify(result=False)
 
 @app.route('/run', methods=["POST"])
 def run():
@@ -766,6 +1203,11 @@ def run():
 		lon = float(data.pop('longitude', ''))
 		_validate_location(lat, lon)
 		data['WIZARD_LOCATION'] = {'latitude': lat, 'longitude': lon}
+	elif 'jsCircuitModel' not in data:
+		# - An uploaded circuit keeps the latitude and longitude that its upload form gave, so that the Edit page shows them again
+		location = _upload_location(absolute_model_directory, data['BASE_DSS'], f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}')
+		if location is not None:
+			data['UPLOAD_LOCATION'] = location
 	# - Save uploaded files and get paths to files
 	data['OUTAGE_CSV'] = _get_uploaded_file_filepath(absolute_model_directory, 'outages.csv', f'{microgridup.MGU_DIR}/uploads/HISTORICAL_OUTAGES_{model_name}', request, 'HISTORICAL_OUTAGES', 'OUTAGES_PATH')
 	load_file = 'loads_original.csv' if Path(absolute_model_directory, 'loads_original.csv').is_file() else 'loads.csv'
@@ -811,6 +1253,11 @@ def run():
 	del data['mgQuantity']
 	del data['mgParameterOverrides']
 	del data['PARTITION_PARAMS']
+	# - A new circuit from uploads/ brings its original upload and importWarning.txt into the project folder, where they stay beside circuit.dss. A
+	#   run that reuses the project's circuit keeps the project's own
+	staged_circuit = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}'
+	if data['BASE_DSS'] == staged_circuit:
+		_copy_upload_files(absolute_model_directory, staged_circuit)
 	# Kickoff the run
 	lock = g.project_locks[model_name]
 	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=(data,))
@@ -982,8 +1429,11 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	:type quantity: int
 	:param dss_path: the path to the DSS file
 	:type dss_path: str
-	:param partition_params_json: a str of optional parameters
+	:param partition_params_json: a str of optional parameters. The PARTITION_PARAMS of Load Grouping and Manual, or the finished microgrids when
+		the partition method is ''
 	:type partition_params_json: str
+	:param is_wizard_circuit: whether the circuit was built on the page
+	:type is_wizard_circuit: bool
 	:return: a dict of microgrids
 	:rtype: dict
 	'''
@@ -992,45 +1442,23 @@ def _get_microgrids(critical_loads, partition_method, quantity, dss_path, partit
 	assert isinstance(quantity, int)
 	assert isinstance(dss_path, str)
 	assert isinstance(partition_params_json, str)
-	omd = dssConvert.dssToOmd(dss_path, '', RADIUS=0.0004, write_out=False)
-	circuit = microgridup_validation.connected_omd(omd)
-	omd = partition_omd(circuit)
-	G = dssConvert.dss_to_networkx(dss_path, omd=omd)
-	if partition_method == 'lukes':
-		mg_groups = form_mg_groups(G, critical_loads, 'lukes', json.loads(partition_params_json))
-		microgrids = form_microgrids(G, mg_groups, omd)
-	elif partition_method == 'branch':
-		mg_groups = form_mg_groups(G, critical_loads, 'branch', algo_params={'omd':omd})
-		microgrids = form_microgrids(G, mg_groups, omd)
-	elif partition_method == 'bottomUp':
-		mg_groups = form_mg_groups(G, critical_loads, 'bottomUp', algo_params={'num_mgs':quantity, 'omd':omd, 'cannot_be_mg':['regcontrol']})
-		microgrids = form_microgrids(G, mg_groups, omd)
-	elif partition_method == 'criticalLoads':
-		mg_groups = form_mg_groups(G, critical_loads, 'criticalLoads', algo_params={'num_mgs':quantity})
-		microgrids = form_microgrids(G, mg_groups, omd)
-	elif partition_method in ('loadGrouping', 'manual'):
-		# - The user chose these groups, so check them before the microgrids are formed. Only a wizard circuit puts each microgrid on one feeder
-		algo_params = json.loads(partition_params_json)
-		names = [name or mg_id for mg_id, name in algo_params.get('mg_name', {}).items()]
-		if len(set(names)) != len(names):
-			raise ValueError('Microgrid names must be unique, including the default names of unnamed microgrids.')
-		mg_groups = form_mg_groups(G, critical_loads, partition_method, algo_params)
-		microgridup_validation.raise_for_empty_mg_groups(mg_groups, partition_params_json)
-		microgridup_validation.raise_for_mg_group_nodes_not_in_circuit(mg_groups, G, partition_params_json)
-		microgridup_validation.raise_for_mg_groups_not_in_one_tree(mg_groups, G, partition_params_json)
-		if is_wizard_circuit:
-			microgridup_validation.raise_for_mg_groups_not_on_one_feeder(mg_groups, omd, partition_params_json)
-		microgrids = form_microgrids(G, mg_groups, omd, switch_dict=algo_params.get('switch', None), gen_bus_dict=algo_params.get('gen_bus', None), mg_name_dict=algo_params.get('mg_name', None))
-	elif partition_method == '':
-		microgrids = json.loads(partition_params_json)
+	if partition_method != '':
+		# - previewPartitions() makes its microgrids with the same function, so a preview and a run make the same microgrids. The warnings of the
+		#   preview are not repeated in a run
+		return _make_microgrids(dss_path, partition_method, critical_loads, quantity, partition_params_json, is_wizard_circuit)[0]
+	# - Finished microgrids, from a preview or from a saved project, are checked as they are on the prepared circuit. A saved circuit never passed
+	#   the checks of an upload, so its sources are checked here. No method made these microgrids, so sources that each feed loads of their own are
+	#   allowed, as for Load Grouping and Manual
+	microgrids = json.loads(partition_params_json)
+	circuit = _prepare_circuit(dss_path)[0]
+	microgridup_validation.raise_for_more_than_one_source_feeding_loads(circuit, partition_method)
 	microgridup_validation.raise_for_invalid_microgrids(microgrids, circuit, partition_method)
 	# Validate that intended microgrids (from PARTITION_PARAMS.mg_name) actually exist in data['MICROGRIDS']
 	microgridup_validation.raise_for_missing_intended_microgrids(microgrids, partition_params_json)
 	return microgrids
 
 def allowed_file(filename):
-	ALLOWED_EXTENSIONS = {'dss'}
-	return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+	return '.' in filename and filename.rsplit('.', 1)[1].lower() in UPLOAD_EXTENSIONS
 
 def gen_col_map(item_ob, map_dict, default_col):
 	'''generate a color map for nodes or edges'''

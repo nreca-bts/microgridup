@@ -33,7 +33,7 @@ class LoadGroupingTests(unittest.TestCase):
 
 	def test_group_ids_follow_user_order_across_substations(self):
 		pairings = {'mg1': ['clinic', 'hospital'], 'mg0': ['airport'], 'None': []}
-		groups = partition.form_mg_groups(self.graph, [], 'loadGrouping', {'pairings': pairings})
+		groups = partition.form_mg_groups(self.graph, [], 'loadGrouping', {'pairings': pairings, 'omd': self.omd})
 		islands = partition.form_microgrids(self.graph, groups, self.omd,
 			mg_name_dict={'mg0': 'aviation', 'mg1': 'medical'})
 		self.assertEqual(islands['aviation'], {'loads': ['airport'], 'switch': 's_feeder',
@@ -46,7 +46,7 @@ class LoadGroupingTests(unittest.TestCase):
 		for loads, problem in [(['airport', 'hospital'], 'substations'), (['airport', 'missing'], 'missing'),
 		                       (['missing'], 'missing'), ([], 'no loads')]:
 			with self.subTest(loads=loads), self.assertRaisesRegex(ValueError, problem):
-				partition.form_mg_groups(self.graph, [], 'loadGrouping', {'pairings': {'mg0': loads}})
+				partition.form_mg_groups(self.graph, [], 'loadGrouping', {'pairings': {'mg0': loads}, 'omd': self.omd})
 
 	def test_mackelroy_groups_expand_only_below_the_nearest_shared_bus(self):
 		params = {'pairings': {'mg0': ['load_1006', 'load_1007'], 'mg1': ['load_2008', 'load_2009']}}
@@ -60,16 +60,16 @@ class LoadGroupingTests(unittest.TestCase):
 	def test_load_grouping_rejects_non_radial_feeders(self):
 		self.graph.add_edge('south', 'n1')
 		with self.assertRaisesRegex(ValueError, 'radial'):
-			partition.load_grouping(self.graph, {'mg0': ['hospital']})
+			partition.load_grouping(self.graph, {'mg0': ['hospital']}, self.omd)
 		self.graph.add_edge('n1', 'north')
 		with self.assertRaises(partition.CycleDetectedError):
-			partition.load_grouping(self.graph, {'mg0': ['hospital']})
+			partition.load_grouping(self.graph, {'mg0': ['hospital']}, self.omd)
 
 	def test_missing_id_does_not_shift_overrides(self):
 		for method in ('manual', 'loadGrouping'):
 			with self.subTest(method=method), self.assertRaisesRegex(ValueError, 'mg0'):
 				partition.form_mg_groups(self.graph, [], method,
-					{'pairings': {'mg1': ['airport']}, 'gen_obs_existing': {'mg1': ''}})
+					{'pairings': {'mg1': ['airport']}, 'gen_obs_existing': {'mg1': ''}, 'omd': self.omd})
 
 	def test_duplicate_custom_and_default_name_cannot_overwrite_a_group(self):
 		with self.assertRaisesRegex(ValueError, 'mg1'):
@@ -79,29 +79,36 @@ class LoadGroupingTests(unittest.TestCase):
 
 class TransformerSwitchTests(unittest.TestCase):
 	def test_load_only_groups_use_their_feeding_transformer(self):
-		for fixture, method, load, bus, transformer in [
-			('lehigh_base_phased.dss', 'criticalLoads', '634a_data_center', '634', 'xfm1'),
-			('lehigh_base_phased.dss', 'manual', '634a_data_center', '634', 'xfm1'),
-			('mackelroy.dss', 'manual', 'load_1006', 't_bus1006_l', 't_1006'),
+		# - Manual is exactly what the user typed, so every load, generator and battery behind the transformer is typed. Critical Loads makes
+		#   everything behind its switch a member, and its switch moves up from the transformer through the bus 633, which has nothing else on it
+		for fixture, method, loads, generators, bus, switch in [
+			('lehigh_base_phased.dss', 'criticalLoads', ['634a_data_center', '634b_radar', '634c_atc_tower'], 'solar_634_existing,battery_634_existing', '634', 'line.632633'),
+			('lehigh_base_phased.dss', 'manual', ['634a_data_center', '634b_radar', '634c_atc_tower'], 'solar_634_existing,battery_634_existing', '634', 'transformer.xfm1'),
+			('mackelroy.dss', 'manual', ['load_1006'], '', 't_bus1006_l', 'transformer.t_1006'),
 		]:
 			with self.subTest(fixture=fixture, method=method):
 				path = str(FIXTURES / fixture)
-				params = {'pairings': {'mg0': [load]}, 'gen_obs_existing': {'mg0': ''}}
-				island = _get_microgrids([load], method, 1, path, json.dumps(params))['mg0']
-				self.assertEqual(island['loads'], [load])
+				params = {'pairings': {'mg0': loads}, 'gen_obs_existing': {'mg0': generators}}
+				island = _get_microgrids(loads[:1], method, 1, path, json.dumps(params))['mg0']
+				self.assertEqual(island['loads'], loads)
+				self.assertEqual(island['gen_obs_existing'], [name for name in generators.split(',') if name])
 				self.assertEqual(island['gen_bus'], bus)
 				# Use the same object resolution as the controller's open/close commands.
 				device = get_obj_by_name(island['switch'], dssConvert.dssToTree(path), cmd='new')
-				self.assertEqual(device['object'], f'transformer.{transformer}')
+				self.assertEqual(device['object'], switch)
 
 	def test_manual_existing_der_whitespace_and_explicit_switch(self):
-		params = {'pairings': {'mg0': ['634a_data_center']},
+		params = {'pairings': {'mg0': ['634a_data_center', '634b_radar', '634c_atc_tower']},
 			'gen_obs_existing': {'mg0': 'solar_634_existing, battery_634_existing'},
 			'switch': {'mg0': '632633'}}
 		island = _get_microgrids(['634a_data_center'], 'manual', 1,
 			str(FIXTURES / 'lehigh_base_phased.dss'), json.dumps(params))['mg0']
 		self.assertEqual(island['gen_obs_existing'], ['solar_634_existing', 'battery_634_existing'])
 		self.assertEqual(island['switch'], '632633')
+		# - Manual stops a load behind the switch that the user didn't type
+		params['pairings']['mg0'] = ['634a_data_center']
+		with self.assertRaisesRegex(ValueError, 'The loads "634b_radar", "634c_atc_tower" are behind the switch "632633"'):
+			_get_microgrids(['634a_data_center'], 'manual', 1, str(FIXTURES / 'lehigh_base_phased.dss'), json.dumps(params))
 
 	def test_transformer_match_uses_whole_secondary_bus_name(self):
 		devices = [
@@ -122,28 +129,35 @@ class AutomaticBoundaryTests(unittest.TestCase):
 			partition.topological_sort(graph)
 
 	def test_mackelroy_with_every_meter_critical_keeps_the_same_boundaries(self):
+		# - The microgrids sit side by side, one behind each feeder breaker, and each holds every load behind its switch
 		path = str(FIXTURES / 'mackelroy.dss')
 		critical = [row['object'].split('.', 1)[1] for row in dssConvert.dssToTree(path)
 			if row.get('!CMD') == 'new' and row.get('object', '').startswith('load.')]
 		groups = _get_microgrids(critical, 'criticalLoads', 3, path, '{}')
-		self.assertEqual({mg['switch'] for mg in groups.values()}, {'t_2002', 'cb_1', 'l_2002_2003'})
+		self.assertEqual({mg['switch'] for mg in groups.values()}, {'cb_101', 'cb_201', 'cb_301'})
 		self.assertCountEqual([name for mg in groups.values() for name in mg['loads']], critical)
+		self.assertEqual(sorted(len(mg['loads']) for mg in groups.values()), [15, 44, 135])
 
 	def test_critical_meters_on_one_bus_cannot_be_separate_islands(self):
+		from microgridup_gui import get_partition_counts
+
 		path = str(FIXTURES / 'lehigh_base_phased.dss')
 		omd = dssConvert.dssToOmd(path, '', write_out=False)
 		same_bus = ['634a_data_center', '634b_radar', '634c_atc_tower']
-		for other in ([], ['611_runway']):
+		for other, counts in (([], [1]), (['611_runway'], [1, 2])):
 			with self.subTest(other=other):
 				critical = same_bus + other
-				groups = _get_microgrids(critical, 'criticalLoads', len(critical), path, '{}')
+				# - The count of one microgrid for each critical meter is not offered, and asking for it is refused
+				self.assertEqual(get_partition_counts(path, 'criticalLoads', critical)['counts'], counts)
+				with self.assertRaisesRegex(ValueError, f"Critical Loads can't make {len(critical)} microgrids on this circuit"):
+					_get_microgrids(critical, 'criticalLoads', len(critical), path, '{}')
+				groups = _get_microgrids(critical, 'criticalLoads', 1 + len(other), path, '{}')
 				validation.raise_for_invalid_microgrids(groups, omd)
 				self.assertEqual(len(groups), 1 + len(other))
 				island = next(mg for mg in groups.values() if mg['gen_bus'] == '634')
-				self.assertEqual(island['switch'], 'xfm1')
+				self.assertEqual(island['switch'], '632633')
 				self.assertCountEqual(island['loads'], same_bus)
 				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
-				self.assertTrue(validation.get_microgrid_count_warnings(groups, 'criticalLoads', len(critical)))
 
 	def test_load_and_bus_names_are_distinct_even_on_different_feeders(self):
 		with TemporaryDirectory() as tmp:
@@ -173,17 +187,20 @@ setbusxy bus=west x=-71.003 y=42.003
 		path = str(FIXTURES / 'lehigh_base_phased.dss')
 		loads = ['634a_data_center', '611_runway']
 		groups = _get_microgrids([name.upper() for name in loads], 'criticalLoads', 2, path, '{}')
-		self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], loads)
+		self.assertEqual({load for mg in groups.values() for load in mg['loads']}, set(loads) | {'634b_radar', '634c_atc_tower'})
 
 	def test_non_electrical_nodes_do_not_reorder_island_ids_between_preview_and_run(self):
 		# The preview drops unconnected non-electrical objects. Submitting
 		# the same feeder still has to assign the same overrides by mg id.
-		graph = nx.DiGraph([(9, 3), (9, 4), (3, 2), (4, 1)])
+		graph = nx.DiGraph([('9', '3'), ('9', '4'), ('3', '2'), ('4', '1')])
+		omd = {1: {'object': 'line', 'name': 'l3', 'from': '9', 'to': '3'}, 2: {'object': 'line', 'name': 'l4', 'from': '9', 'to': '4'},
+			3: {'object': 'load', 'name': '2', 'parent': '3'}, 4: {'object': 'load', 'name': '1', 'parent': '4'}}
 		def critical_groups():
-			return partition.form_mg_groups(graph, [2, 1], 'criticalLoads', {'num_mgs': 2})
+			return partition.form_mg_groups(graph, ['2', '1'], 'criticalLoads', {'num_mgs': 2, 'omd': omd})
 		preview = critical_groups()
-		self.assertEqual(preview, [[3, 2], [4, 1]])
-		graph.add_nodes_from(range(10, 23))
+		self.assertEqual(preview, [['3', '2'], ['4', '1']])
+		graph.add_nodes_from(str(node) for node in range(10, 23))
+		omd.update({node: {'object': 'linecode', 'name': str(node)} for node in range(10, 23)})
 		self.assertEqual(critical_groups(), preview)
 
 	def test_minimum_of_one_does_not_merge_wizard_feeders_through_the_source(self):
@@ -196,7 +213,10 @@ setbusxy bus=west x=-71.003 y=42.003
 		self.assertGreater(len(feeders), 1)
 		for method in ('bottomUp', 'criticalLoads'):
 			with self.subTest(method=method):
-				groups = _get_microgrids(critical, method, 1, path, '{}', is_wizard_circuit=True)
+				name = {'bottomUp': 'Bottom-Up', 'criticalLoads': 'Critical Loads'}[method]
+				with self.assertRaisesRegex(ValueError, f"{name} can't make 1 microgrid on this circuit. The only count it offers is {len(feeders)}."):
+					_get_microgrids(critical, method, 1, path, '{}', is_wizard_circuit=True)
+				groups = _get_microgrids(critical, method, len(feeders), path, '{}', is_wizard_circuit=True)
 				self.assertEqual({mg['switch'] for mg in groups.values()}, feeders)
 				self.assertCountEqual([load for mg in groups.values() for load in mg['loads']], critical)
 
@@ -264,7 +284,8 @@ class InactiveBranchTests(unittest.TestCase):
 			start = text.index('new object=line.reg0 ')
 			path.write_text(text[:start] + spares + text[start:])
 			critical = ['634a_data_center']
-			params = json.dumps({'pairings': {'mg0': critical}, 'gen_obs_existing': {'mg0': ''}})
+			params = json.dumps({'pairings': {'mg0': ['634a_data_center', '634b_radar', '634c_atc_tower']},
+				'gen_obs_existing': {'mg0': 'solar_634_existing,battery_634_existing'}})
 			for method in ('manual', 'loadGrouping'):
 				with self.subTest(method=method):
 					mg = _get_microgrids(critical, method, 1, str(path), params)['mg0']

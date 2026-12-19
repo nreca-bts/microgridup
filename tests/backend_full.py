@@ -8,6 +8,7 @@ import os, sys
 from omf.solvers.opendss import dssConvert
 import microgridup_gen_mgs as gmg
 import microgridup
+import microgridup_gui
 
 
 def test_1mg():
@@ -424,11 +425,11 @@ def test_4mg():
 
 def test_auto3mg():
 	CIRC_FILE = f'{microgridup.MGU_DIR}/tests/fixtures/lehigh_base_phased.dss'
-	G = dssConvert.dss_to_networkx(CIRC_FILE)
+	# Branch walks the circuit as the page prepares it, with the bus aliases of the partition graph.
+	_, omd, G = microgridup_gui._prepare_circuit(CIRC_FILE)
 	CRITICAL_LOADS = ['645_hangar', '684_command_center', '611_runway', '675a_hospital', '634a_data_center', '634b_radar', '634c_atc_tower']
-	ALGO = 'branch' #'lukes'
-	MG_GROUPS = gmg.form_mg_groups(G, CRITICAL_LOADS, ALGO)
-	omd = dssConvert.dssToOmd(CIRC_FILE, '', RADIUS=0.0004, write_out=False)
+	ALGO = 'branch'
+	MG_GROUPS = gmg.form_mg_groups(G, CRITICAL_LOADS, ALGO, {'omd': omd})
 	MICROGRIDS = gmg.form_microgrids(G, MG_GROUPS, omd)
 	for mg in MICROGRIDS:
 		MICROGRIDS[mg]['parameter_overrides'] = {

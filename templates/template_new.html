@@ -261,8 +261,45 @@
 			height: 750px;
 			border: 1px solid #ccc;
 		}
-		.partitionDescription, #partitionWarnings {
+		.partitionDescription, .partitionWarnings {
 			max-width: 1000px;
+		}
+		/* The dropdown of the counts of microgrids that Branch, Bottom-Up and Critical Loads offer, and the line under it. The line is red when it
+		   holds the error that stopped the count list */
+		.partitionCountHidden {
+			display: none;
+		}
+		.partitionCountMessage {
+			max-width: 1000px;
+		}
+		.partitionCountMessage.partitionCountError {
+			color: firebrick;
+		}
+		/* The latitude and longitude of an upload, which only a circuit file without coordinates on a real map needs */
+		.uploadLocation {
+			width: 9em;
+			margin-right: 6px;
+		}
+		/* The lines of importWarning.txt after an upload. A long list of bus names scrolls inside the box */
+		.importNotes {
+			display: block;
+			max-width: 1000px;
+			max-height: 300px;
+			overflow-y: auto;
+			background-color: white;
+			padding: 6px;
+			border-radius: 4px;
+			margin: 4px 2px;
+		}
+		.importNotes.importNotesHidden {
+			display: none;
+		}
+		.importNotes li {
+			margin-bottom: 4px;
+			overflow-wrap: anywhere;
+		}
+		.importNoteEstimate {
+			color: #7a4b00;
 		}
 	</style>
 </head>
@@ -423,9 +460,15 @@
                     <form id="upload-file" method="post" enctype="multipart/form-data">
                         {% if in_data.get('BASE_DSS') %}
                             <fieldset>
-                                <label for="BASE_DSS_NAME">Circuit Definition (.dss)</label>
+                                <label class="tooltip" for="BASE_DSS_NAME">Circuit Definition (.dss or .zip)<span class="classic">An OpenDSS circuit file, or a .zip of the circuit's files with its master file named master.dss.</span></label>
 								{% set dss_path_as_list = in_data.get('BASE_DSS').split('/') %}
                                 <input id="circuitPostCreation" type="text" name="BASE_DSS_NAME" value="{{ dss_path_as_list[-1] }}" class="file-input" readonly />
+                            </fieldset>
+                            <fieldset>
+                                <label class="tooltip" for="uploadLatitude">Latitude<span class="classic">The circuit's latitude in degrees, such as 32.4. It is needed only for a circuit file without coordinates on a real map.</span></label>
+                                <input id="uploadLatitude" name="uploadLatitude" type="text" class="uploadLocation" placeholder="Optional" value="{{ in_data.get('UPLOAD_LOCATION', {}).get('latitude', '') }}">
+                                <label class="tooltip" for="uploadLongitude">Longitude<span class="classic">The circuit's longitude in degrees, such as -106.1. It is needed only for a circuit file without coordinates on a real map.</span></label>
+                                <input id="uploadLongitude" name="uploadLongitude" type="text" class="uploadLocation" placeholder="Optional" value="{{ in_data.get('UPLOAD_LOCATION', {}).get('longitude', '') }}">
                             </fieldset>
                             <fieldset>
                                 <button id="upload-file-btn" type="button" hidden>Upload</button>
@@ -433,8 +476,14 @@
                             </fieldset>
                         {% else %}
                             <fieldset>
-                                <label for="BASE_DSS_NAME">Circuit Definition (.dss)</label>
-                                <input name="BASE_DSS_NAME" type="file" class="file-input" accept=".dss">
+                                <label class="tooltip" for="BASE_DSS_NAME">Circuit Definition (.dss or .zip)<span class="classic">An OpenDSS circuit file, or a .zip of the circuit's files with its master file named master.dss.</span></label>
+                                <input name="BASE_DSS_NAME" type="file" class="file-input" accept=".dss,.zip">
+                            </fieldset>
+                            <fieldset>
+                                <label class="tooltip" for="uploadLatitude">Latitude<span class="classic">The circuit's latitude in degrees, such as 32.4. It is needed only for a circuit file without coordinates on a real map.</span></label>
+                                <input id="uploadLatitude" name="uploadLatitude" type="text" class="uploadLocation" placeholder="Optional" value="{{ in_data.get('UPLOAD_LOCATION', {}).get('latitude', '') }}">
+                                <label class="tooltip" for="uploadLongitude">Longitude<span class="classic">The circuit's longitude in degrees, such as -106.1. It is needed only for a circuit file without coordinates on a real map.</span></label>
+                                <input id="uploadLongitude" name="uploadLongitude" type="text" class="uploadLocation" placeholder="Optional" value="{{ in_data.get('UPLOAD_LOCATION', {}).get('longitude', '') }}">
                             </fieldset>
                             <fieldset>
                                 <button id="upload-file-btn" type="button">Upload</button>
@@ -442,6 +491,11 @@
                             </fieldset>
                         {% endif %}
                     </form>
+                </div>
+                <!-- The lines of importWarning.txt after an upload, or of the project's on the Edit page and the read-only page. showImportNotes() fills the list and shows the box -->
+                <div id="importNotes" class="importNotes importNotesHidden">
+                    <p>The circuit was uploaded with these notes. A run keeps them in the project folder as importWarning.txt.</p>
+                    <ul id="importNotesList"></ul>
                 </div>
             </div>
 
@@ -456,16 +510,12 @@
                 <label class="tooltip" for="MG_DEF_METHOD">Microgrid Definition Method<span class="classic">Select a method by which the circuit should be partitioned into microgrids.</span></label>
                 <select id="partitionMethod" name="MG_DEF_METHOD" style="margin-right:6px" disabled>
                     <option value="" disabled selected>Select method</option>
-                    <!-- <option value="lukes" {% if in_data.MG_DEF_METHOD == 'lukes' %}selected{% endif %}>Lukes</option> -->
                     <option value="branch" {% if in_data.MG_DEF_METHOD == 'branch' %}selected{% endif %}>Branch</option>
                     <option value="bottomUp" {% if in_data.MG_DEF_METHOD == 'bottom-up' %}selected{% endif %}>Bottom-Up</option>
                     <option value="criticalLoads" {% if in_data.MG_DEF_METHOD == 'critical_loads' %}selected{% endif %}>Critical Loads</option>
 					<option value="loadGrouping" {% if in_data.MG_DEF_METHOD == 'loadGrouping' %}selected{% endif %}>Load Grouping</option>
                     <option value="manual" {% if in_data.MG_DEF_METHOD == 'manual' %}selected{% endif %}>Manual</option>
                 </select></br>
-				<div id="lukesDescription" class="partitionDescription">
-					<p>Use Lukes' "Efficient Algorithm for the Partitioning of Trees" (1974) to divide circuit into microgrids.</p>
-				</div>
 				<div id="branchDescription" class="partitionDescription">
 					<p>Divide circuit into microgrids at the first bus from which there are multiple feeders.</p>
 					<!-- <p>Divide circuit into microgrids at branch points.</p> Uncomment and remove this sentence when transitioning to new_nx_group_branch(). -->
@@ -474,13 +524,13 @@
 					<p>Form microgrids at the ends of each feeder and add elements upstream of each element to the same microgrid, merging with neighboring microgrids, until there are the desired number of microgrids.</p>
 				</div>
 				<div id="criticalLoadsDescription" class="partitionDescription">
-					<p>Form a microgrid for each critical load and add elements upstream of each critical load to the same microgrid, merging with neighboring microgrids, until there are the desired number of microgrids.</p>
-				</div>				
+					<p>Form a microgrid at the bus of each critical load and add elements upstream of each critical load to the same microgrid, merging with neighboring microgrids, until there are the desired number of microgrids.</p>
+				</div>
 				<div id="loadGroupingDescription" class="partitionDescription">
-					<p>Assign each load to a specific microgrid and optionally input the generation bus and switch for each microgrid.</p>
+					<p>Assign each load to a specific microgrid and optionally input the generation bus and switch for each microgrid. Every load behind the switch of a microgrid becomes a member of it.</p>
 				</div>
 				<div id="loadGroupingDescriptionUsedWizard" class="partitionDescription">
-					<p>Assign each load to a specific microgrid. Generation buses and switches will be selected automatically.</p>
+					<p>Assign each load to a specific microgrid. Generation buses and switches will be selected automatically. Every load behind the switch of a microgrid becomes a member of it.</p>
 				</div>
 				<div id="manualDescription" class="partitionDescription">
 					<p>Assign each load to a specific microgrid. Input the existing generation objects for each microgrid and optionally input generation bus and switches for each microgrid.</p>
@@ -493,13 +543,12 @@
                     <input id="mgQuantity" type="text" autocomplete="off" placeholder="# of microgrids" />
                     <button id="makeManuallyPartitioningContainerButton" type="button">Go</button><br>
                 </form>
-                <form id="minQuantMgsForm" style="display: none;">
-                    <label for="mingQuantMgs">At least how many microgrids?</label>
-                    <input id="minQuantMgs" type="text" autocomplete="off" placeholder="Min # of microgrids" />
-                </form>
-				<form id="branchForm" style="display: none;"> <!-- new_nx_group_branch. -->
-                    <label for="branchForm">How many microgrids?</label>
-                    <input id="mgQuantBranch" type="text" autocomplete="off" placeholder="# of microgrids" />
+                <form id="partitionCountForm" class="partitionCountHidden">
+                    <label for="partitionCount">How many microgrids?</label>
+                    <select id="partitionCount">
+                        <option value="" disabled selected>Select number</option>
+                    </select>
+                    <p id="partitionCountMessage" class="partitionCountMessage"></p>
                 </form>
                 <div id="manualPartitioningContainer" class="chunk" style="display: none;"></div>
                 <button id="previewPartitionsButton" type="button" disabled>Preview partitions</button>
@@ -573,16 +622,6 @@
     </main>
 
 	<script>
-	/** Custom error class for detecting cycles.*/
-	class CycleDetectedError extends Error {
-		constructor(error, message, status) {
-			super(error);
-			this.name = 'CycleDetectedError';
-			this.message = message;
-			this.status = status;
-		}
-	}
-
 	/** Check if a .file-input (can be a file input or read-only text input) has a value and show/hide the associated Remove File button. */
 	function toggleRemoveButton(chunk) {
 		const fileInput = chunk.querySelector('input.file-input');
@@ -605,7 +644,7 @@
 					} else {
 						const oldNameAttribute = fileInput.getAttribute('name');
 						const nameAttribute = oldNameAttribute;
-						const fileType = oldNameAttribute === 'BASE_DSS_NAME' ? '.dss' : '.csv';
+						const fileType = oldNameAttribute === 'BASE_DSS_NAME' ? '.dss,.zip' : '.csv';
 						// Replace the read-only text input with a new file input.
 						const newFileInput = document.createElement('input');
 						newFileInput.setAttribute('type', 'file');
@@ -753,11 +792,20 @@
 		selectAllButton.textContent = 'Select All';
 		selectAllButton.addEventListener('click', function() {
 			// - Every box that gets ticked sends a change event, like a tick by hand, so that the page forgets a partition preview that was made for
-			//   the old choice of critical loads
-			criticalLoadsForm.querySelectorAll('input[type="checkbox"]:not(:checked)').forEach(checkbox => {
+			//   the old choice of critical loads. These events don't ask for the counts of microgrids. Select All asks once itself, at once, and that
+			//   also stops the timer of a tick by hand. With every box already ticked and no timer running, nothing has changed and nothing is asked
+			const unticked = [...criticalLoadsForm.querySelectorAll('input[type="checkbox"]:not(:checked)')];
+			selectingAllCriticalLoads = true;
+			unticked.forEach(checkbox => {
 				checkbox.checked = true;
 				checkbox.dispatchEvent(new Event('change', {bubbles: true}));
 			});
+			selectingAllCriticalLoads = false;
+			if (unticked.length > 0 || partitionCountTimer !== null) {
+				// - The saved count of an edited project is no longer picked, because the critical loads have changed
+				window.savedMicrogridCount = null;
+				refreshPartitionCounts();
+			}
 		});
 		return selectAllButton;
 	}
@@ -939,6 +987,30 @@
 		document.getElementById('partitionMethod').disabled = false;
 	}
 
+	/** Return the list of warnings that goes under a partition map, or null when there are no warnings. The map of a new preview and the map of the
+	 *  saved partition of an edited project both get their list here, so the two look the same.
+	 *
+	 *  @param {Array<string>} warnings - the warnings that /previewPartitions or /previewOldPartitions returned, possibly undefined or empty
+	 *  @returns {HTMLDivElement|null} a div of the class "partitionWarnings" with a heading and one item per warning, or null */
+	function createPartitionWarnings(warnings) {
+		if (!warnings || warnings.length === 0) {
+			return null;
+		}
+		const warningsDiv = document.createElement('div');
+		warningsDiv.classList.add('partitionWarnings');
+		const warningsHeading = document.createElement('strong');
+		warningsHeading.textContent = 'Warnings';
+		warningsDiv.appendChild(warningsHeading);
+		const warningsList = document.createElement('ul');
+		for (const warning of warnings) {
+			const item = document.createElement('li');
+			item.textContent = warning;
+			warningsList.appendChild(item);
+		}
+		warningsDiv.appendChild(warningsList);
+		return warningsDiv;
+	}
+
 	/** Show previously selected partitions on edit flow. */
 	async function showOldPartitions(MODEL_DIR, MICROGRIDS, CRITICAL_LOADS) {
 		document.getElementById('stepThree').style.display = 'none';
@@ -970,6 +1042,11 @@
 				iframe.id = 'oldPartitionPreview';
 				iframe.src = responseJson.map_url;
 				oldPartitionsDiv.prepend(iframe);
+				// - The saved microgrids get the warnings of a new preview, listed under the map
+				const warningsDiv = createPartitionWarnings(responseJson.warnings);
+				if (warningsDiv) {
+					iframe.after(warningsDiv);
+				}
 			} else {
 				throw new Error(responseJson.message);
 			}
@@ -1014,11 +1091,7 @@
 			})
 			if (!response.ok) {
 				const errorData = await response.json();
-				if (response.status == 422 & errorData.error == 'CycleDetectedError') {
-					throw new CycleDetectedError(errorData.error, errorData.message, response.status);
-				} else {
-					throw new Error(errorData.message);	
-				}
+				throw new Error(errorData.message);
 			}
 			const data = await response.json();
 			return false;
@@ -1089,13 +1162,10 @@
 			}
 			const selectedPartitioningMethod = document.getElementById('partitionMethod').value;
 			if (selectedPartitioningMethod == 'loadGrouping') { // loadGrouping relies on networkx and networkx breaks when the circuit has a cycle.
+				// - A closed loop comes back as an error that names the bus where the loop closes
 				const cycleDetected = await has_cycle(); 
 				if (cycleDetected) {
-					if (cycleDetected instanceof CycleDetectedError) { 
-						alert(`${cycleDetected}. Please remove cycle from circuit or choose a different partitioning method.`);
-					} else {
-						alert(cycleDetected);
-					}
+					alert(cycleDetected);
 					return
 				}
 			}
@@ -1105,6 +1175,8 @@
 				alert(`Choose a whole number of microgrids between 1 and ${window.loadsList.length}. Each needs at least one load.`);
 				return;
 			}
+			// - Go starts the assignments anew, so a preview of the old ones goes
+			forgetPreviewedMicrogrids();
 			const mgs = {};
 			for (let i = 0; i < numMgs; i++) {
 				mgs[`mg${i}`] = {};
@@ -1179,33 +1251,19 @@
 				document.getElementById(selectedPartitioningMethodDescription).classList.add('active');
 			} else if (selectedPartitioningMethod == '') {} // Show no description because no partition method has been selected yet.
 
-			document.getElementById('minQuantMgs').value = ''; // Clear input from bottomUp and criticalLoads partitioning.
-			document.getElementById('mgQuantBranch').value = ''; // Clear input from branch partitioning. // new_nx_group_branch.
+			// - Every method has the Preview button. Load Grouping and Manual first ask how many microgrids to assign loads to
 			if (selectedPartitioningMethod === 'loadGrouping' || selectedPartitioningMethod === 'manual') {
 				document.getElementById('manualPartitioningContainer').style.display = 'none';
 				document.getElementById('partitionManuallyForm').style.display = 'block';
 				document.getElementById('makeManuallyPartitioningContainerButton').style.display = 'inline-block';
-				document.getElementById('previewPartitionsButton').style.display = 'none';
-				document.getElementById('minQuantMgsForm').style.display = 'none';
-				document.getElementById('branchForm').style.display = 'none'; // new_nx_group_branch.
 				document.getElementById('partitionsPreviewDiv').innerHTML = '';
 			} else {
 				document.getElementById('partitionManuallyForm').style.display = 'none';
-				document.getElementById('minQuantMgsForm').style.display = 'none';
-				document.getElementById('branchForm').style.display = 'none'; // new_nx_group_branch.
 				document.getElementById('manualPartitioningContainer').style.display = 'none';
-				document.getElementById('previewPartitionsButton').style.display = 'block';
 			}
-			if (selectedPartitioningMethod === 'bottomUp' || selectedPartitioningMethod === 'criticalLoads') {
-				document.getElementById('minQuantMgsForm').style.display = 'block';
-				document.getElementById('makeManuallyPartitioningContainerButton').style.display = 'none';
-			}
-			// Uncomment when transitioning to new_nx_group_branch.
-			// if (selectedPartitioningMethod === 'branch') {
-			//     document.getElementById('branchForm').style.display = 'block';
-			//     document.getElementById('makeManuallyPartitioningContainerButton').style.display = 'none';
-			// }
-
+			// - Branch, Bottom-Up and Critical Loads offer the counts of microgrids that the circuit can give, and the user picks one
+			document.getElementById('partitionCountForm').classList.toggle('partitionCountHidden', !METHODS_WITH_COUNTS.includes(selectedPartitioningMethod));
+			refreshPartitionCounts();
 		})
 	}
 
@@ -1217,21 +1275,30 @@
 				return;
 			}
 			// Get critical loads, if any.
-			const critLoads = [];
-			document.querySelectorAll('#criticalLoadsSelect label').forEach(function(label) {
-	            if (label.querySelector('input').checked) {
-					const element = label.textContent.trim();
-					critLoads.push(element);
-				}
-			});
+			const critLoads = getTickedCriticalLoads();
 			// Get partitioning method.
 			const method = document.querySelector('#partitionMethod option:checked').value;
 			if (method === "") {
 				alert('Please ensure you have chosen a partition method.');
 				return;
 			}
-			// Get mgQuantity, if applicable. 
-			const mgQuantity = document.getElementById('minQuantMgs').value || document.getElementById('mgQuantBranch').value || 0; // new_nx_group_branch.
+			// - Load Grouping and Manual send what the user assigned and typed, collected as Run Project collects it. The other methods send the count
+			//   of microgrids that the user picked from the dropdown
+			const assignsLoads = METHODS_THAT_ASSIGN_LOADS.includes(method);
+			let partitionParams = {};
+			let mgQuantity = 0;
+			if (assignsLoads) {
+				partitionParams = collectPartitionParams();
+				if (partitionParams === null) {
+					return;
+				}
+			} else {
+				mgQuantity = document.getElementById('partitionCount').value;
+				if (mgQuantity === '') {
+					alert('Please choose how many microgrids.');
+					return;
+				}
+			}
 			// - A new preview replaces the last one, also when the server rejects the new one
 			forgetPreviewedMicrogrids();
 			const revision = previewRevision;
@@ -1246,9 +1313,11 @@
 						critLoads: critLoads,
 						fileName: window.filename,
 						circuit_version: window.circuitVersion,
+						isWizardCircuit: window.circuitModel.getElements().length > 0,
 						method: method,
-						mgQuantity: mgQuantity,
-						modelDir: document.getElementById('MODEL_DIR').value
+						mgQuantity: Number(mgQuantity),
+						modelDir: document.getElementById('MODEL_DIR').value,
+						partitionParams: partitionParams
 					})
 				});
 				const responseJson = await response.json();
@@ -1257,33 +1326,21 @@
 				}
 				document.body.style.cursor = 'default';
 				if (response.ok) {
-					if (responseJson === 'Invalid partitioning method') {
-						alert('Selected partitioning method produced invalid results. Please choose a different partitioning method.');
-					} else {
-						// Create iframe. 
-						const iframe = document.createElement('iframe');
-						iframe.id = 'previewIframe';
-						iframe.src = responseJson.map_url;
-						const previewDiv = document.getElementById('partitionsPreviewDiv');
-						previewDiv.innerHTML = '';
-						previewDiv.appendChild(iframe);
-						// List any partition warnings under the map.
-						if (responseJson.warnings && responseJson.warnings.length > 0) {
-							const warningsDiv = document.createElement('div');
-							warningsDiv.id = 'partitionWarnings';
-							const warningsHeading = document.createElement('strong');
-							warningsHeading.textContent = 'Warnings';
-							warningsDiv.appendChild(warningsHeading);
-							const warningsList = document.createElement('ul');
-							for (const warning of responseJson.warnings) {
-								const item = document.createElement('li');
-								item.textContent = warning;
-								warningsList.appendChild(item);
-							}
-							warningsDiv.appendChild(warningsList);
-							previewDiv.appendChild(warningsDiv);
-						}
-						// - Remember the microgrids on the map, because Run Project sends exactly these
+					// Create iframe.
+					const iframe = document.createElement('iframe');
+					iframe.id = 'previewIframe';
+					iframe.src = responseJson.map_url;
+					const previewDiv = document.getElementById('partitionsPreviewDiv');
+					previewDiv.innerHTML = '';
+					previewDiv.appendChild(iframe);
+					// List any partition warnings under the map.
+					const warningsDiv = createPartitionWarnings(responseJson.warnings);
+					if (warningsDiv) {
+						previewDiv.appendChild(warningsDiv);
+					}
+					// - Remember the microgrids on the map, because Run Project sends exactly these. Load Grouping and Manual are the exception. Run
+					//   Project sends their assignments and typed inputs again, and their microgrids in Step 5 stay the ones that Go made
+					if (!assignsLoads) {
 						window.previewedMicrogrids = responseJson.MICROGRIDS;
 						window.createReoptParametersMVC(responseJson.MICROGRIDS);
 					}
@@ -1298,22 +1355,270 @@
 				alert(error);
 			}
 		});
-		// Also call above function if user presses enter.
-		document.getElementById('minQuantMgs').addEventListener('keypress', function(e) {
-			if (e.which === 13) {
-				e.preventDefault();
-				document.getElementById('previewPartitionsButton').click();
+		// - A preview shows the microgrids of one count of microgrids, so it is forgotten when another count is picked
+		document.getElementById('partitionCount').addEventListener('change', forgetPreviewedMicrogrids);
+	}
+
+	// - The methods whose microgrids come from a count of microgrids that the circuit offers, and the methods to which the user assigns loads
+	const METHODS_WITH_COUNTS = ['branch', 'bottomUp', 'criticalLoads'];
+	const METHODS_THAT_ASSIGN_LOADS = ['loadGrouping', 'manual'];
+
+	/** Return the names of the critical loads that are ticked. The text of a label is the name of its load.
+	 *
+	 *  @returns {Array<string>} the ticked critical loads in the order of the list */
+	function getTickedCriticalLoads() {
+		return [...document.querySelectorAll('#criticalLoadsSelect label')].filter(label => label.querySelector('input')?.checked).map(label => label.textContent.trim());
+	}
+
+	/** Join items with commas and an "and" before the last one. Past the limit, the first items are followed by "and N more".
+	 *
+	 *  @param {Array<string|number>} items - the items to join
+	 *  @param {number} [limit=8] - how many items are named at most
+	 *  @returns {string} e.g. "4 and 5", or "1, 2, 3, 4, 5, 6, 7, 8 and 2 more" */
+	function listWithAnd(items, limit = 8) {
+		if (items.length > limit) {
+			return `${items.slice(0, limit).join(', ')} and ${items.length - limit} more`;
+		}
+		return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items.join('');
+	}
+
+	/** Return the sentences that say which counts Bottom-Up gives but doesn't offer, and which critical loads each would leave in no microgrid.
+	 *  Counts that leave the same critical loads out share a sentence.
+	 *
+	 *  @param {Array<{count: number, criticalLoads: Array<string>}>} missing - the "missing" list of /getPartitionCounts
+	 *  @returns {string} e.g. 'The counts 4 and 5 are not offered, because the critical load "670a_residential2" would be in no microgrid.', or ''
+	 *      when every count is offered */
+	function describeMissingCounts(missing) {
+		const countsByLoads = new Map();
+		for (const {count, criticalLoads} of missing) {
+			const key = JSON.stringify(criticalLoads);
+			countsByLoads.set(key, [...(countsByLoads.get(key) ?? []), count]);
+		}
+		const sentences = [];
+		for (const [key, counts] of countsByLoads) {
+			const criticalLoads = JSON.parse(key);
+			const subject = counts.length === 1 ? `The count ${counts[0]} is` : `The counts ${listWithAnd(counts)} are`;
+			const loads = `${criticalLoads.length === 1 ? 'the critical load' : 'the critical loads'} ${listWithAnd(criticalLoads.map(load => `"${load}"`))}`;
+			sentences.push(`${subject} not offered, because ${loads} would be in no microgrid.`);
+		}
+		return sentences.join(' ');
+	}
+
+	// - The most errors that the line under the dropdown quotes. The counts of further errors are only named, so that a circuit whose previews stop
+	//   in many different ways, such as IEEE 8500 with a generation bus without valid coordinates in each count, doesn't fill the page
+	const DROPPED_COUNT_ERRORS_SHOWN = 3;
+
+	/** Return the sentences that say which counts the method makes but doesn't offer, because their preview would stop with an error, and quote
+	 *  that error. Counts with the same error share a sentence. Past DROPPED_COUNT_ERRORS_SHOWN errors, the other counts are named in one sentence.
+	 *
+	 *  @param {Array<{count: number, error: string}>} dropped - the "dropped" list of /getPartitionCounts
+	 *  @returns {string} e.g. 'The count 1 is not offered, because its preview stops with this error. The microgrids can't be run as defined ...',
+	 *      or '' when no count is dropped */
+	function describeDroppedCounts(dropped) {
+		const countsByError = new Map();
+		for (const {count, error} of dropped) {
+			countsByError.set(error, [...(countsByError.get(error) ?? []), count]);
+		}
+		const sentences = [];
+		const otherCounts = [];
+		for (const [error, counts] of countsByError) {
+			if (sentences.length === DROPPED_COUNT_ERRORS_SHOWN) {
+				otherCounts.push(...counts);
+				continue;
 			}
-		});
-		document.getElementById('mgQuantBranch').addEventListener('keypress', function(e) { // new_nx_group_branch.
-			if (e.which === 13) {
-				e.preventDefault();
-				document.getElementById('previewPartitionsButton').click();
+			const subject = counts.length === 1 ? `The count ${counts[0]} is not offered, because its preview stops` : `The counts ${listWithAnd(counts)} are not offered, because their previews stop`;
+			sentences.push(`${subject} with this error. ${error}`);
+		}
+		if (otherCounts.length > 0) {
+			const subject = otherCounts.length === 1 ? `The count ${otherCounts[0]} is` : `The counts ${listWithAnd(otherCounts.sort((a, b) => a - b))} are`;
+			sentences.push(`${subject} not offered either, because their previews stop with other errors.`);
+		}
+		return sentences.join(' ');
+	}
+
+	// - The counts of microgrids are asked for anew whenever something they depend on changes. Each request gets a number, and an answer is shown
+	//   only when no request was sent or the dropdown emptied after it
+	let partitionCountRequest = 0;
+	// - A tick or an untick of a critical load by hand starts this timer, and every further one starts it again. When it runs out, the page asks for
+	//   the counts once, with the loads that are ticked then. Select All asks at once and stops it
+	const PARTITION_COUNT_DELAY_MS = 1000;
+	let partitionCountTimer = null;
+	// - True while Select All ticks the boxes, whose change events then ask for nothing
+	let selectingAllCriticalLoads = false;
+	// - The count of the saved microgrids of an edited project. The first count list picks it when the circuit offers it, and a change of the
+	//   critical loads before that drops it
+	window.savedMicrogridCount = {% if editing %}{{ in_data.MICROGRIDS | length }}{% else %}null{% endif %};
+
+	/** Empty the dropdown of counts and the line under it, and make the answer to a request that is still out count for nothing, so that no count of
+	 *  an earlier circuit, method or choice of critical loads can be picked or previewed. */
+	function emptyPartitionCounts() {
+		partitionCountRequest++;
+		const placeholder = new Option('Select number', '', true, true);
+		placeholder.disabled = true;
+		document.getElementById('partitionCount').replaceChildren(placeholder);
+		const message = document.getElementById('partitionCountMessage');
+		message.textContent = '';
+		message.classList.remove('partitionCountError');
+	}
+
+	/** Answer a tick or an untick of a critical load by hand. The dropdown of counts is emptied at once, and the counts are asked for when no further
+	 *  tick or untick comes within PARTITION_COUNT_DELAY_MS. The saved count of an edited project is no longer picked, because the critical loads
+	 *  have changed. The boxes that Select All ticks are left to Select All. */
+	function refreshPartitionCountsAfterTick() {
+		if (selectingAllCriticalLoads) {
+			return;
+		}
+		window.savedMicrogridCount = null;
+		emptyPartitionCounts();
+		clearTimeout(partitionCountTimer);
+		partitionCountTimer = setTimeout(refreshPartitionCounts, PARTITION_COUNT_DELAY_MS);
+	}
+
+	/** Fill the dropdown of counts of Branch, Bottom-Up or Critical Loads with the counts that the server offers for the submitted circuit and the
+	 *  ticked critical loads, in ascending order, at once. A running timer of a tick by hand is stopped. The line under the dropdown says which
+	 *  counts the method makes but doesn't offer and why, or shows in red the error that stopped the list. A single count is picked. More than one count leaves
+	 *  the dropdown on "Select number", so that the user picks again, but the first count list of an edited project picks its saved count when the
+	 *  circuit still offers it. The dropdown stays empty for the other methods and when no circuit is submitted. */
+	async function refreshPartitionCounts() {
+		clearTimeout(partitionCountTimer);
+		partitionCountTimer = null;
+		const method = document.getElementById('partitionMethod').value;
+		emptyPartitionCounts();
+		const request = partitionCountRequest;
+		if (!METHODS_WITH_COUNTS.includes(method) || window.circuitIsSpecified !== true || window.filename === '') {
+			return;
+		}
+		try {
+			const response = await fetch('/getPartitionCounts', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					critLoads: getTickedCriticalLoads(),
+					fileName: window.filename,
+					circuit_version: window.circuitVersion,
+					method: method,
+					modelDir: document.getElementById('MODEL_DIR').value
+				})
+			});
+			const responseJson = await response.json();
+			// - An answer to an older request is dropped, because a newer request is out or the dropdown was emptied since
+			if (request !== partitionCountRequest) {
+				return;
 			}
+			if (!response.ok) {
+				throw new Error(responseJson.message);
+			}
+			// - Look the elements up after the wait, because "Remove File" puts a new copy of Step 3 in place
+			const select = document.getElementById('partitionCount');
+			const offered = responseJson.counts.map(String);
+			for (const count of offered) {
+				select.add(new Option(count, count));
+			}
+			if (window.savedMicrogridCount !== null && offered.includes(String(window.savedMicrogridCount))) {
+				select.value = String(window.savedMicrogridCount);
+			} else if (offered.length === 1) {
+				select.value = offered[0];
+			}
+			// - Only the first count list of an edited project picks its saved count
+			window.savedMicrogridCount = null;
+			// - The line says first when the server ran out of time to check the counts, so that the dropdown offers them unchecked. Then it names the
+			//   counts that the method makes but doesn't offer, first those that would leave a critical load out, then those whose preview would stop
+			//   with an error
+			const unchecked = responseJson.checked === false ? `These counts were not checked, because checking them takes more than ${responseJson.checkLimitSeconds} `
+				+ 'seconds on this circuit. For some counts, Preview may show an error instead of the microgrids.' : '';
+			document.getElementById('partitionCountMessage').textContent = [unchecked, describeMissingCounts(responseJson.missing),
+				describeDroppedCounts(responseJson.dropped)].filter(text => text !== '').join(' ');
+		} catch (error) {
+			if (request === partitionCountRequest) {
+				const message = document.getElementById('partitionCountMessage');
+				message.textContent = error.message;
+				message.classList.add('partitionCountError');
+			}
+		}
+	}
+
+	/** Collect what the user assigned and typed for Load Grouping or Manual, as the PARTITION_PARAMS that Preview and Run Project post, so that a
+	 *  run gets the inputs of the preview before it. Alert and return null when they can't be sent, which is when Go wasn't pressed, the count
+	 *  changed after Go, no load is in a microgrid, a name is invalid or given twice, or a microgrid has no loads.
+	 *
+	 *  @returns {Object|null} the PARTITION_PARAMS, with "pairings", "gen_obs_existing", "gen_bus", "switch" and "mg_name" keyed by microgrid id,
+	 *      or null */
+	function collectPartitionParams() {
+		// Do not proceed if no partitions are created.
+		const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
+		if (!manualPartitioningContainer || manualPartitioningContainer.offsetParent === null) {
+			alert('Please enter a number of microgrids and press Go.');
+			return null;
+		}
+		if (Number(document.getElementById('mgQuantity').value) !== Number(manualPartitioningContainer.dataset.quantity)) {
+			alert('The microgrid count changed. Press Go to rebuild the groups, or restore the previous count.');
+			return null;
+		}
+		const PARTITION_PARAMS = {
+			pairings: {},
+			gen_obs_existing: {},
+			gen_bus: {},
+			switch: {},
+			mg_name: {}
+		};
+		// Add all load->microgrid assignments to PARTITION_PARAMS.pairings object.
+		// window.loadAssignmentState (loadName -> mgId|null) is the canonical source of truth;
+		// refreshLoadAssignmentDisabledStates keeps each checkbox's checked state in sync with it.
+		Object.entries(window.loadAssignmentState).forEach(([loadId, assignedMgId]) => {
+			const selectedMicrogridId = assignedMgId === null ? 'None' : assignedMgId;
+			PARTITION_PARAMS.pairings[selectedMicrogridId] = PARTITION_PARAMS.pairings[selectedMicrogridId] || [];
+			PARTITION_PARAMS.pairings[selectedMicrogridId].push(loadId);
 		});
-		// - A preview shows the microgrids for one requested number of microgrids, so it is forgotten when the number changes
-		document.getElementById('minQuantMgs').addEventListener('input', forgetPreviewedMicrogrids);
-		document.getElementById('mgQuantBranch').addEventListener('input', forgetPreviewedMicrogrids); // new_nx_group_branch.
+		// Do not proceed if no loads are in microgrids.
+		if (Object.keys(PARTITION_PARAMS.pairings).length === 1 && PARTITION_PARAMS.pairings.None) {
+			alert('At least one load should be placed in a microgrid. Please return to step 3.');
+			return null;
+		}
+		// Add all text inputs to PARTITION_PARAMS object.
+		const mgNames = new Set();
+		const partitioningTextInputInputs = document.querySelectorAll('#partitioningTextInput input');
+		for (const input of partitioningTextInputInputs) {
+			const id = input.id;
+			const val = input.value.trim();
+			const mgId = input.dataset.mgId;
+			if (id.includes('Name')) {
+				const name = val || mgId;
+				if (!/^[a-z0-9-]+$/.test(name)) {
+					alert(`Invalid microgrid name: ${name}. Please use only lowercase alphanumeric characters or dashes.`);
+					return null;
+				}
+				if (mgNames.has(name)) {
+					alert(`Duplicate microgrid name: ${name}. Please provide unique names.`);
+					return null;
+				}
+				mgNames.add(name);
+				PARTITION_PARAMS.mg_name[mgId] = val;
+			} else if (id.includes('GenObsExisting')) {
+				PARTITION_PARAMS.gen_obs_existing[mgId] = val;
+			} else if (id.includes('GenBus')) {
+				PARTITION_PARAMS.gen_bus[mgId] = val;
+			} else if (id.includes('Switch')) {
+				PARTITION_PARAMS.switch[mgId] = val;
+			}
+		}
+		// Do not proceed if user specifies multiple microgrids in manual/loadgrouping partitioning but doesn't assign loads to each microgrid.
+		// Find mg ids that are intended (from the mg_name inputs) but have no loads assigned
+		const emptyMgs = Object.keys(PARTITION_PARAMS.mg_name)
+		.filter(id => id !== 'None')
+		.filter(id => {
+			const loads = PARTITION_PARAMS.pairings[id];
+			// Treat undefined, null, or empty array as empty
+			return !(Array.isArray(loads) && loads.length > 0);
+		})
+		.map(id => PARTITION_PARAMS.mg_name[id] || id);
+		// If any, block the preview or the run with a clear message
+		if (emptyMgs.length) {
+			alert(`The following microgrids have no loads assigned: ${emptyMgs.join(', ')}. Please assign loads or remove them before running.`);
+			return null;
+		}
+		return PARTITION_PARAMS;
 	}
 
 
@@ -1349,8 +1654,8 @@
 			return 
 		}
 		// - Do not proceed if the partitions haven't been previewed. Branch, Bottom-Up and Critical Loads make their microgrids at Preview, and the
-		//   page forgets a preview when the critical loads, the method, the number of microgrids or the circuit change after it
-		const methodMakesPreview = ['branch', 'bottomUp', 'criticalLoads'].includes(partitionMethodValue);
+		//   page forgets a preview when the critical loads, the method, the count of microgrids or the circuit change after it
+		const methodMakesPreview = METHODS_WITH_COUNTS.includes(partitionMethodValue);
 		if (methodMakesPreview && window.previewedMicrogrids === null) {
 			alert('Please preview your microgrid partitions.');
 			return;
@@ -1378,27 +1683,14 @@
 			form1.append('OUTAGES_PATH',outages_path);
 		}
 		// Append CRITICAL_LOADS.
-		const critLoads = [];
-		document.querySelectorAll('#criticalLoadsSelect label').forEach(label => {
-			const input = label.querySelector('input');
-			if (input && input.checked) {
-				critLoads.push(label.textContent.trim());
-			}
-		});
-		form1.append('CRITICAL_LOADS',JSON.stringify(critLoads));
-		// Append MG_DEF_METHOD. 
+		form1.append('CRITICAL_LOADS',JSON.stringify(getTickedCriticalLoads()));
+		// Append MG_DEF_METHOD.
 		const selectedPartitioningMethod = document.getElementById('partitionMethod').value;
 		// - A run after a preview must use exactly the microgrids on the preview map. They are sent as finished microgrids with no method, the way
 		//   an edited project sends its saved microgrids, so that the server uses them as they are instead of partitioning the circuit again
 		form1.append('MG_DEF_METHOD', methodMakesPreview ? '' : selectedPartitioningMethod);
-		// Do not proceed if loadGrouping/manual is selected and no partitions are created.
-		const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
-		const isManualPartitioningContainerVisible = manualPartitioningContainer && manualPartitioningContainer.offsetParent !== null;
-		if ((selectedPartitioningMethod === 'loadGrouping' && !isManualPartitioningContainerVisible) || (selectedPartitioningMethod === 'manual' && !isManualPartitioningContainerVisible)) {
-			alert('Please enter a number of microgrids and press Go.')
-			return
-		};
-		// If loadGrouping or manual is selected, append a 'PARTITION_PARAMS' value.
+		// - Load Grouping and Manual send what the user assigned and typed, collected as for their preview, so the run makes the microgrids of the
+		//   preview. A finished preview is sent as its microgrids, and an edited project that keeps its saved partition sends its saved microgrids
 		let PARTITION_PARAMS = {
 			pairings: {},
 			gen_obs_existing: {},
@@ -1406,50 +1698,10 @@
 			switch: {},
 			mg_name: {}
 		};
-		if ((selectedPartitioningMethod == 'loadGrouping') || (selectedPartitioningMethod == 'manual')) {
-			if (Number(document.getElementById('mgQuantity').value) !== Number(manualPartitioningContainer.dataset.quantity)) {
-				alert('The microgrid count changed. Press Go to rebuild the groups, or restore the previous count.');
+		if (METHODS_THAT_ASSIGN_LOADS.includes(selectedPartitioningMethod)) {
+			PARTITION_PARAMS = collectPartitionParams();
+			if (PARTITION_PARAMS === null) {
 				return;
-			}
-			// Add all load->microgrid assignments to PARTITION_PARAMS.pairings object.
-			// window.loadAssignmentState (loadName -> mgId|null) is the canonical source of truth;
-			// refreshLoadAssignmentDisabledStates keeps each checkbox's checked state in sync with it.
-			Object.entries(window.loadAssignmentState).forEach(([loadId, assignedMgId]) => {
-				const selectedMicrogridId = assignedMgId === null ? 'None' : assignedMgId;
-				PARTITION_PARAMS.pairings[selectedMicrogridId] = PARTITION_PARAMS.pairings[selectedMicrogridId] || [];
-				PARTITION_PARAMS.pairings[selectedMicrogridId].push(loadId);
-			});
-			// Do not proceed if no loads are in microgrids.
-			if (Object.keys(PARTITION_PARAMS.pairings).length === 1 && PARTITION_PARAMS.pairings.None) {
-            	alert('At least one load should be placed in a microgrid. Please return to step 3.');
-            	return;
-        	}
-			// Add all text inputs to PARTITION_PARAMS object.
-			const mgNames = new Set();
-			const partitioningTextInputInputs = document.querySelectorAll('#partitioningTextInput input');
-			for (const input of partitioningTextInputInputs) {
-				const id = input.id;
-				const val = input.value.trim();
-				const mgId = input.dataset.mgId;
-				if (id.includes('Name')) {
-					const name = val || mgId;
-					if (!/^[a-z0-9-]+$/.test(name)) {
-						alert(`Invalid microgrid name: ${name}. Please use only lowercase alphanumeric characters or dashes.`);
-						return;
-					}
-					if (mgNames.has(name)) {
-						alert(`Duplicate microgrid name: ${name}. Please provide unique names.`);
-						return;
-					}
-					mgNames.add(name);
-					PARTITION_PARAMS.mg_name[mgId] = val;
-				} else if (id.includes('GenObsExisting')) {
-					PARTITION_PARAMS.gen_obs_existing[mgId] = val;
-				} else if (id.includes('GenBus')) {
-					PARTITION_PARAMS.gen_bus[mgId] = val;
-				} else if (id.includes('Switch')) {
-					PARTITION_PARAMS.switch[mgId] = val;
-				}
 			}
 		} else if (methodMakesPreview) {
 			PARTITION_PARAMS = window.previewedMicrogrids;
@@ -1457,26 +1709,8 @@
 			PARTITION_PARAMS = {{ in_data.MICROGRIDS | tojson }};
 		}
 		form1.append('PARTITION_PARAMS',JSON.stringify(PARTITION_PARAMS));
-		// Do not proceed if user specifies multiple microgrids in manual/loadgrouping partitioning but doesn't assign loads to each microgrid. 
-		// Build the list of intended microgrid IDs (from the mg_name inputs)
-		const intendedMgIds = Object.keys(PARTITION_PARAMS.mg_name || {});
-		// Find mg ids that are intended but have no loads assigned
-		const emptyMgs = intendedMgIds
-		.filter(id => id !== 'None')
-		.filter(id => {
-			const loads = PARTITION_PARAMS.pairings[id];
-			// Treat undefined, null, or empty array as empty
-			return !(Array.isArray(loads) && loads.length > 0);
-		})
-		.map(id => PARTITION_PARAMS.mg_name[id] || id);
-		// If any, block submit with a clear message
-		if (emptyMgs.length) {
-			alert(`The following microgrids have no loads assigned: ${emptyMgs.join(', ')}. Please assign loads or remove them before running.`);
-			return;
-		}
-		// Append mgQuantity. 
-		const mgQuantity = document.getElementById('minQuantMgs').value || document.getElementById('mgQuantBranch').value || 0; // new_nx_group_branch.
-		form1.append('mgQuantity',mgQuantity);
+		// - Append mgQuantity, the count of microgrids of the preview. Load Grouping and Manual have no count of their own to send
+		form1.append('mgQuantity', methodMakesPreview ? document.getElementById('partitionCount').value || 0 : 0);
 
 		// Rename from the original IDs in one pass. Renaming in place loses an
 		// override when a name is its own ID or two microgrids swap names.
@@ -1545,18 +1779,19 @@
 	let previewRevision = 0;
 
 	/** Forget the partition preview. This happens when something that the preview was made from changes, which is the choice of critical loads, the
-	 *  partition method, the requested number of microgrids or the circuit. Remove the map and the microgrids that came with it, together with
-	 *  their parameter overrides in Step 5, so that the page never shows one set of microgrids while Run Project would use another. Run Project
-	 *  then asks for a new preview. Nothing happens when there is no preview. */
+	 *  partition method, the count of microgrids, the circuit, or what the user assigned and typed for Load Grouping or Manual. Remove the map and
+	 *  its warnings. The microgrids of a Branch, Bottom-Up or Critical Loads preview go too, together with their parameter overrides in Step 5, so
+	 *  that the page never shows one set of microgrids while Run Project would use another. Run Project then asks for a new preview. Load Grouping
+	 *  and Manual keep the microgrids of Go in Step 5, because Run Project sends their inputs again. */
 	function forgetPreviewedMicrogrids() {
 		// A pending request can finish after a selection changes, even when no map is visible.
 		previewRevision++;
 		document.body.style.cursor = 'default';
+		document.getElementById('partitionsPreviewDiv').innerHTML = '';
 		if (window.previewedMicrogrids === null) {
 			return;
 		}
 		window.previewedMicrogrids = null;
-		document.getElementById('partitionsPreviewDiv').innerHTML = '';
 		window.createReoptParametersMVC({});
 	}
 
@@ -1571,6 +1806,26 @@
 		window.circuitIsSpecified = false;
 		document.getElementById('critLoads').innerHTML = '';
 		window.outageLocationInputView.clearOptions();
+		showImportNotes([]);
+	}
+
+	/** Show the lines of importWarning.txt that an upload returned, one item for each, or hide the box when there are none. A line in which the
+	 *  import says that it placed buses starts with a label that calls those places estimates, since the file gave no coordinates for them */
+	function showImportNotes(notes) {
+		const list = document.getElementById('importNotesList');
+		list.replaceChildren();
+		for (const note of notes) {
+			const item = document.createElement('li');
+			if (note.estimate) {
+				item.classList.add('importNoteEstimate');
+				const label = document.createElement('strong');
+				label.textContent = 'Estimated bus places. ';
+				item.appendChild(label);
+			}
+			item.appendChild(document.createTextNode(note.text));
+			list.appendChild(item);
+		}
+		document.getElementById('importNotes').classList.toggle('importNotesHidden', notes.length === 0);
 	}
 
 	document.addEventListener('DOMContentLoaded', function() {
@@ -1629,14 +1884,32 @@
 					forgetSubmittedCircuit();
 				}
 			}
+			// - The import places a circuit without real coordinates around the latitude and longitude of the upload, so a change to either one
+			//   also leaves the uploaded circuit out of date until Upload is pressed again
+			if (event.target.matches('input.uploadLocation') && window.circuitIsSpecified && !document.getElementById('circuitPostCreation')) {
+				forgetSubmittedCircuit();
+			}
 		});
 
 		// - A preview shows the microgrids for one choice of critical loads in one circuit, so it is forgotten when either one changes. A tick in the
 		//   list of critical loads sends a change event. The list is replaced when a circuit is uploaded or submitted and emptied when the page
 		//   forgets the submitted circuit, and the MutationObserver reports both
+		// - The counts of microgrids that the dropdown offers depend on the same two, so the dropdown is filled again. A new circuit asks at once, and
+		//   a tick asks once the ticks have paused
 		const critLoadsContainer = document.getElementById('critLoads');
 		critLoadsContainer.addEventListener('change', forgetPreviewedMicrogrids);
-		new MutationObserver(forgetPreviewedMicrogrids).observe(critLoadsContainer, {childList: true, subtree: true});
+		critLoadsContainer.addEventListener('change', refreshPartitionCountsAfterTick);
+		new MutationObserver(() => {
+			forgetPreviewedMicrogrids();
+			refreshPartitionCounts();
+		}).observe(critLoadsContainer, {childList: true, subtree: true});
+		// - A Load Grouping or Manual preview shows what the user assigned and typed for the count of microgrids of Go, so its map goes when any of
+		//   them changes. The listener sits on the container, because "Remove File" puts a new copy of Step 3 in place
+		document.getElementById('partitionPreviewerContainer').addEventListener('change', function(event) {
+			if (event.target.closest('#manualPartitioningContainer, #partitionManuallyForm')) {
+				forgetPreviewedMicrogrids();
+			}
+		});
 
 		// Limit characters in description textarea.
 		document.getElementById('DESCRIPTION').addEventListener('input', limitTextareaCharacters);
@@ -1779,6 +2052,8 @@
 			getLoadsFromExistingFile(MODEL_DIR, CRITICAL_LOADS);
 			// Also populate partitioning preview div from original run.
 			showOldPartitions(MODEL_DIR, MICROGRIDS, CRITICAL_LOADS);
+			// - The notes of the project's importWarning.txt, as they were shown after its upload
+			showImportNotes(inData.import_notes ?? []);
 		}
 
 		// Add tooltip handler to partitioning dropdown.
@@ -1877,6 +2152,7 @@
 					manualPartitioningContainer.appendChild(noLoadsMessage2);
 				}
 				window.filename = responseJson.filename; // Set filename.
+				showImportNotes(responseJson.import_notes);
 				const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
 				if (modelDirInput) {
 					modelDirInput.readOnly = true; // Make the directory input uneditable.

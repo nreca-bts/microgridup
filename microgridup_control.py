@@ -1539,7 +1539,7 @@ def estimate_generation_land_use(fossil_kw_ratings, vsource_kw_ratings, rengen_k
 			if gen_type == 'solar':
 				solar_mg += estimate_rengen_land_use(kw_rating / 1000, gen_type)
 			elif gen_type == 'wind':
-				solar_mg += estimate_rengen_land_use(kw_rating / 1000, gen_type)
+				wind_mg += estimate_rengen_land_use(kw_rating / 1000, gen_type)
 			else:
 				raise ValueError(f'Unrecognized generation type: {gen_type}')
 		solar_totals[mg] = solar_mg

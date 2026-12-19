@@ -23,20 +23,53 @@ class ReoptRunError(Exception):
 	pass
 
 
-def _wind_toolkit_covers(lat, lon):
-	'''Return True if the NREL Wind Toolkit API serves data for (lat, lon).
-	Makes a lightweight probe request and treats HTTP 400 as "not covered".'''
+# - The seconds to wait before each repeat of a Wind Toolkit probe that is answered with a data processing failure, the pauses of
+#   _run_reopt_model() for the same failure of REopt's own request
+WIND_TOOLKIT_PROBE_RETRY_DELAYS_S = (2, 5)
+
+def _wind_toolkit_covers(lat, lon, logger):
+	'''
+	Return True if the NREL Wind Toolkit API serves data for (lat, lon). Makes a lightweight probe request and treats HTTP 400 as "not covered".
+	A probe that gets no answer says nothing about coverage, so it stops the run with a ReoptRunError instead of starting the year of
+	PirateWeather requests that a site outside the Wind Toolkit needs
+
+	- A 400 whose text holds "Data processing failure." says nothing about coverage either. It is the passing fault that _retryable_resource_error()
+	  retries for REopt's own request, so the probe is repeated after the pauses of WIND_TOOLKIT_PROBE_RETRY_DELAYS_S, and the run stops with a
+	  ReoptRunError when the last probe meets it too
+	- Only the text of a 400 is read. The text of any other answer is the download of the wind data, which the probe doesn't need
+
+	:param lat: the latitude of the site
+	:type lat: float
+	:param lon: the longitude of the site
+	:type lon: float
+	:param logger: the logger of the run, which gets a warning before each repeat of the probe
+	:type logger: logging.Logger
+	:rtype: bool
+	'''
 	api_key = reopt_jl.get_randomized_api_key()
 	url = (
 		'https://developer.nlr.gov/api/wind-toolkit/v2/wind/wtk-srw-download'
 		f'?api_key={api_key}&lat={lat}&lon={lon}&hubheight=80&year=2012'
 	)
-	try:
-		r = requests.get(url, stream=True, timeout=15)
-		r.close()
-		return r.status_code != 400
-	except Exception:
-		return False
+	for delay in WIND_TOOLKIT_PROBE_RETRY_DELAYS_S + (None,):
+		try:
+			r = requests.get(url, stream=True, timeout=15)
+			try:
+				processing_failure = r.status_code == 400 and '"Data processing failure."' in r.text
+			finally:
+				r.close()
+		except requests.RequestException as e:
+			# - Name only the kind of failure. The text of a requests error holds the URL, and the URL holds the API key
+			raise ReoptRunError(f'MicrogridUP could not reach NREL\'s Wind Toolkit to check whether it has wind data for the site at ({lat:.4f}, {lon:.4f}). '
+				f'The request failed with {type(e).__name__}. Check the internet connection of the computer that runs MicrogridUP and run the model again.') from None
+		if not processing_failure:
+			return r.status_code != 400
+		if delay is None:
+			raise ReoptRunError(f'NREL\'s Wind Toolkit reported a data processing failure each of the {len(WIND_TOOLKIT_PROBE_RETRY_DELAYS_S) + 1} times '
+				f'that MicrogridUP checked whether it has wind data for the site at ({lat:.4f}, {lon:.4f}). This is a passing fault of the Wind Toolkit, '
+				'so run the model again later.')
+		logger.warning('Wind Toolkit reported a data processing failure for the probe of (%.4f, %.4f). Retrying in %s seconds.', lat, lon, delay)
+		time.sleep(delay)
 
 
 _WIND_FIELDS = ('speed', 'direction', 'temp_c', 'pressure_mb')
@@ -161,7 +194,7 @@ def _maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger):
 	new_wind = allInputData.get('wind') and float(allInputData.get('windMax', 0)) > 0
 	if not new_wind and float(allInputData.get('windExisting', 0)) <= 0:
 		return
-	if _wind_toolkit_covers(lat, lon):
+	if _wind_toolkit_covers(lat, lon, logger):
 		return
 	logger.warning(
 		f'Wind Toolkit does not cover ({lat:.4f}, {lon:.4f}). '
@@ -488,8 +521,18 @@ def _run(data, mg_name, logger, invalidate_cache):
 			return
 	# - Run REopt
 	_maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger)
+	# - Keep the prepared inputs, so that a second REopt run can start from them as the first did
+	prepared = {path.name: path.read_bytes() for path in Path(reopt_dirname).iterdir() if path.is_file()}
 	_run_reopt_model(reopt_dirname, logger)
+	# - REopt fails when the existing generation carries the critical load for only the first hours of the outage. After the retries of failed
+	#   resource lookups, run it once more with the nearest outage start it accepts, and warn the user that this microgrid is sized for another
+	#   window
+	moved = _accepted_outage_start(reopt_dirname)
+	if moved is not None:
+		_rerun_at_outage_start(reopt_dirname, prepared, moved[0], logger)
 	_raise_for_failed_reopt_run(reopt_dirname)
+	if moved is not None:
+		microgridup._warn_user(_moved_outage_warning(mg_name, json.loads(prepared['allInputData.json']), *moved), logger)
 	# - Write output
 	_microgrid_design_output(reopt_dirname, logger)
 
@@ -992,6 +1035,185 @@ def _reopt_baseline_error(folder, errors):
 	return detail
 
 
+def _baseline_carried_hours(critical, existing_solar, generator):
+	'''
+	Count the hours from the start of an outage for which the existing generation carries the critical load, the way REopt.jl 0.59.2 counts them
+	for its business-as-usual baseline (bau_outage_check() in core/bau_inputs.jl). REopt then asks the baseline to serve one hour more than this
+	count, so the baseline is infeasible unless the count is 0 or covers the whole outage
+
+	:param critical: the critical load of each outage hour in kW
+	:type critical: numpy.ndarray
+	:param existing_solar: the output of the existing solar in each outage hour in kW, or None when the microgrid has no existing solar
+	:type existing_solar: numpy.ndarray or None
+	:param generator: REopt's generator inputs, with existing_kw, fuel_avail_gal, electric_efficiency_full_load, electric_efficiency_half_load,
+		fuel_higher_heating_value_kwh_per_gal and min_turn_down_fraction
+	:type generator: dict
+	:return: the hours carried, from 0 to the length of the outage
+	:rtype: int
+	'''
+	existing_kw = float(generator['existing_kw'])
+	# - With no existing generation REopt counts no hour
+	if existing_kw <= 0 and existing_solar is None:
+		return 0
+	if existing_kw <= 0:
+		# - Solar alone carries an hour when it covers the whole critical load of that hour
+		short = np.flatnonzero(critical - existing_solar > 0)
+		return int(short[0]) if short.size else len(critical)
+	# - A generator covers what the solar leaves, within its rating and its fuel, and runs at least at its minimum turn-down. Its fuel use per
+	#   hour is a straight line through its full-load and half-load efficiencies, as utils.jl fuel_slope_and_intercept() has it
+	solar = np.zeros(len(critical)) if existing_solar is None else existing_solar
+	full_load_kwht = 1 / float(generator['electric_efficiency_full_load'])
+	half_load_kwht = .5 / float(generator['electric_efficiency_half_load'])
+	slope = (full_load_kwht - half_load_kwht) / .5 / float(generator['fuel_higher_heating_value_kwh_per_gal'])
+	intercept = (full_load_kwht - (full_load_kwht - half_load_kwht) / .5) / float(generator['fuel_higher_heating_value_kwh_per_gal'])
+	fuel = float(generator['fuel_avail_gal'])
+	for hour, (load, output) in enumerate(zip(critical, solar)):
+		unmet = load - output
+		if unmet > 0:
+			available = min((fuel - intercept) / slope if slope else np.inf, existing_kw)
+			running = max(min(unmet, available), float(generator['min_turn_down_fraction']) * existing_kw)
+			fuel -= intercept + slope * running
+			if running < unmet:
+				return hour
+	return len(critical)
+
+
+def _baseline_accepts(critical, existing_solar, generator, start, duration):
+	'''
+	Say whether REopt.jl 0.59.2 can build its business-as-usual baseline for an outage, which is when the existing generation carries the
+	critical load for none of the outage, or for all of it with the hour after the outage still in the year
+
+	:param critical: the critical load of the year in kW, 8,760 values
+	:type critical: numpy.ndarray
+	:param existing_solar: the output of the existing solar for the year in kW, 8,760 values, or None when the microgrid has no existing solar
+	:type existing_solar: numpy.ndarray or None
+	:param generator: REopt's generator inputs, as _baseline_carried_hours() takes them
+	:type generator: dict
+	:param start: the first hour of the outage, counted from 1 as REopt counts time steps
+	:type start: int
+	:param duration: the length of the outage in hours
+	:type duration: int
+	:rtype: bool
+	'''
+	window = slice(start - 1, start - 1 + duration)
+	carried = _baseline_carried_hours(critical[window], None if existing_solar is None else existing_solar[window], generator)
+	return carried == 0 or (carried == duration and start + duration <= len(critical))
+
+
+def _accepted_outage_start(reopt_dirname):
+	'''
+	Find the outage start for a REopt run that failed only because its baseline must serve one hour more than the existing generation carries.
+	The search goes out hour by hour to 24 hours either way, the later start first when two are equally near. Every other outcome, a run that
+	solved, another failure, or no accepted start in range, returns None and keeps upstream's handling
+
+	:param reopt_dirname: the folder of the REopt run
+	:type reopt_dirname: str
+	:return: the accepted start counted from 1 and the hours the existing generation carries at the requested start, or None
+	:rtype: tuple or None
+	'''
+	assert isinstance(reopt_dirname, str)
+	folder = Path(reopt_dirname)
+	if (folder / 'allOutputData.json').is_file():
+		return None
+	try:
+		results = json.loads((folder / 'results.json').read_text())
+		model = json.loads((folder / 'REoptInputs.json').read_text())
+	except (OSError, ValueError):
+		return None
+	# - REopt reports this failure only as one of its two models not solving
+	if not isinstance(results, dict) or results.get('status') != 'error' or \
+			'REopt scenarios solved either with errors or non-optimal solutions.' not in str(results.get('Messages')):
+		return None
+	try:
+		scenario = model['s']
+		start = int(scenario['electric_utility']['outage_start_time_step'])
+		end = int(scenario['electric_utility']['outage_end_time_step'])
+		critical = np.asarray(scenario['electric_load']['critical_loads_kw'], dtype=float)
+		techs = model['techs']['all']
+		# - REopt writes its production factors as one row of technologies for each hour
+		factors = np.asarray(model['production_factor'], dtype=float)
+		if factors.shape != (8760, len(techs)):
+			raise ValueError('Unexpected layout of the production factors.')
+		existing_solar = None
+		for pv in scenario['pvs']:
+			if float(pv['existing_kw']) > 0:
+				output = float(pv['existing_kw']) * factors[:, techs.index(pv['name'])]
+				existing_solar = output if existing_solar is None else existing_solar + output
+		generator = scenario['generator']
+		hourly = scenario['settings']['time_steps_per_hour'] == 1
+		carried = _baseline_carried_hours(critical[start - 1:end], None if existing_solar is None else existing_solar[start - 1:end], generator)
+	except (KeyError, TypeError, ValueError, IndexError):
+		return None
+	# - A one-hour outage fails in REopt for another reason, which upstream's message covers
+	if not hourly or critical.shape != (8760,) or not 1 <= start < end <= 8760:
+		return None
+	duration = end - start + 1
+	if _baseline_accepts(critical, existing_solar, generator, start, duration):
+		return None
+	for offset in range(1, 25):
+		for candidate in (start + offset, start - offset):
+			if 1 <= candidate and candidate + duration - 1 <= 8760 and _baseline_accepts(critical, existing_solar, generator, candidate, duration):
+				return candidate, carried
+	return None
+
+
+def _rerun_at_outage_start(reopt_dirname, prepared, start, logger):
+	'''
+	Run REopt again in the same folder from the inputs prepared for the first run, with another outage start. The run goes through
+	_run_reopt_model(), so that a failed resource lookup is retried as in the first run
+
+	:param reopt_dirname: the folder of the REopt run
+	:type reopt_dirname: str
+	:param prepared: the name and content of every file of the folder before the first run
+	:type prepared: dict
+	:param start: the outage start, counted from 1 as REopt counts time steps
+	:type start: int
+	:param logger: a logger
+	:type logger: Logger
+	:rtype: None
+	'''
+	folder = Path(reopt_dirname)
+	# - Clear what the failed run wrote, so that nothing of it can pass for a result of the second run
+	for path in folder.iterdir():
+		if path.is_dir():
+			shutil.rmtree(path)
+		else:
+			path.unlink()
+	for name, content in prepared.items():
+		(folder / name).write_bytes(content)
+	inputs = json.loads(prepared['allInputData.json'])
+	inputs['outage_start_hour'] = start
+	(folder / 'allInputData.json').write_text(json.dumps(inputs, indent=4))
+	_run_reopt_model(reopt_dirname, logger)
+
+
+def _moved_outage_warning(mg_name, inputs, start, carried):
+	'''
+	Return the warning for a microgrid whose outage was moved to a start that REopt accepts
+
+	:param mg_name: the name of the microgrid
+	:type mg_name: str
+	:param inputs: the allInputData.json that MicrogridUP prepared for the microgrid, with the start it picked
+	:type inputs: dict
+	:param start: the start used, counted from 1 as REopt counts time steps
+	:type start: int
+	:param carried: the hours the existing generation carries at the picked start
+	:type carried: int
+	:rtype: str
+	'''
+	picked = int(inputs['outage_start_hour'])
+	duration = int(inputs['outageDuration'])
+
+	def date(step):
+		# - Hour 1 of the year starts at midnight on January 1, as on the Control tab
+		return (pd.Timestamp(int(inputs['year']), 1, 1) + pd.Timedelta(hours=step - 1)).strftime('%Y-%m-%d %H:%M')
+
+	return (f'{mg_name} is sized for a {duration}-hour outage starting {date(start)} (hour {start:,} of the year) instead of {date(picked)} '
+		f'(hour {picked:,}), the start MicrogridUP picked around its critical load peak. REopt finds no solution at the picked start, because the '
+		f'existing generation of {mg_name} carries its critical load for the first {carried} {"hour" if carried == 1 else "hours"} of that outage '
+		'but not for all of it.')
+
+
 def _raise_for_failed_reopt_run(reopt_dirname):
 	'''
 	Raise a ReoptRunError that says why a REopt run failed when its folder has no allOutputData.json. omf doesn't raise an exception when a REopt run
@@ -1419,9 +1641,15 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 	# Include devices outside the islands. New generation uses each island's
 	# own dispatch. Do not make unrelated wind requests for a solar-only site.
 	_, assets = microgridup_hosting_cap._dispatch_tree('circuit.dss')
-	required = {name.partition('_')[0] for name, ob in assets.items()
+	# - The existing solar and wind units with no schedule of their own take their output from these profiles, and their kinds are the
+	#   profiles that the solve must give
+	units = sorted(name for name, ob in assets.items()
 		if name.startswith(('solar_', 'wind_')) and name.endswith('_existing')
-		and ob.get('enabled') != 'no' and not ob.get('yearly')}
+		and ob.get('enabled') != 'no' and not ob.get('yearly'))
+	required = {name.partition('_')[0] for name in units}
+	# - A unit that a microgrid lists in gen_obs_existing takes that island's own dispatch in the final circuit. Only a unit outside every
+	#   microgrid keeps the profile in the results
+	inside = {name.casefold() for mg in data['MICROGRIDS'].values() for name in mg['gen_obs_existing']}
 	profile_csv = Path('production_factor_series.csv')
 	stamp = profile_csv.with_suffix('.sha256')
 	resources = {'PV': 'solar', 'Wind': 'wind'}
@@ -1494,6 +1722,7 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 			results = {}
 		# OpenDSS uses 8,760 hourly multipliers. Never pad a partial year with NaNs
 		# or infer its length from an unrelated list in the input JSON.
+		kinds, outside = [], []
 		for technology, flag in resources.items():
 			if flag not in required and technology not in results:
 				continue
@@ -1502,17 +1731,60 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 				if profile.shape != (8760,) or not np.isfinite(profile).all() or np.any(profile < 0):
 					raise ValueError('Expected 8760 finite, nonnegative hourly production factors')
 			except (KeyError, TypeError, ValueError):
-				microgridup._warn_user(
-					f'REopt did not provide a valid {technology} production profile. '
-					f'OpenDSS will use zero output for existing {technology} units that need a reference profile.', logger)
-				complete = False
+				# - A missing profile is critical only for the units of its kind outside every microgrid, which would produce nothing in the
+				#   results, so they stop the run below. Units inside a microgrid lose it only in the intermediate island circuits, so a warning
+				#   tells the user, and the run goes on with zeros and retries the solve next time
+				stranded = [name for name in units if name.partition('_')[0] == flag and name.casefold() not in inside]
+				if stranded:
+					kinds.append(flag)
+					outside.extend(stranded)
+				else:
+					microgridup._warn_user(
+						f'REopt did not provide a valid {technology} production profile. '
+						f'OpenDSS will use zero output for existing {technology} units that need a reference profile.', logger)
+					complete = False
 				continue
 			profiles[f'{technology.lower()}_production_factor_series'] = profile
+		if outside:
+			raise ReoptRunError(_production_profile_error(folder, kinds, outside))
 		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
 		# Retry incomplete results on the next run. A zero-filled fallback
 		# must never silently replace missing renewable production for good.
 		if complete:
 			stamp.write_text(fingerprint())
+
+
+def _production_profile_error(folder, kinds, units):
+	'''
+	Return the message of a failed production factor solve. It says which profiles are missing, which existing units outside every microgrid
+	need them, why REopt gave none and what the user can do
+
+	:param folder: the folder of the production factor solve
+	:type folder: str
+	:param kinds: the kinds of the missing profiles, "solar" or "wind"
+	:type kinds: list
+	:param units: the existing solar and wind units outside every microgrid that have no schedule of their own and need these profiles
+	:type units: list
+	:rtype: str
+	'''
+	assert isinstance(folder, str)
+	assert isinstance(kinds, list)
+	assert isinstance(units, list)
+	# - The reason comes from REopt's own files. A solve that wrote no outputs left its error in results.json or stderr.txt, which
+	#   _raise_for_failed_reopt_run() reads. The scratch folder is deleted after the solve, so the reason names its files without the folder
+	if os.path.isfile(f'{folder}/allOutputData.json'):
+		reason = 'REopt finished, but its profile is not 8,760 finite, nonnegative hourly values.'
+	else:
+		try:
+			_raise_for_failed_reopt_run(folder)
+			reason = 'REopt wrote no profile.'
+		except ReoptRunError as e:
+			reason = str(e).replace(folder + '/', '').replace(folder, 'the production factor solve')
+	return (f'MicrogridUP could not get the {" and ".join(kinds)} production profile of the site from REopt. '
+		f'The existing units {", ".join(units)} lie outside every microgrid and have no yearly load shape of their own, so they take their output '
+		f'from this profile, and without it they would produce nothing in the power flow. {reason}\n'
+		'REopt asks NREL for the weather of the site, so check the internet connection and run the model again. '
+		'Or give each of these units a yearly load shape in the circuit file, which MicrogridUP then uses in place of the profile.')
 
 
 def apply_load_growth(immutable_data, logger):

@@ -21,11 +21,19 @@ def check_gen_mgs():
 		if partitioning_method == 'loadGrouping':
 			params = algo_params.copy()
 			del params['gen_obs_existing']
+			# - Load Grouping takes a typed switch in place of the bus where the loads meet. The typed switches are those of Lehigh, and a circuit
+			#   built on the page has no Switch input
+			if 'wizard' in _dir:
+				del params['gen_bus']
+				del params['switch']
 		elif partitioning_method == 'manual':
 			params = algo_params.copy()
 			if 'wizard' in _dir:
 				del params['gen_bus']
 				del params['switch']
+		elif partitioning_method in ('bottomUp', 'criticalLoads'):
+			# - Bottom-Up and Critical Loads make exactly the count of microgrids that they are asked for, which is the count of the saved example
+			params = {'num_mgs': len(MICROGRIDS[_dir][0])}
 		else:
 			params = {}
 		if 'wizard' in _dir:
@@ -48,6 +56,5 @@ def check_gen_mgs():
 			mg['parameter_overrides'] = {
 				'reopt_inputs': {}
 			}
-		# Lukes algorithm outputs different configuration each time. Not repeatable. Also errors out later in the MgUP run.
 		assert MICROGRIDS_TEST == MICROGRIDS[_dir][0], f'MGU_MICROGRIDS_{_dir} did not match expected output.\nExpected output: {MICROGRIDS[_dir][0]}.\nReceived output: {MICROGRIDS_TEST}.'
 	return print('Ran all tests for microgridup_gen_mgs.py.')
