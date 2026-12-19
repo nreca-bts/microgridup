@@ -1,0 +1,49 @@
+name: Test MicrogridUP without Julia
+description: Exercise the checked-out code with the current OMF on the runner.
+inputs:
+  omf-revision:
+    description: OMF commit resolved for this workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: JavaScript regression tests
+      shell: bash
+      run: node --test tests/js/*.test.js
+    - name: Check out OMF modules and example inputs
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        repository: nreca-bts/omf
+        ref: ${{ inputs.omf-revision }}
+        path: omf-src
+        persist-credentials: false
+        sparse-checkout: |
+          omf/models
+          omf/solvers
+          omf/static/css
+          omf/static/data
+          omf/static/examples/hosting-capacity
+          omf/static/examples/loads
+          omf/static/geoJsonMap
+          omf/static/images
+          omf/static/js
+          omf/static/templates
+          omf/static/vendor
+          omf/templates
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      with:
+        python-version: '3.10'
+    - name: Install Python dependencies without compiling Julia
+      shell: bash
+      run: |
+        python -m pip install uv==0.13.15
+        uv pip install --system -e ./omf-src numpy==1.26.4 flask_httpauth markdown
+        mkdir -p "$HOME/Documents"
+    - name: Python regressions, OpenDSS and all six backend inputs
+      env:
+        OMF_GRIDLABD_AUTO_INSTALL: '0'
+        OMF_SPLAT_AUTO_INSTALL: '0'
+        OPENBLAS_NUM_THREADS: '1'
+        OMP_NUM_THREADS: '1'
+      shell: bash
+      run: python -m tests -j 4

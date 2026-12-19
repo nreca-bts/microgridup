@@ -20,7 +20,7 @@ jobs:
     outputs:
       revision: ${{ steps.omf.outputs.revision }}
     steps:
-      - name: Resolve the same current OMF commit for both runners
+      - name: Resolve the current OMF commit for this run
         id: omf
         shell: bash
         run: |
@@ -34,14 +34,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [lehigh, mackelroy]
+        # Manual runs and PRs requesting a real solve retain both Docker jobs.
+        group: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.title, '[full-ci]') && '["quick"]' || '["lehigh","mackelroy"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
+      - name: Check out source and the two saved projects used by the fast tests
+        if: matrix.group == 'quick'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            data/projects/lehigh1mg
+            data/projects/lehigh4mgs
+            docs/microgridup-playbook
+            static
+            templates
+            tests
+      - uses: ./.github/actions/test-quick
+        if: matrix.group == 'quick'
+        with:
+          omf-revision: ${{ needs.resolve_omf.outputs.revision }}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: matrix.group != 'quick'
         with:
           persist-credentials: false
       - uses: ./.github/actions/test-image
+        if: matrix.group != 'quick'
         with:
           omf-revision: ${{ needs.resolve_omf.outputs.revision }}
           group: ${{ matrix.group }}
@@ -52,7 +72,7 @@ jobs:
     if: always() && (github.event_name != 'push' || github.repository != 'nreca-bts/microgridup')
     runs-on: ubuntu-latest
     steps:
-      - name: Require both scenario groups to pass
+      - name: Require all selected tests to pass
         run: test "${{ needs.resolve_omf.result }}" = success && test "${{ needs.tests.result }}" = success
 
   publish:
