@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import microgridup_design as design
+import microgridup_study as study
 from tests.test_reopt_cache import write_solved_profiles
 
 
@@ -45,6 +46,44 @@ class SizingLimitTests(unittest.TestCase):
 				design._raise_for_failed_reopt_run(str(self.folder))
 		else:
 			design._raise_for_failed_reopt_run(str(self.folder))
+
+	def test_verified_early_stop_keeps_dispatch_and_warns_in_report_and_cache(self):
+		self.results.update(primal_status='FEASIBLE_POINT', termination_status='SOLUTION_LIMIT', relative_gap=.125,
+			status_bau='optimal', primal_status_bau='FEASIBLE_POINT', termination_status_bau='OPTIMAL')
+		self.outputs.update(powerGenerationData1='[]', solarData1='[]', windData1='[]', dieselData1='[]')
+		self.verify('suboptimal')
+		self.assertFalse(design._prepare_reopt_run(None, str(self.folder), self.inputs, False, logging.getLogger(__name__)))
+		for path in (self.folder / 'cleanMicrogridDesign.html', Path('user_warnings.txt')):
+			text = path.read_text()
+			self.assertIn('east reached the REopt solution limit', text)
+			self.assertIn('feasible solution (relative gap 12.50%)', text)
+			self.assertNotIn('existing-system baseline', text)
+		self.results['ElectricUtility']['electric_to_load_series_kw'][-1] = 1
+		self.verify('suboptimal', 'Grid imports')
+
+	def test_status_alone_cannot_license_an_incomplete_or_invalid_solution(self):
+		self.verify('suboptimal', 'No verified feasible')
+		complete = dict(primal_status='FEASIBLE_POINT', termination_status='ITERATION_LIMIT',
+			status_bau='optimal', primal_status_bau='FEASIBLE_POINT', termination_status_bau='OPTIMAL')
+		for changes in (dict(termination_status='NUMERICAL_ERROR'), dict(primal_status='NO_SOLUTION'),
+				dict(termination_status='OPTIMAL'), dict(primal_status_bau='NEARLY_FEASIBLE_POINT'),
+				dict(status_bau='error'), dict(status_bau=None)):
+			with self.subTest(changes=changes):
+				self.results.update(complete | changes)
+				self.verify('suboptimal', 'No verified feasible')
+		self.results.update(complete, Messages={'errors': ['solver failure']})
+		self.verify('suboptimal', 'No consistent solution')
+
+	def test_baseline_only_timeout_qualifies_savings(self):
+		self.results.update(primal_status='FEASIBLE_POINT', termination_status='OPTIMAL',
+			status_bau='timed-out', primal_status_bau='FEASIBLE_POINT', termination_status_bau='TIME_LIMIT')
+		self.verify()
+		warnings = study.solver_warnings('east', self.results)
+		self.assertEqual(len(warnings), 1)
+		self.assertIn('existing-system baseline reached the REopt time limit', warnings[0])
+		self.assertIn('Estimated savings may change', warnings[0])
+		self.results['primal_status_bau'] = 'NO_SOLUTION'
+		self.verify('optimal', 'No verified feasible REopt existing-system baseline')
 
 	def test_optimal_status_cannot_hide_grid_supply_during_an_outage(self):
 		self.verify()

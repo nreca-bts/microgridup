@@ -77,6 +77,24 @@ def procurement(summary, service):
 	return rows
 
 
+def solver_warnings(name, results, saved_status=None):
+	"""Qualify the estimate for the case that stopped early, including a baseline-only stop."""
+	warnings = []
+	for suffix, case in (('', name), ('_bau', name + ' existing-system baseline')):
+		status = results.get('status' + suffix, saved_status if not suffix else None)
+		if status not in ('timed-out', 'suboptimal'):
+			continue
+		stop = results.get('termination_status' + suffix)
+		limit = 'time limit' if status == 'timed-out' else 'solver limit'
+		if status == 'suboptimal' and stop in ('ITERATION_LIMIT', 'NODE_LIMIT', 'OBJECTIVE_LIMIT', 'SOLUTION_LIMIT'):
+			limit = stop.lower().replace('_', ' ')
+		gap = results.get('relative_gap' + suffix)
+		detail = f' (relative gap {gap:.2%})' if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0 else ''
+		effect = 'Estimated savings may change.' if suffix else 'A lower-cost design may exist.'
+		warnings.append(f'{case} reached the REopt {limit}. Using a feasible solution{detail}. {effect}')
+	return warnings
+
+
 def details(inputs, folders):
 	"""Read saved data only, including for projects created before build IDs were captured."""
 	rows = []
@@ -110,11 +128,15 @@ def details(inputs, folders):
 			seconds = solve.get('solver_seconds')
 			timing = f' ({seconds:.1f} s)' if isinstance(seconds, (int, float)) else ''
 			rows.append((f'REopt · {name}', str(solve.get('status') or 'Status not recorded') + timing))
+			if solve.get('status_bau') in ('timed-out', 'suboptimal'):
+				rows.append((f'REopt · {name} baseline', solve['status_bau']))
 	return rows
 
 
 def warning_hint(message):
 	"""Link common messages to existing evidence. Keep unrecognized warnings visible."""
+	if ' reached the REopt ' in message and 'limit.' in message:
+		return 'Solver', 'Study details', '#study-details'
 	if message.startswith('Supporting critical loads across microgrids assumes'):
 		return 'Note', 'Upgrade costs', '#upgrades'
 	if message.startswith(('Skipping the central comparison', 'Skipping the economic comparison')):

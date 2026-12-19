@@ -15,6 +15,7 @@ import microgridup
 import microgridup_hosting_cap
 import microgridup_validation
 import microgridup_resilience
+import microgridup_study
 import microgridup_resume as resume
 from microgridup_progress import record_stage, solver_issue
 from omf.models import microgridDesign, __neoMetaModel__
@@ -1019,13 +1020,35 @@ def _validate_solver_inputs(model, inputs, results, start, duration):
 				raise ValueError(f'{source} production factor differs from the solver inputs.')
 
 
+# REopt records the design and existing-system baseline separately. Old OMF
+# releases recorded only the design status, without JuMP termination data.
+SOLUTION_STOPS = {
+	'optimal': ('OPTIMAL',),
+	'timed-out': ('TIME_LIMIT',),
+	'suboptimal': ('ITERATION_LIMIT', 'NODE_LIMIT', 'OBJECTIVE_LIMIT', 'SOLUTION_LIMIT'),
+}
+
+
+def _validate_solver_status(results, outputs):
+	status = results['status']
+	if outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
+		raise ValueError(f'No consistent solution (REopt status {status}).')
+	if status in ('optimal', 'timed-out') and not any(key in results for key in (
+			'status_bau', 'termination_status', 'primal_status', 'termination_status_bau', 'primal_status_bau')):
+		return  # Legacy pair. The hourly and financial checks below still apply.
+	for suffix, case in (('', 'design'), ('_bau', 'existing-system baseline')):
+		label = results.get('status' + suffix)
+		stop = results.get('termination_status' + suffix)
+		if (results.get('primal_status' + suffix) != 'FEASIBLE_POINT' or
+				not isinstance(label, str) or stop not in SOLUTION_STOPS.get(label, ())):
+			raise ValueError(f'No verified feasible REopt {case} (status {label}).')
+
+
 def _check_solution(folder, inputs):
 	"""Validate the same result files for fresh solves and cache hits."""
 	results = json.loads((folder / 'results.json').read_text())
 	outputs = json.loads((folder / 'allOutputData.json').read_text())
-	status = results['status']
-	if status not in ('optimal', 'timed-out') or outputs['solverStatus1'] != status or results.get('Messages', {}).get('errors'):
-		raise ValueError(f'No consistent solution (REopt status {status}).')
+	_validate_solver_status(results, outputs)
 	# REopt omits ElectricStorage when either capacity limit is zero. OMF
 	# then skips the two inventory fields along with the storage dispatch.
 	# Restore only missing metadata, never a conflicting rating or dispatch.
@@ -1080,13 +1103,17 @@ def _check_solution(folder, inputs):
 			report = Path(staging, 'allOutputData.json')
 			report.write_text(json.dumps(outputs))
 			report.replace(folder / report.name)
-	return status
+	return results['status']
 
 
 def _reopt_baseline_error(folder, errors):
 	"""Explain known REopt errors without inferring feasibility from a failed pair of solves."""
 	# REopt.jl includes the full critical load series in this BoundsError.
 	message = str(errors)
+	for case in ('proposed design', 'existing system'):
+		timeout = f'REopt reached the time limit without a feasible solution for the {case}.'
+		if timeout in message:
+			return timeout + ' Try increasing Maximum REopt Run-time.'
 	if 'BoundsError(' in message and ':8761,' in message and 'bau_inputs.jl' in message:
 		return ('REopt attempted to read hour 8761 while preparing the existing-system baseline. '
 			'The proposed design could not be assessed.')
@@ -1320,6 +1347,8 @@ def _raise_for_failed_reopt_run(reopt_dirname):
 	if status == 'timed-out':
 		# A time-limited incumbent with output is already checked above.
 		raise ReoptRunError(f'REopt reached its time limit without writing {reopt_dirname}/allOutputData.json.')
+	if status == 'suboptimal':
+		raise ReoptRunError(f'REopt stopped early without writing {reopt_dirname}/allOutputData.json. The dispatch cannot be verified.')
 	if status == 'error':
 		messages = results.get('Messages')
 		detail = _reopt_baseline_error(reopt_dirname, messages.get('errors')) if isinstance(messages, dict) else None
@@ -1685,11 +1714,8 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 		mgd_template = j2.Template(inFile.read())
 	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(reopt_dirname, allOutData)
 	financials = microgridup_hosting_cap._generation_financials(reopt_dirname, allOutData, sizes)
-	warnings = []
 	name = Path(reopt_dirname).name.removeprefix('reopt_')
-	if allOutData.get('solverStatus1') == 'timed-out':
-		warnings.append(f'{name} reached the REopt time limit. The reported design meets the modeled load '
-			'and dispatch checks. A lower-cost design may exist.')
+	warnings = microgridup_study.solver_warnings(name, results, allOutData.get('solverStatus1'))
 	loading = _generator_loading_warning(all_input_data, allOutData)
 	if loading:
 		warnings.append(f'{name} — {loading}')

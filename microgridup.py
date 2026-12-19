@@ -848,7 +848,7 @@ def _economic_comparison():
 			('Total operating cost', financial, 'year_one_total_operating_cost_before_tax')]:
 		rows.append(row(label, amount(source, key + '_bau'), amount(source, key)))
 	return {
-		'rows': rows, 'years': years, 'timed_out': results['status'] == 'timed-out',
+		'rows': rows, 'years': years, 'solver_notes': microgridup_study.solver_warnings('mgEconomic', results),
 		'capital': equipment['CapEx ($)'], 'net_capital': equipment['CapEx after Tax Incentives ($)'],
 		'npv': equipment['Net Present Value ($)'],
 	}
@@ -1172,12 +1172,12 @@ def check_each_mg_for_reopt_error(MICROGRIDS, logger):
 			# This runs on any project failure, including after other islands succeeded.
 			# A time limit alone says nothing about feasibility. _check_solution
 			# separately validates each incumbent before it can be used.
-			if status in ('optimal', 'timed-out') and not (error_message_list or warning_message_list):
+			if isinstance(status, str) and status in microgridup_design.SOLUTION_STOPS and not (error_message_list or warning_message_list):
 				continue
 			if status == 'error' and isinstance(error_message_list, list):
 				error_message_list = [microgridup_design._reopt_baseline_error(f'reopt_{mg}', error) or error
 					for error in error_message_list]
-			if status and status not in ('optimal', 'timed-out'):
+			if isinstance(status, str) and status and status not in microgridup_design.SOLUTION_STOPS:
 				logger.warning(f'REopt status in folder reopt_{mg}: {status}')
 				print(f'REopt status in folder reopt_{mg}: {status}')
 				try:
