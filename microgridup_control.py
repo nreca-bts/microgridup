@@ -9,6 +9,7 @@ import networkx as nx
 from collections import defaultdict
 from plotly import graph_objects, offline, subplots
 from microgridup_plot import style_chart
+from microgridup_assets import project_plotlyjs
 from scipy.interpolate import RegularGridInterpolator
 from omf.solvers.opendss import dssConvert, newQstsPlot
 import microgridup
@@ -734,7 +735,7 @@ def plot_manual_balance_approach(mg_key, year, outage_start, outage_end, outage_
 	fig = graph_objects.Figure(traces, layout)
 	out_name = f'{mg_key}_gen_load_storage.plot.html'
 	style_chart(fig)
-	offline.plot(fig, filename=out_name, auto_open=False)
+	offline.plot(fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 	return out_name
 
 def make_chart_from_csv(csvName, y_list, year, microgrids, chart_name, y_axis_name, outage_start, outage_length, batt_kwh_ratings, fossil_kw_ratings, logger, vsource_kw_ratings={}, rengen_kw_ratings={}, rengen_mgs={}):
@@ -1285,7 +1286,8 @@ def make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_
 		font = dict(family="sans-serif", color="black"))
 	fossil_fig = graph_objects.Figure(fossil_traces, new_layout)
 	style_chart(fossil_fig)
-	offline.plot(fossil_fig, filename=f'{csvName}_fossil_loading.plot.html', auto_open=False)
+	out_name = f'{csvName}_fossil_loading.plot.html'
+	offline.plot(fossil_fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 	# Calculate total fossil genset consumption and make fossil fuel consumption chart. 
 	fossil_outage_kwh = 'Unavailable' if fossil_outage_kwh is None else f'{fossil_outage_kwh:e}'
 	def fuel_total(amounts):
@@ -1322,7 +1324,8 @@ def make_fossil_loading_chart(csvName, fossil_traces, fossil_outage_kwh, diesel_
 	fig.update_yaxes(title_text="Gallons of Diesel Equivalent Consumed During Outage", secondary_y=False)
 	fig.update_yaxes(title_text="MMBTU of Natural Gas Equivalent Consumed During Outage", secondary_y=True)
 	style_chart(fig)
-	offline.plot(fig, filename=f'{csvName}_fuel_consumption.plot.html', auto_open=False)
+	out_name = f'{csvName}_fuel_consumption.plot.html'
+	offline.plot(fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 
 def make_batt_cycle_chart(csvName, batt_cycles):
 	'''
@@ -1345,7 +1348,8 @@ def make_batt_cycle_chart(csvName, batt_cycles):
 		font = dict(family="sans-serif", color="black"))
 	new_fig = graph_objects.Figure(new_trace, new_layout)
 	style_chart(new_fig)
-	offline.plot(new_fig, filename=f'{csvName}_battery_cycles.plot.html', auto_open=False)
+	out_name = f'{csvName}_battery_cycles.plot.html'
+	offline.plot(new_fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 
 def make_glc_plots(csvName, chart_name, y_axis_name, glc_traces, outage_start, outage_length, year, ansi_bands):
 	'''
@@ -1386,7 +1390,8 @@ def make_glc_plots(csvName, chart_name, y_axis_name, glc_traces, outage_start, o
 	fig.add_vline(x=start_time, line=outage_line_style)
 	fig.add_vline(x=end_time, line=outage_line_style)
 	style_chart(fig)
-	offline.plot(fig, filename=f'{csvName}.plot.html', auto_open=False)
+	out_name = f'{csvName}.plot.html'
+	offline.plot(fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 
 def calculate_land_for_diesel_storage(diesel_gal):
 	'''

@@ -37,13 +37,15 @@ runs:
       shell: bash
       run: |
         python -m pip install uv==0.13.15
-        uv pip install --system -e ./omf-src numpy==1.26.4 flask_httpauth markdown
+        uv pip install --system -e ./omf-src numpy==1.26.4 flask_httpauth markdown playwright==1.55.0
         mkdir -p "$HOME/Documents"
-    - name: Python regressions, OpenDSS and all six backend inputs
+    - name: Python regressions, OpenDSS, backend inputs and browser smoke
       env:
         OMF_GRIDLABD_AUTO_INSTALL: '0'
         OMF_SPLAT_AUTO_INSTALL: '0'
         OPENBLAS_NUM_THREADS: '1'
         OMP_NUM_THREADS: '1'
       shell: bash
-      run: python -m tests -j 4
+      run: |
+        python -m tests -j 4
+        python -m tests.browser_smoke

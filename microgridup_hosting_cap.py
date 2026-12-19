@@ -9,6 +9,7 @@ import numpy as np
 import plotly
 import plotly.graph_objects as go
 from microgridup_plot import style_chart
+from microgridup_assets import project_plotlyjs
 import opendssdirect as dss
 from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
@@ -335,7 +336,8 @@ def run_hosting_capacity():
 		yaxis_title='kW',
 		legend=dict(orientation='h'))
 	style_chart(fig)
-	fig.write_html('hosting_capacity/traditionalGraphData.html')
+	out_name = 'hosting_capacity/traditionalGraphData.html'
+	fig.write_html(out_name, include_plotlyjs=project_plotlyjs(out_name))
 	# - Create table
 	html = (
         '<html>'
@@ -1371,7 +1373,8 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 			fig.add_shape(type='line', x0=start, x1=start + datetime.timedelta(hours=qsts_steps),
 				y0=limit, y1=limit, line=dict(color='Red', width=3, dash='dashdot'))
 	style_chart(fig)
-	plotly.offline.plot(fig, filename=f'{csvName}.plot.html', auto_open=False)
+	out_name = f'{csvName}.plot.html'
+	plotly.offline.plot(fig, filename=out_name, include_plotlyjs=project_plotlyjs(out_name), auto_open=False)
 
 
 def _tests():

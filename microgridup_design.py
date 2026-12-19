@@ -8,6 +8,7 @@ from pathlib import Path
 import jinja2 as j2
 import plotly.graph_objects as go
 from microgridup_plot import style_chart
+from microgridup_assets import project_plotlyjs
 import numpy as np
 import pandas as pd
 import microgridup
@@ -1584,7 +1585,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 		)
 	)
 	style_chart(fin_fig)
-	fin_fig_html = fin_fig.to_html(full_html=False, include_plotlyjs=True, default_height='600px')
+	fin_fig_html = fin_fig.to_html(full_html=False, include_plotlyjs=project_plotlyjs(Path(reopt_dirname) / 'cleanMicrogridDesign.html'), default_height='600px')
 	all_html = fin_fig_html + all_html
 	# Nice input display
 	with open(f'{reopt_dirname}/allInputData.json') as inFile:

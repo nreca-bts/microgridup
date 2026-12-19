@@ -61,3 +61,16 @@ runs:
         done
         docker logs mgucont
         exit 1
+    - name: Check the GUI in Chrome on full pull request runs
+      if: github.event_name == 'pull_request' && inputs.group == 'lehigh'
+      shell: bash
+      run: |
+        docker run --rm --init -d -p 127.0.0.1:5001:5001 --name mgu-browser \
+          -e OMF_GRIDLABD_AUTO_INSTALL=0 -e OMF_SPLAT_AUTO_INSTALL=0 \
+          -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests.browser_server --docker
+        trap 'docker stop mgu-browser' EXIT
+        python3 -m venv "$RUNNER_TEMP/browser"
+        python="$RUNNER_TEMP/browser/bin/python"
+        "$python" -m pip install playwright==1.55.0
+        curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 http://127.0.0.1:5001/healthcheck
+        "$python" -m tests.browser_smoke --docker
