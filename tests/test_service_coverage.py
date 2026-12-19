@@ -1,4 +1,5 @@
 """Validate outage sizing, coincident control and year-round replay separately."""
+import gc
 import json
 import logging
 import os
@@ -171,3 +172,14 @@ class ServiceCoverageTests(unittest.TestCase):
 		Path('reopt_a/allOutputData.json').write_text(json.dumps(output))
 		mgu._service_screen(['a'], False, self.logger)
 		self.assertIn('Zero unit cost for new equipment in a (Wind).', Path('user_warnings.txt').read_text())
+
+	def test_fuel_reader_preserves_collection_state_even_with_damaged_inputs(self):
+		self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+		path = Path('REoptInputs.json')
+		gen = dict(fuel_avail_gal=900, electric_efficiency_full_load=.25, fuel_higher_heating_value_kwh_per_gal=40)
+		for enabled in (True, False):
+			(gc.enable if enabled else gc.disable)()
+			for raw, gallons in [(json.dumps({'s': {'generator': gen}}), 900), ('{', 500)]:
+				path.write_text(raw)
+				self.assertEqual(mgu._fuel_allowance(Path('.'), {'fuelAvailable': 500}, 10), (gallons, False))
+				self.assertEqual(gc.isenabled(), enabled)

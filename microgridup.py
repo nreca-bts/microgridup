@@ -1,6 +1,6 @@
 import csv, io
 from html import escape
-import os, json, datetime, traceback, re, logging, shutil, copy
+import gc, os, json, datetime, traceback, re, logging, shutil, copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -554,7 +554,17 @@ def _fuel_allowance(folder, inputs, kw):
 	"""Compare the allowance with running the selected generator at full power for the entire year."""
 	gallons = microgridup_validation._input_number(inputs.get('fuelAvailable'))
 	try:
-		gen = json.loads((folder / 'REoptInputs.json').read_text())['s']['generator']
+		raw = (folder / 'REoptInputs.json').read_text()
+		# The report worker needs just the generator. Decoding the 50,000+
+		# temporary, acyclic hourly lists otherwise triggers repeated heap scans.
+		collecting = gc.isenabled()
+		try:
+			if collecting:
+				gc.disable()
+			gen = json.loads(raw)['s']['generator']
+		finally:
+			if collecting:
+				gc.enable()
 		gallons = float(gen['fuel_avail_gal'])
 		yield_kwh = float(gen['electric_efficiency_full_load']) * float(gen['fuel_higher_heating_value_kwh_per_gal'])
 	except (OSError, KeyError, ValueError, TypeError):
