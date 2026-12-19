@@ -1,6 +1,21 @@
 export { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView };
 import { Modal, getTrashCanSvg } from '../modal.js';
-import { acceptCircuit, fetchProject, hasInvalidInput, showProblem, validProjectName } from '../projectForm.js';
+import { acceptCircuit, fetchProject, hasInvalidInput, showProblem, validProjectName, validateWizardLocation } from '../projectForm.js';
+
+// Use the same initial ratings for the starter feeder and for equipment added by hand.
+// These are existing assets in the model, independent of the choices for new construction.
+export const starterEquipment = {
+    solar: {kw: 10},
+    wind: {kw: 5},
+    fossil: {kw: 10},
+    battery: {kw: 5, kwh: 20}
+};
+
+export function meterSummary(profile) {
+    if (!profile?.length) return '';
+    const energy = profile.reduce((sum, kw) => sum + kw, 0);
+    return `${profile.length.toLocaleString('en-US')} h · ${energy.toLocaleString('en-US', {maximumFractionDigits: 1})} kWh`;
+}
 
 class CircuitElement {
     
@@ -170,14 +185,17 @@ class CircuitElement {
                     throw Error(`The name component of the "parent" property can only include (1) alphanumeric characters, (2) "-", and (3) "_". Please change the value.`);
                 }
             }
-            if (['kw', 'kwh', 'basekv'].includes(property)) {
+            if (property === 'pf' && !(/^\d*\.?\d+$/.test(propertyVal) && Number(propertyVal) > 0 && Number(propertyVal) <= 1)) {
+                throw Error('Enter a lagging power factor greater than 0 and no more than 1.');
+            }
+            if (['kw', 'kwh', 'basekv', 'kvar'].includes(property)) {
                 if (!onlyNumbers.test(propertyVal)) {
                     throw Error(`"${property}" can only include positive numbers. Please change the value.`);
                 }
             }
             if (['singlePhaseLoadCount', 'threePhaseLoadCount'].includes(property)) {
                 if (!onlyIntegers.test(propertyVal)) {
-                    throw Error(`"${property}" can only include positive integers. Please change the value.`);
+                    throw Error('Enter a whole number of services, including zero.');
                 }
             }
             if (['loadProfile'].includes(property)) {
@@ -228,7 +246,7 @@ class CsvLoadParser {
         input.required = true;
         input.type = 'file';
         input.accept = '.csv';
-        input.name = 'LOAD_CSV';
+        input.id = input.name = 'LOAD_CSV';
         input.classList.add('file-input');
         const that = this;
         input.addEventListener('change', async function() {
@@ -326,9 +344,10 @@ class CsvLoadParser {
                 });
                 element.setProperty('loadProfile', loadProfile);
                 element.setProperty('kw', Math.max(...loadProfile));
-                // - When using the manual circuit builder, assume that there is at least one single phase load and one three phase load in the
-                //   composite load. This makes debugging easier
-                element.setProperty('singlePhaseLoadCount', 1);
+                // The wizard models a balanced three-phase load. These service counts
+                // govern the cost of disconnects, not the phases used in OpenDSS.
+                element.setProperty('pf', 0.95);
+                element.setProperty('singlePhaseLoadCount', 0);
                 element.setProperty('threePhaseLoadCount', 1);
                 csvLoadsElements.push(element);
             }
@@ -491,7 +510,8 @@ class CircuitModel {
         this.#graphObservers = [];
     }
 
-    addElement(element) {
+    // Bulk additions attach observers to each meter but only redraw the table once.
+    addElement(element, refresh = true) {
         if (!(element instanceof CircuitElement)) {
             throw TypeError('The "element" argument must be instance of CircuitElement.');
         }
@@ -505,7 +525,7 @@ class CircuitModel {
         }
         this.#nextKey++;
         for (const ob of this.#graphObservers) {
-            ob.handleNewElement(element);
+            ob.handleNewElement(element, refresh);
         }
     }
 
@@ -791,7 +811,7 @@ class CircuitUserControlsView {
             const oldVal = this.#circuitElementParentNameSelect.value
             const select = this.#getNewCircuitElementParentNameSelect(this.#circuitElementParentTypeSelect.value);
             for (const op of select.options) {
-                if (op.value === oldVal) {
+                if (op.value === oldVal && oldVal !== '<select name>') {
                     op.selected = true;
                 }
             }
@@ -805,7 +825,7 @@ class CircuitUserControlsView {
             const oldVal = this.#circuitElementNameElement.value;
             const select = this.#getNewLoadNameSelect();
             for (const op of select.options) {
-                if (op.value === oldVal) {
+                if (op.value === oldVal && oldVal !== '<select name>') {
                     op.selected = true;
                 }
             }
@@ -846,9 +866,9 @@ class CircuitUserControlsView {
         this.refreshContent();
     }
 
-    handleNewElement(element) {
+    handleNewElement(element, refresh = true) {
         this.#controller.model.addObserver(this, element.fullName);
-        this.refreshContent();
+        if (refresh) this.refreshContent();
     }
 
     handleRemovedElement(element) {
@@ -882,6 +902,7 @@ class CircuitUserControlsView {
         staticDiv.append(span);
         span.textContent = 'Add new';
         this.#circuitElementSelect = document.createElement('select');
+        this.#circuitElementSelect.setAttribute('aria-label', 'Element type');
         staticDiv.append(this.#circuitElementSelect);
         const types = ['<select element>', ...CircuitElement.types];
         for (const t of types) {
@@ -889,7 +910,9 @@ class CircuitUserControlsView {
             option.label = t;
             option.value = t;
             this.#circuitElementSelect.add(option);
-        };
+        }
+        // Every new circuit needs at least one load from its CSV.
+        this.#circuitElementSelect.value = 'load';
         const dynamicDiv = document.createElement('div');
         this.#userInputDiv.append(dynamicDiv);
         this.#circuitElementSelect.addEventListener('change', () => {
@@ -960,21 +983,22 @@ class CircuitUserControlsView {
             circuitElementParentNameSelect = this.#getNewCircuitElementParentNameSelect('feeder');
             dynamicDiv.replaceChildren(span1, circuitElementNameElement, span2, circuitElementParentTypeSelect, span3, circuitElementParentNameSelect);
         }
-        // - Error message should disappear when the user clicks on the select or input
+        this.#circuitElementParentTypeSelect = circuitElementParentTypeSelect;
+        this.#circuitElementParentNameSelect = circuitElementParentNameSelect;
+        this.#circuitElementNameElement = circuitElementNameElement;
         if (circuitElementNameElement !== null) {
-            this.#circuitElementNameElement = circuitElementNameElement;
+            circuitElementNameElement.setAttribute('aria-label', circuitElement === 'load' ? 'Meter' : 'Element name');
             this.#circuitElementNameElement.addEventListener('focus', () => {
                 this.modal.setBanner('', ['hidden']);
             });
         }
         if (circuitElementParentTypeSelect !== null) {
-            this.#circuitElementParentTypeSelect = circuitElementParentTypeSelect;
+            circuitElementParentTypeSelect.setAttribute('aria-label', 'Connect to');
             this.#circuitElementParentTypeSelect.addEventListener('focus', () => {
                 this.modal.setBanner('', ['hidden']);
             });
         }
         if (circuitElementParentNameSelect !== null) {
-            this.#circuitElementParentNameSelect = circuitElementParentNameSelect;
             this.#circuitElementParentNameSelect.addEventListener('focus', () => {
                 this.modal.setBanner('', ['hidden']);
             });
@@ -1041,7 +1065,7 @@ class CircuitUserControlsView {
             } else {
                 const childName = this.#circuitElementNameElement.value;
                 if (childName === '<select name>') {
-                    this.modal.setBanner(`Please select a ${circuitElement} name.`, ['caution']);
+                    showProblem(this.#circuitElementNameElement.selectedOptions[0].text, this.#circuitElementNameElement);
                     return;
                 }
                 let parentType = this.#circuitElementParentTypeSelect.value; // - For now, this is always "feeder"
@@ -1054,35 +1078,21 @@ class CircuitUserControlsView {
                     this.modal.setBanner(`Please select a ${parentType} name`, ['caution']);
                     return
                 }
-                let childProps = {
-                    name: childName,
-                    namespace: 'element',
-                    parent: parentName   
-                };
-                if (circuitElement === 'solar') {
-                    childProps.type = 'solar';
-                    childProps.kw = 440;
-                } else if (circuitElement === 'wind') {
-                    childProps.type = 'wind';
-                    childProps.kw = 200;
-                } else if (circuitElement === 'fossil') {
-                    childProps.type = 'fossil';
-                    childProps.kw = 265;
-                } else if (circuitElement === 'battery') {
-                    childProps.type = 'battery';
-                    childProps.kwh = 307;
-                    childProps.kw = 79;
-                }
                 try {
                     if (circuitElement === 'load') {
-                        const load = this.#csvLoadParser.getLoads().filter(load => load.getProperty('name') === childName)[0];
-                        const loadPropsCopy = structuredClone(load.getProperties());
-                        const loadMetaCopy = structuredClone(load.getProperties('meta'));
-                        const loadCopy = new CircuitElement(loadPropsCopy, loadMetaCopy);
-                        loadCopy.setProperty('parent', parentName);
-                        this.#controller.model.addElement(loadCopy);
+                        const meters = this.#remainingMeters().filter(meter =>
+                            childName === '*' || meter.getProperty('name') === childName);
+                        if (!meters.length) throw Error('Choose a meter from the load CSV.');
+                        meters.forEach((meter, i) => {
+                            // The hourly profile is read-only. Copy the editable properties for this feeder.
+                            const load = new CircuitElement({...meter.getProperties(), parent: parentName});
+                            this.#controller.model.addElement(load, i === meters.length - 1);
+                        });
                     } else {
-                        this.#controller.model.addElement(new CircuitElement(childProps));
+                        this.#controller.model.addElement(new CircuitElement({
+                            name: childName, namespace: 'element', type: circuitElement,
+                            parent: parentName, ...starterEquipment[circuitElement]
+                        }));
                     }
                     this.modal.setBanner('', ['hidden']);
                 } catch (e) {
@@ -1105,11 +1115,16 @@ class CircuitUserControlsView {
         button.classList.add('button--modalButton');
         const span = document.createElement('span');
         button.append(span);
+        button.id = 'submit-circuit';
         span.textContent = 'Submit circuit';
         button.addEventListener('click', async (e) => {
             // - Don't let form be submitted
             e.preventDefault();
-            if (!validProjectName() || hasInvalidInput()) return;
+            if (!validProjectName() || hasInvalidInput(document.getElementById('circuitCreator')) || !validateWizardLocation()) return;
+            if (!this.#controller.model.getElements(element => element.getProperty('type') === 'load').length) {
+                showProblem('Add at least one load from the hourly CSV before submitting the circuit.', this.#circuitElementSelect);
+                return;
+            }
             const formData = new FormData();
             const modelNameInput = document.querySelector('input[name="MODEL_DIR"]');
             formData.append('MODEL_DIR', modelNameInput.value.trim());
@@ -1169,24 +1184,30 @@ class CircuitUserControlsView {
             option.value = e.fullName;
             select.add(option);
         }
+        select.setAttribute('aria-label', type === 'feeder' ? 'Feeder' : 'Substation');
+        if (elements.length === 1) select.value = elements[0].fullName;
         return select;
+    }
+
+    #remainingMeters() {
+        const used = new Set(this.#controller.model.getElements().map(element => element.fullName.toLowerCase()));
+        return (this.#csvLoadParser.getLoads() ?? []).filter(load => !used.has(load.fullName.toLowerCase()));
     }
 
     #getNewLoadNameSelect() {
         const select = document.createElement('select');
-        const option = document.createElement('option');
-        option.label = '<select name>';
-        option.value = '<select name>';
-        select.add(option);
-        const loads = this.#csvLoadParser.getLoads();
-        if (loads !== null) {
-            for (const load of loads) {
-                const option = document.createElement('option');
-                option.label = `${load.getProperty('name')}`;
-                option.value = `${load.getProperty('name')}`;
-                select.add(option);
-            }
+        select.setAttribute('aria-label', 'Meter');
+        const loads = this.#remainingMeters();
+        const prompt = !this.#csvLoadParser.getLoads() ? 'Choose a load CSV first'
+            : loads.length ? 'Select meter' : 'No meters remaining';
+        select.add(new Option(prompt, '<select name>'));
+        // An asterisk is not a legal meter ID, so this cannot shadow a real meter.
+        if (loads.length > 1) select.add(new Option(`All remaining meters (${loads.length})`, '*'));
+        for (const load of loads) {
+            const name = load.getProperty('name');
+            select.add(new Option(name, name));
         }
+        if (loads.length === 1) select.value = loads[0].getProperty('name');
         return select;
     }
 }
@@ -1213,6 +1234,9 @@ class CircuitTableView {
         const modal = new Modal();
         modal.divElement.id = 'circuitTableView';
         modal.setTitle('Circuit Builder');
+        const note = document.createElement('p');
+        note.textContent = 'Each meter is modeled as a balanced three-phase load. Service counts determine disconnect costs.';
+        modal.divElement.append(note);
         const substationElements = this.#controller.model.getElements(element => {
             return element.getProperty('type') === 'substation';
         });
@@ -1254,9 +1278,9 @@ class CircuitTableView {
         }
     }
 
-    handleNewElement(element) {
+    handleNewElement(element, refresh = true) {
         this.#controller.model.addObserver(this, element.fullName);
-        this.renderContent();
+        if (refresh) this.renderContent();
     }
 
     handleRemovedElement(element) {
@@ -1288,17 +1312,20 @@ class CircuitTableView {
         circuitElementSpan.textContent = type;
         const errorElement = document.createElement('div');
         const name = element.getProperty('name');
+        button.setAttribute('aria-label', `Remove ${type} ${name}`);
         let circuitElementNameElement;
         if (type === 'load') {
             circuitElementNameElement = document.createElement('span');
             circuitElementNameElement.textContent = name;
         } else {
             circuitElementNameElement = document.createElement('input');
+            circuitElementNameElement.setAttribute('aria-label', `${type} name`);
             const that = this;
             circuitElementNameElement.addEventListener('change', function() {
                 const newName = this.value.trim();
                 try {
                     that.#controller.setProperty(element.fullName, 'name', newName);
+                    button.setAttribute('aria-label', `Remove ${type} ${newName}`);
                     errorElement.textContent = '';
                     errorElement.classList.remove('caution');
                     //that.modal.setBanner('', ['hidden']);
@@ -1315,46 +1342,44 @@ class CircuitTableView {
     }
 
     #getElementPropertiesRows(element) {
-        const doNotDisplayAsProperties = ['namespace', 'name', 'type', 'parent'];
-        const readOnly = ['loadProfile'];
+        const isLoad = element.getProperty('type') === 'load';
+        const labels = {
+            basekv: 'Line voltage (kV)', kw: isLoad ? 'Peak load (kW)' : 'Power (kW)', kwh: 'Energy (kWh)',
+            pf: 'Power factor (lagging)', kvar: 'Reactive power (kvar)',
+            singlePhaseLoadCount: 'Single-phase services', threePhaseLoadCount: 'Three-phase services'
+        };
         const rows = [];
-        const that = this;
-        for (const [key, val] of Object.entries(element.getProperties())) {
-            if (!doNotDisplayAsProperties.includes(key)) {
-                //const button = document.createElement('button');
-                //button.append(getTrashCanSvg());
-                //button.addEventListener('click', () => {
-                //    this.#controller.setProperty(fullName, key, undefined)
-                //});
-                const propertySpan = document.createElement('span'); 
-                propertySpan.textContent = key;
-                const errorElement = document.createElement('div');
-                const valueInput = document.createElement('input');
-                valueInput.value = val;
-                valueInput.addEventListener('change', function() {
+        const properties = {...element.getProperties()};
+        // A saved wizard without a power factor used 660 kvar per load. Make that
+        // assumption editable while retaining it if the user resubmits unchanged.
+        if (isLoad && !('pf' in properties) && !('kvar' in properties)) properties.kvar = 660;
+        for (const [key, val] of Object.entries(properties)) {
+            if (['namespace', 'name', 'type', 'parent', 'loadProfile'].includes(key)) continue;
+            const label = labels[key] ?? key;
+            const detail = document.createElement('div');
+            const input = document.createElement('input');
+            input.setAttribute('aria-label', `${element.getProperty('name')} ${label}`);
+            input.value = val;
+            if (isLoad && key === 'kw') {
+                input.readOnly = true;
+                input.dataset.meter = detail.dataset.meter = element.fullName;
+                input.dataset.property = 'kw';
+                detail.dataset.property = 'loadProfile';
+                detail.textContent = meterSummary(properties.loadProfile);
+            } else {
+                input.inputMode = key.endsWith('Count') ? 'numeric' : 'decimal';
+                input.addEventListener('change', () => {
                     try {
-                        that.#controller.setProperty(element.fullName, key, this.value);
-                        errorElement.textContent = '';
-                        errorElement.classList.remove('caution');
-                        //that.modal.setBanner('', ['hidden']);
-                    } catch (e) {
-                        errorElement.textContent = e.message;
-                        errorElement.classList.add('caution');
-                        //this.value = that.#controller.model.getElement(element.fullName).getProperty(key);
-                        //that.modal.setBanner(e.message, ['caution']);
+                        this.#controller.setProperty(element.fullName, key, input.value.trim());
+                        detail.textContent = '';
+                        detail.classList.remove('caution');
+                    } catch (error) {
+                        detail.textContent = error.message;
+                        detail.classList.add('caution');
                     }
-
                 });
-                if (readOnly.includes(key)) {
-                    valueInput.disabled = true;
-                }
-                if (element.getProperty('type') === 'load' && ['kw', 'loadProfile'].includes(key)) {
-                    valueInput.disabled = true;
-                    valueInput.dataset.meter = element.fullName;
-                    valueInput.dataset.property = key;
-                }
-                rows.push([null, propertySpan, valueInput, errorElement]);
             }
+            rows.push([null, label, input, detail]);
         }
         return rows;
     }

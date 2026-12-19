@@ -8,7 +8,7 @@ export function collectRunInputs(in_data) {
     if (!window.filename || !window.circuitVersion) {
         const target = document.getElementById('wizard').checked ? '#circuitCreator .div--singleButtonDiv button'
             : document.getElementById('upload').checked ? '#upload-file-btn' : '#wizard';
-        showProblem('Upload or submit the circuit in Step 2.', target);
+        showProblem('Upload or submit the circuit in Step 1.', target);
         return;
     }
     const criticalLoads = getTickedCriticalLoads();
@@ -30,12 +30,15 @@ export function collectRunInputs(in_data) {
         showProblem('Preview the partitions before running.', '#previewPartitionsButton');
         return;
     }
+    if (document.getElementById('partitionOverrideReview')) {
+        showProblem('Review any remaining overrides before running.', '#discardPartitionOverrides');
+        return;
+    }
     const form = new FormData(document.getElementById('modelInfoForm'));
     form.append('circuit_version', window.circuitVersion);
     form.append('onEditFlow', window.onEditFlow);
-    const technology = new FormData(document.getElementById('techParamForm'));
-    for (const [name, value] of technology) {
-        form.append(name, value);
+    for (const id of ['backupForm', 'techParamForm']) {
+        for (const [name, value] of new FormData(document.getElementById(id))) form.append(name, value);
     }
     // Specify circuit location. An edited project uses its saved circuit only until a circuit is uploaded or submitted again. After that,
     // window.filename is the new circuit's path in the uploads folder, while the circuitPostCreation field still shows the saved file's name.
@@ -81,9 +84,14 @@ export function collectRunInputs(in_data) {
     // - Append mgQuantity, the count of microgrids of the preview. Load Grouping and Manual have no count of their own to send
     form.append('mgQuantity', methodMakesPreview ? document.getElementById('partitionCount').value || 0 : 0);
 
-    // Rename from the original IDs in one pass. Renaming in place loses an
-    // override when a name is its own ID or two microgrids swap names.
-    const mgParameterOverrides = window.reoptParametersModel.getExportData(PARTITION_PARAMS.mg_name);
+    // Previews and saved studies already use the resolved server names.
+    // Without a preview, manually assigned groups use all project defaults.
+    const mgParameterOverrides = window.reoptParametersModel.getExportData();
+    if (METHODS_THAT_ASSIGN_LOADS.includes(partitionMethodValue) && !window.previewedMicrogrids) {
+        for (const [id, name] of Object.entries(PARTITION_PARAMS.mg_name)) {
+            mgParameterOverrides[name || id] = {reopt_inputs: {}};
+        }
+    }
     form.append('mgParameterOverrides', JSON.stringify(mgParameterOverrides));
 
     // Hourly profiles already travel in the CSV. Keep the editor intact if

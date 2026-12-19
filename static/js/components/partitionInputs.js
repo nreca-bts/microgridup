@@ -1,15 +1,10 @@
 import { showProblem } from './projectForm.js';
+import { getTickedCriticalLoads, manualCoverage } from './partitionChecks.js';
+export { getTickedCriticalLoads };
 
 // - The methods whose microgrids come from a count of microgrids that the circuit offers, and the methods to which the user assigns loads
 export const METHODS_WITH_COUNTS = ['branch', 'bottomUp', 'criticalLoads'];
 export const METHODS_THAT_ASSIGN_LOADS = ['loadGrouping', 'manual'];
-
-/** Return the names of the critical loads that are ticked. The text of a label is the name of its load.
- *
- *  @returns {Array<string>} the ticked critical loads in the order of the list */
-export function getTickedCriticalLoads() {
-    return [...document.querySelectorAll('#criticalLoadsSelect label')].filter(label => label.querySelector('input')?.checked).map(label => label.textContent.trim());
-}
 
 /** Join items with commas and an "and" before the last one. Past the limit, the first items are followed by "and N more".
  *
@@ -125,9 +120,12 @@ function refreshLoadAssignmentDisabledStates() {
     });
 }
 
-/** Build a checkbox multi-select "dropdown" that lets the user assign any number of loads
- *  to a single microgrid. Stays open while checking multiple loads; closes only on click-away
- *  (see the shared document click handler attached the first time a widget is built). */
+function setAssignmentPanel(dropdown, open) {
+    dropdown.querySelector('.multiSelectPanel').hidden = !open;
+    dropdown.querySelector('.multiSelectToggle').setAttribute('aria-expanded', String(open));
+}
+
+/** Keep each assignment list open for multiple selections. Escape or clicking outside closes it. */
 function createLoadMultiSelectDropdown(mgId, loads) {
     const dropdown = document.createElement('div');
     dropdown.classList.add('multiSelectDropdown');
@@ -136,17 +134,27 @@ function createLoadMultiSelectDropdown(mgId, loads) {
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.classList.add('multiSelectToggle');
+    toggle.setAttribute('aria-controls', mgId + '-assignments');
+    toggle.setAttribute('aria-expanded', 'false');
     toggle.textContent = `${mgId} (0 selected) ▾`;
     toggle.addEventListener('click', function(event) {
         event.stopPropagation(); // Prevent the document click-away handler from immediately closing the panel we're opening.
         const opening = panel.hidden;
-        document.querySelectorAll('#loadAssignmentContainer .multiSelectPanel').forEach(p => { p.hidden = true; });
-        panel.hidden = !opening;
+        document.querySelectorAll('#loadAssignmentContainer .multiSelectDropdown').forEach(other => {
+            setAssignmentPanel(other, other === dropdown && opening);
+        });
+    });
+    dropdown.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !panel.hidden) {
+            setAssignmentPanel(dropdown, false);
+            toggle.focus();
+        }
     });
     dropdown.appendChild(toggle);
 
     const panel = document.createElement('div');
     panel.classList.add('multiSelectPanel');
+    panel.id = mgId + '-assignments';
     panel.hidden = true;
     for (let i = 0; i < loads.length; i++) {
         const label = document.createElement('label');
@@ -172,7 +180,7 @@ function createLoadMultiSelectDropdown(mgId, loads) {
         document.addEventListener('click', function(event) {
             document.querySelectorAll('#loadAssignmentContainer .multiSelectDropdown').forEach(otherDropdown => {
                 if (!otherDropdown.contains(event.target)) {
-                    otherDropdown.querySelector('.multiSelectPanel').hidden = true;
+                    setAssignmentPanel(otherDropdown, false);
                 }
             });
         });
@@ -239,13 +247,15 @@ function attachManualPartitioningEventHandler(hasCycle, forgetPreviewedMicrogrid
     // Manual partitioning dynamic dropdown creation.
     document.getElementById('makeManuallyPartitioningContainerButton').addEventListener('click', async function() {
         if (window.circuitIsSpecified === false) {
-            showProblem('Submit the circuit in Step 2 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
+            showProblem('Submit the circuit in Step 1 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
             return;
         }
         const selectedPartitioningMethod = document.getElementById('partitionMethod').value;
         if (selectedPartitioningMethod === 'loadGrouping') {
             // - A closed loop comes back as an error that names the bus where the loop closes
+            const revision = window.circuitRevision;
             const cycleDetected = await hasCycle();
+            if (window.circuitRevision !== revision || document.getElementById('partitionMethod').value !== selectedPartitioningMethod) return;
             if (cycleDetected) {
                 showProblem(cycleDetected, '#partitionMethod');
                 return;
@@ -259,11 +269,6 @@ function attachManualPartitioningEventHandler(hasCycle, forgetPreviewedMicrogrid
         }
         // - Go starts the assignments anew, so a preview of the old ones goes
         forgetPreviewedMicrogrids();
-        const mgs = {};
-        for (let i = 0; i < numMgs; i++) {
-            mgs[`mg${i}`] = {};
-        }
-        window.createReoptParametersMVC(mgs);
         const usedUpload = window.circuitModel.getElements().length == 0;
         const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
         document.getElementById('partitioningTextInput')?.remove();
@@ -285,7 +290,7 @@ function attachManualPartitioningEventHandler(hasCycle, forgetPreviewedMicrogrid
         const loadAssignmentContainer = document.getElementById('loadAssignmentContainer');
         if (window.loadsList.length > 0) {
             loadAssignmentContainer.innerHTML = '';
-            window.loadAssignmentState = {};
+            window.loadAssignmentState = Object.create(null);
             window.loadsList.forEach(loadName => { window.loadAssignmentState[loadName] = null; });
             for (let idx = 0; idx < numMgs; idx++) {
                 loadAssignmentContainer.appendChild(createLoadMultiSelectDropdown(`mg${idx}`, window.loadsList));
@@ -294,6 +299,12 @@ function attachManualPartitioningEventHandler(hasCycle, forgetPreviewedMicrogrid
         }
         manualPartitioningContainer.style.display = 'block';
         manualPartitioningContainer.dataset.quantity = numMgs;
+        const coverage = document.createElement('p');
+        coverage.id = 'manualCoverage';
+        coverage.setAttribute('role', 'status');
+        partitioningTextInputContainer.append(coverage);
+        updateManualCoverage();
+        document.dispatchEvent(new Event('partitionschanged'));
     });
     document.getElementById('mgQuantity').addEventListener('keydown', function(e) {
         if (e.key === 'Enter') {
@@ -308,6 +319,7 @@ function attachPartitioningSelectEventHandler(refreshPartitionCounts, forgetPrev
     document.getElementById('partitionMethod').addEventListener('change', function() {
         // - A preview shows the microgrids of one method, so it is forgotten when the method changes
         forgetPreviewedMicrogrids();
+        if (!this.value && !window.onEditFlow && window.circuitIsSpecified) this.value = 'criticalLoads';
         const method = this.value;
         const assignsLoads = METHODS_THAT_ASSIGN_LOADS.includes(method);
         const wizard = assignsLoads && window.circuitModel.getElements().length > 0;
@@ -321,6 +333,17 @@ function attachPartitioningSelectEventHandler(refreshPartitionCounts, forgetPrev
         document.getElementById('partitionCountForm').classList.toggle('partitionCountHidden', !METHODS_WITH_COUNTS.includes(method));
         refreshPartitionCounts();
     });
+}
+
+export function updateManualCoverage() {
+    const note = document.getElementById('manualCoverage');
+    if (!note) return;
+    const method = document.getElementById('partitionMethod').value;
+    const {total, assigned, missing} = manualCoverage(getTickedCriticalLoads(), window.loadAssignmentState);
+    const message = method === 'manual'
+        ? `${assigned} of ${total} critical loads assigned.` + (missing.length ? ' Still needed: ' + listWithAnd(missing) + '.' : '')
+        : 'Load Grouping also includes loads behind each switch.';
+    note.textContent = message + (window.previewedMicrogrids ? '' : ' Preview to check boundaries and enable overrides.');
 }
 
 /** Collect what the user assigned and typed for Load Grouping or Manual, as the PARTITION_PARAMS that Preview and Run Project post, so that a
@@ -359,6 +382,13 @@ export function collectPartitionParams() {
     if (Object.keys(PARTITION_PARAMS.pairings).length === 1 && PARTITION_PARAMS.pairings.None) {
         showProblem('At least one load should be placed in a microgrid. Please return to step 3.', '.multiSelectToggle');
         return null;
+    }
+    if (document.getElementById('partitionMethod').value === 'manual') {
+        const {missing} = manualCoverage(getTickedCriticalLoads(), window.loadAssignmentState);
+        if (missing.length) {
+            showProblem('Assign all critical loads. Still needed: ' + listWithAnd(missing) + '.', '.multiSelectToggle');
+            return null;
+        }
     }
     // Add all text inputs to PARTITION_PARAMS object.
     const mgNames = new Set();

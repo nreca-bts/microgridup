@@ -286,9 +286,8 @@ File Formats</th>
 <tbody>
 <tr class="odd">
 <td>Meter Data for Base</td>
-<td>One year of 15-minute AMI data</td>
-<td>One year of monthly energy consumption per building and SCADA load
-profiles for individual feeders</td>
+<td>One year of AMI data aggregated to hourly averages</td>
+<td>8,760 hourly kW readings or estimates for each circuit load</td>
 <td>.csv</td>
 </tr>
 <tr class="even">
@@ -297,25 +296,25 @@ profiles for individual feeders</td>
 Cymedist model</td>
 <td>Substation and feeder data to manually construct a circuit
 model</td>
-<td>.dss</td>
+<td>.dss or .zip</td>
 </tr>
 <tr class="odd">
 <td>GIS</td>
-<td>Shapefile</td>
-<td>GIS coordinates for loads</td>
-<td>.kml, .shp, etc.</td>
+<td>Geographic bus coordinates in the circuit</td>
+<td>Site latitude and longitude</td>
+<td>Circuit or form fields</td>
 </tr>
 <tr class="even">
 <td>Cost of Power</td>
 <td>Full rate schedule</td>
-<td>Energy (kWh) and demand (kW) charges</td>
-<td>.csv</td>
+<td>Energy ($/kWh) and monthly demand ($/kW) charges</td>
+<td>Form fields or URDB JSON</td>
 </tr>
 <tr class="odd">
 <td>Resilience Requirements</td>
 <td>Specific resilience targets in numbers like SAIDI</td>
-<td>Critical loads identified</td>
-<td>.csv</td>
+<td>Critical loads and required backup hours</td>
+<td>Form fields</td>
 </tr>
 <tr class="even">
 <td>Outage Statistics</td>
@@ -457,270 +456,175 @@ From the Home screen you can:
 
 ### Creating a New Project
 
-#### Step 1: Input project information
+On the Home screen, click **+ New Project**. For a quick test, click
+**Load Lehigh test files**. MicrogridUP loads the hourly readings and
+circuit, selects eight critical loads and previews one microgrid.
+Review the settings in Steps 4 and 5 before clicking **Run Project**.
 
-1.  On the Home screen, click **+ New Project**.
+The walkthrough video uses ten critical loads and compares two manual
+layouts. To reproduce that study, follow the settings in the
+[transcript](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt).
+The video shows the circuit controls in Step 2. They are now in Step 1.
+For the video's standby comparison, choose **Each microgrid** and
+10,000 gallons in Step 4. That gives the four-island design four times
+the fuel inventory of the single-island design.
 
-    To try a complete set of inputs, click **Load Lehigh test files**.
-    This fills in a year of load data and the matching OpenDSS circuit,
-    selects the example critical loads and previews one microgrid.
-    Review the inputs and click **Run Project** when ready.
+#### Step 1. Site and data
 
-> Many of the fields in a new project have default values, but these can
-> be changed.
+1. Enter a unique project name using lowercase letters, digits and hyphens.
+2. Choose a load CSV with one column per meter and 8,760 hourly kW
+   readings per column. Check the load year. New projects suggest the
+   most recent complete nonleap year. Open **Load growth and additional
+   profiles** to adjust demand. See the
+   [CSV formats and examples](https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md).
+3. Supply a circuit using one of the options below. Check the meter
+   counts after submitting. Each circuit load needs a matching profile,
+   including loads outside the proposed microgrids.
 
-<img src="./media/image6.png"/>
+**Upload circuit from file**
 
-2.  Enter a **Project Name**. This name will be used to identify this
-    project on the Home screen.
+Choose an OpenDSS file (.dss) or a ZIP containing the circuit and every
+file it reads. If there are several .dss files, name the entry point
+`master.dss`. Include existing generation and storage. If the circuit
+lacks geographic coordinates, enter latitude and longitude in decimal
+degrees. Click **Upload** and review any import notes. The circuit must
+contain at least one load.
 
-3.  Complete the rest of the fields in the Step 1 section.
+**Build circuit manually**
 
-    **Note:** The **Load Data** file must be a CSV file with one load
-    per column. The top row must contain the load name, and the next
-    8,760 rows contain hourly load data in kW. Each load described in
-    the circuit definition (.dss) file in the next step must have a
-    corresponding column in the Load Data file and the names must match
-    exactly.
+1. Enter the site's latitude and longitude in decimal degrees. Use a
+   location inside the site, such as the substation, to estimate solar
+   and wind resources.
+2. Check the substation voltage (initially 2.4 kV). The example feeder
+   has 10 kW of solar, 5 kW of wind, a 10 kW generator and a 5 kW / 20 kWh
+   battery. Edit or remove these assets to match the equipment already
+   installed at your site.
+3. Under **Add new**, choose **load**, select a meter from the CSV and
+   choose the feeder that serves it. A single feeder is preselected.
+   Choose **All remaining meters** to assign the rest together. Click
+   **Add Element**.
+4. Check peak kW, power factor and service counts for each meter. New
+   loads start at 0.95 lagging power factor with one three-phase service.
+   Older projects may show a fixed 660 kvar instead. Service counts
+   determine disconnect costs.
+5. Click **Submit circuit**. If you change the circuit, its coordinates
+   or the circuit source, resubmit or upload it and check the critical
+   loads and outage location again.
 
-    **Outage Location(s)** shows **Please submit circuit** for now. It
-    has nothing to choose from until a circuit is uploaded or submitted
-    in [Step 2](#step-2-specify-existing-circuit).
-
-> **Tip**: Hover over a field label for more information about that
-> field. For detailed information, see Table 1 in the [Microgrid
-> Specifications](#microgrid-specifications) section of Appendix A.
-
-#### Step 2: Specify existing circuit
-
-In this step, you will characterize the distribution system and
-designate any critical loads.
-
-MicrogridUP uses OpenDSS to model the distribution system so a .dss file
-is required. This file can have varying levels of detail, depending on
-the type of analysis to be done. The most basic level shows the
-substation and feeders, along with transformers, regulators, switches
-and loads. A more detailed model might include individual
-buildings/loads and downstream distribution system elements. Any
-distributed energy resources (solar, prime generators, combined heat and
-power (CHP) generators, energy storage systems) to be used in the
-microgrid also need to be included in the .dss file.
-
-To add a circuit file to MicrogridUP, you can either upload an existing
-.dss file or generate a file by manually specifying the elements and
-values in the circuit. To gain familiarity with the software, we
-recommend manually building a simplified circuit file with a single
-substation and feeder.
-
-In the video, skip to
-[building a circuit with the wizard (1:11)](https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630#t=71)
-or [uploading a circuit and selecting critical loads (1:40)](https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630#t=100).
-
-**Note**: Whether a .dss file is imported or manually generated, each
-load described in the file must have a corresponding column in the Load
-Data file (from [Step 1: Input project
-information](#step-1-input-project-information)) and the names must
-match exactly.
-
-**To upload a circuit file:**
-
-1.  Under Step 2, click **Upload circuit from file**.
-
-2.  Click **Choose File**, then browse to the .dss file location and
-    select it.
-
-    When selecting a .dss file, consider the following:
-
-- Make sure any Windmil/Cymdist model used to generate the file is
-  complete and without errors or the translation will fail.
-
-- gen_bus in the .dss file must have loads directly attached, otherwise
-  the bus will not have a KV rating in the .dss tree structure and
-  consequently MicrogridUP will fail to run.
-
-- If existing distributed generation is included, you must specify
-  whether the load values include the distributed generation, or whether
-  it is accounted separately.
-
-3.  Click **Upload**.
-
-    The circuit must contain at least one load. If it has none,
-    MicrogridUP shows an error and keeps the circuit that was uploaded
-    before.
-
-4.  After successfully uploading the circuit file, select all critical
-    loads from the list below the Circuit Definition dialog. **Critical
-    loads** are loads which must be powered during outages or other
-    resiliency events.
-
-<img src="./media/image7.png"/>
-
-**To Build a Circuit Manually:**
-
-1.  Under Step 2, click **Build circuit manually**.
-
-2.  In the Circuit Builder, specify a **Latitude** and **Longitude**.
-    These will be used to calculate the available wind and solar
-    resources. Please choose a lat/long pair inside the boundaries of
-    the circuit being modeled, such as the location of the substation.
-
-3.  When the Circuit Builder opens, it is populated with sample
-    elements. You can edit or delete these, or add additional elements.
-
-    1.  To create an element, click **Add Element**. Complete the fields
-        to describe the element, then click **Add Element** again.
-
-    2.  To edit an existing element, give it a new name or change its
-        other values.
-
-    3.  To delete an element, click the red Trash icon next to it.
-
-4.  When you have finished configuring the circuit, click **Submit
-    circuit**.
-
-    The circuit must contain at least one load. If it has none,
-    MicrogridUP shows an error and does not submit the circuit.
-
-5.  After successfully submitting the circuit, select all critical loads
-    from the list below the Circuit Builder dialog. **Critical loads**
-    are loads which must be powered during outages or other resiliency
-    events.
-
-The Circuit Builder assumes three-phase service at each substation's
+The Circuit Builder models balanced three-phase loads at the substation's
 line-to-line voltage. Each feeder is 1,333 ft long and uses the
 [OpenDSS default line impedance](https://opendss.epri.com/Line.html)
-per 1,000 ft. Each load starts with a fixed 660 kvar rating. Check bus
-voltages and delivered power before relying on results. A converged
-solution can still serve much less than the specified kW at low voltage.
-Upload a circuit file if these assumptions do not match your system.
+per 1,000 ft. Check bus voltages and delivered power. A converged solution
+can still serve much less than the specified kW at low voltage. Upload
+a circuit if these assumptions do not match your system.
 
-For older manually built projects, reopen the Circuit Builder and
-resubmit the circuit to regenerate the feeder units and voltage bases.
-Existing files do not change automatically.
+To update feeder units and voltage bases in an older wizard project,
+open the Circuit Builder and resubmit the circuit. Check the coordinates
+before resubmitting if they were estimated from the first bus.
 
-<img src="./media/image8.png"/>
+#### Step 2. Backup requirements
 
-**To choose an outage location**
+Select at least one meter to keep powered during an outage. Use **Find
+a meter** to filter the list. Set the outage duration in whole hours
+from 1 through 8,760. The default is 48 hours.
 
-Once the circuit is uploaded or submitted, the **Outage Location(s)**
-dropdown in the Resilience section of Step 1 lists the first line on
-each path out of the substation. For a circuit built manually, these
-are its feeders.
+Check the coincident peak and energy for the selected meters. This
+estimate includes load growth and excludes any additional load profile.
+REopt sizes each microgrid for one outage around that island's own
+critical peak. Check the Overview results for other start times.
 
-1.  Choose a line to simulate an outage on that line. The Control tab
-    of the results shows how the microgrids perform during the outage.
+Open **Control simulation and historical outages** for two optional tests.
 
-2.  To simulate an outage on other lines, or on several lines at once,
-    choose **Other lines...** and type the line names, separated by
-    commas.
+- To test all islands together around the combined critical peak, choose
+  a line under **Outage Location(s)**. The list shows the first line on
+  each path from the substation. Choose **Other lines...** to enter
+  comma-separated line names. **None (no outage simulation)** skips
+  Control. Sizing still uses the specified duration.
+- Upload an outage history CSV to [replay recorded
+  interruptions](#historical-outage-replay) against the proposed design.
 
-3.  To skip the control simulation, leave the dropdown on **None (no
-    outage simulation)**.
+#### Step 3. Microgrids
 
-The dropdown shows **Please submit circuit** whenever no circuit is
-submitted. That is the case before the first upload or **Submit
-circuit**, and again after each of the following changes, which also
-empty the critical loads list.
+New projects start with **Critical Loads**, which groups critical meters
+by working upstream. **Bottom-Up** starts at feeder ends. **Branch**
+divides the circuit at a branching bus.
 
-- Switching between **Upload circuit from file** and **Build circuit
-  manually**.
+These three methods require a preview. Choose an available count and
+click **Preview partitions**. A single available count is preselected.
+For **Critical Loads** on a new project, a single verified count also
+starts the preview automatically. Changing the circuit, critical loads,
+method or count requires a new preview.
 
-- Choosing another circuit file or clicking **Remove File**.
+For **Manual** or **Load Grouping**, enter a count, click **Go** and
+assign at least one load to each group.
 
-- Changing anything in the Circuit Builder, including its **Latitude**
-  and **Longitude**.
+- **Manual** uses your explicit assignments. Assign every critical load
+  and specify the existing generation for each island.
+- **Load Grouping** includes all loads behind the selected switches.
+  If you leave critical loads unassigned, preview to verify coverage.
 
-Upload the file or submit the circuit again to continue.
+For uploaded circuits you can specify the generation bus and isolation
+switch for each group. The wizard chooses these automatically. Preview
+the groups to check boundaries and enable overrides in Step 5.
 
-#### Step 3: Partition circuit into microgrids
+The preview includes $250,000 per island for design, controls and the
+SCADA switch, plus meters and relays for all assigned loads. This
+subtotal excludes generation and storage. Adjust disconnect costs in
+Step 4.
 
-In this step, you can explore different methods for partitioning your
-circuit into microgrids and choose one that best fits your environment.
+#### Step 4. Equipment and economics
 
-1.  Under Step 3, select a **Microgrid Definition Method**.
+Select the equipment MicrogridUP may add. New projects allow solar,
+batteries and standby generators. Enable wind if appropriate. Check
+installation costs and capacity limits. Expand each technology's
+settings to adjust minimum sizes, battery reserve and replacement,
+generator operation or depreciation.
 
-    <img src="./media/image9.png"/>
+**Set the fuel budget.** Under **Generator fuel**, enter the usable
+gallons and delivered price per gallon. The limit covers existing and
+new generators. The default is 12,000 gallons for the whole site at
+$3 per gallon. Replace these estimates with site data.
 
-    For more information about each of these methods, see the tooltips
-    beside each method.
+- **Whole site** reserves individual tank limits first, then divides
+  the remaining gallons equally among the other islands. Four islands
+  get 3,000 gallons each by default. If one has a 6,000-gallon tank
+  limit, the other three get 2,000 gallons each. The sum of the tank
+  limits cannot exceed the site total. If every island has an override,
+  any unassigned fuel stays unused.
+- **Each microgrid** applies the entered gallons to each island unless
+  overridden. Older studies with per-microgrid limits retain this mode.
+  Check the total when comparing different numbers of islands.
 
-    **Note**: Increasing the number of microgrids in the project
-    increases processing time.
+Once the layout is known, switching between **Whole site** and **Each
+microgrid** converts the displayed gallons to preserve the current
+allocation. Review the total after any change. To enter a tank limit
+after previewing, click **Edit tank limits by microgrid**. A blank
+field uses the automatic allocation shown. Enter zero for a location
+with no usable fuel.
 
-2.  Click **Preview partitions** to see the number and locations of the
-    microgrids that will be modeled using the specified method.
+**Check rates and financing.** Enter energy and monthly demand charges,
+or open **Custom tariff and curtailment** to supply a URDB rate. Check
+export terms separately. New projects assume no exports or investment
+tax credits. Enter percentages as displayed, e.g. 8.3 for an 8.3%
+discount rate or 30 for a 30% investment tax credit. See [Microgrid
+Specifications](#microgrid-specifications) for the other defaults.
 
-    The **Branch**, **Bottom-Up** and **Critical Loads** methods need a
-    preview before **Run Project**, and the project runs with exactly
-    the microgrids on the preview map. MicrogridUP removes the preview
-    when you change the critical loads, the method, the number of
-    microgrids or the circuit. **Run Project** then asks you to preview
-    the partitions again.
+#### Step 5. Review and run
 
-    A preview needs at least one critical load, whatever the method.
-    Without one, MicrogridUP shows an error instead of a map. It does
-    the same if a method makes no microgrids.
-
-#### Step 4: Select technologies to be used in microgrids
-
-Next select the types of energy and/or storage technologies to be used.
-
-1.  Under Step 4, select one or more technologies.
-
-    <img src="./media/image10.png"/>
-
-> As you select each box, additional fields for that option are
-> displayed with default values. For detailed information, see Table 2
-> in the [Microgrid Specifications](#microgrid-specifications) section
-> of Appendix A.
-
-2.  If necessary, change the default values for each technology.
-
-#### Step 5 (Optional): Override technology parameters per-microgrid
-
-By default, the values specified in Step 4 (for example, available fuel)
-are applied globally to all microgrids. In this step, you can override
-these global values for some parameters and assign different values to
-different microgrids if desired.
-
-For example, if you want to restrict generation options in a given
-location (e.g., no wind near flight facilities but allowed at other
-locations) that can be done in this input.
-
-1.  Under Step 5, select the microgrid you want to modify.
-
-2.  To modify the value for a parameter:
-
-    1.  Click the green + icon.
-
-    2.  Select the parameter you want to modify from the list.
-
-    3.  Enter the new value for the parameter.
-
-> **Tip**: For parameter descriptions, hover over a field label in Step
-> 4.
-
-3.  Repeat these steps for each parameter on each microgrid you want to
-    override.
-
-    You can override values for all of the available parameters on
-    **each** microgrid. If you don’t specify a value here, the microgrid
-    will continue to use the default value for that parameter specified
-    in Step 4.
-
-    The overrides belong to the microgrids of the current preview. When
-    MicrogridUP removes the preview, as described in Step 3, it removes
-    their overrides too.
-
-4.  After entering values for all desired parameters, click **Run
-    project** to start processing.
-
-    MicrogridUP will display a status screen with the progress of the
-    modeling process. This screen will refresh automatically to show the
-    most recent data. Once the run is complete (which may take 30
-    minutes to several hours), the results will be displayed
-    automatically. For more information on these results, see
-    [Outputs](#outputs).
+1. Review the outage tests, cost subtotal, equipment, fuel allocation,
+   rates and overrides. Use the button beside **Run Project** to go to
+   the first incomplete step.
+2. For an exception such as a different installed cost, open
+   **Per-microgrid overrides**, select the island, click **+**,
+   select the parameter and enter its value. Review the project
+   summary for all active overrides, including tank limits from Step 4.
+3. If you preview again, overrides follow islands with the same circuit,
+   loads, switch, generation bus and existing equipment. Review any
+   unmatched settings. Re-enter those you want to keep on the new
+   islands before clicking **Discard unmatched overrides**.
+4. Open **Simulation settings** if you need to change the interconnection
+   analysis length or REopt time limit. Click **Run Project** when
+   ready. The status page refreshes until the [results](#outputs) open.
 
 ## Outputs
 
@@ -915,14 +819,17 @@ on the comparison.
 Two optional comparisons are separate from the island results.
 
 - **mgCentral** pools the assigned meters and existing equipment when two
-  or more islands share the same REopt settings. It uses the first island's
-  location, one set of capacity and fuel limits, and an outage around the
-  combined critical peak. Each island's own peak may occur at a different
-  time. This sizing run excludes switching design, distribution upgrades and
+  or more islands share compatible REopt settings. It uses the first
+  island's location, one set of capacity limits and an outage around the
+  combined critical peak. For a whole-site fuel budget, it combines the
+  allocated gallons even if the tank limits differ. With **Each
+  microgrid**, it uses one island's limit and requires matching limits.
+  This sizing run excludes switching design, distribution upgrades and
   power flow. Evaluate those by creating an explicit single-island project.
 - **mgEconomic** uses the full site, including unassigned meters, without
-  an outage requirement. It uses the project-wide technology choices and
-  equipment limits. It estimates economic potential only.
+  an outage requirement. It uses project-wide technology choices and
+  equipment limits. With a whole-site budget it uses the combined fuel
+  allocations. It estimates economic potential only.
 
 REopt treats storage as new. The Overview credits existing storage only up
 to the selected power and energy ratings. This accounting adjustment does
@@ -978,14 +885,9 @@ user.
 
 ## Appendix A: Descriptions of Input Data Requirements
 
-Appendix A provides additional information on MicrogridUP’s input data
-requirements, default values (where relevant), definitions, and usage or
-purpose of different data inputs. MicrogridUP includes techno-economic
-analyses from the National Renewable Energy Laboratory’s Renewable
-Energy Optimization Tool (REopt®), available from:
-<https://reopt.nrel.gov/>. Because of this overlap, we provide links to
-the REopt Web Tool User Manual for additional information on certain
-inputs.
+This appendix describes the inputs to MicrogridUP. For more detail on
+the techno-economic analysis, see the
+[REopt Web Tool User Manual](https://reopt.nrel.gov/tool/reopt-user-manual.pdf).
 
 ### User Goals 
 
@@ -1070,8 +972,9 @@ inputs.
 
 ### Metering Data
 
-- Description: At least one year of historical load data for both
-  electricity and gas consumption.
+- Description: One year of hourly electric demand in kW per meter.
+  Match each meter to a circuit load using the
+  [load CSV format](https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md).
 
 - Use: Historical load data is used to simulate system performance in
   both the economic optimization and power-flow modeling parts of
@@ -1140,20 +1043,14 @@ inputs.
 
 ### Microgrid Specifications
 
-The microgrid is specified in two steps. First, it is segmented by
-specifying a “FAULTED_LINE” variable to be a switch that can disconnect
-a subset of the distribution system circuit from all voltage sources.
-Second, any loads that are “downstream” of the microgrid isolation
-switch and included in the critical load file are added to the microgrid
-specification, which is in turn added to the .dss model file.
+Each island has a set of loads, an isolation switch, a generation bus
+and any existing equipment. The optional fault in Step 2 tests the
+design. Step 3 sets the island boundaries.
 
-The user interface allows the user to specify design options for each
-microgrid, as well as economic conditions used in the financial
-analysis. Table 1 shows the software’s default values and descriptions
-in Step 1 of the interface. Table 2 shows the default values and
-descriptions for Step 4.
+These defaults apply to new projects. Review saved settings when
+editing an older project. Step 5 overrides apply to individual islands.
 
-**Table 1. Fields Used in Step 1 of the MicrogridUP Interface**
+**Table 1. Project, backup, rate and simulation settings**
 
 <table>
 <colgroup>
@@ -1172,124 +1069,49 @@ descriptions for Step 4.
 <tr class="odd">
 <td><strong>Project Name</strong></td>
 <td>(blank)</td>
-<td>Project names must be entirely lowercase.</td>
+<td>Use a unique name with lowercase letters, digits and hyphens.</td>
 </tr>
 <tr class="even">
-<td><strong>Interconn. Time Steps (hours)</strong></td>
-<td>480.0</td>
-<td><p>Defines the length of the interconnection analysis.</p>
-<p>Example – if time steps are 15 minutes, 480 would define a five-day
-analysis.</p></td>
+<td><strong>Load Data (.csv)</strong></td>
+<td>(none)</td>
+<td>One year of hourly kW by meter. See the
+<a href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">load CSV format</a>.</td>
 </tr>
 <tr class="odd">
+<td><strong>Load year</strong></td>
+<td>Last complete nonleap year</td>
+<td>Choose the calendar year represented by the 8,760 readings.</td>
+</tr>
+<tr class="even">
 <td><strong>Description</strong></td>
 <td>(blank)</td>
 <td>Include an optional description of the project. Max 140
 characters.</td>
 </tr>
-<tr class="even">
-<td><strong>Energy Cost ($/kWh)</strong></td>
-<td>0.12</td>
-<td>Energy charge per kWh.</td>
-</tr>
 <tr class="odd">
-<td><strong>Exported Power Cost ($/kWh)</strong></td>
-<td>0.034</td>
-<td>The price the grid operator pays for power exported by the
-microgrid, i.e. generation beyond the site load. It applies whether the
-tariff comes from Energy Cost and Demand Cost or from a Custom URDB Rate,
-and it is ignored when DG Can Export is No, which curtails the excess
-generation instead. A value of 0 leaves export allowed but unpaid, so the
-optimizer will not size generation for it.</td>
+<td><strong>Global Load Growth (%)</strong></td>
+<td>0</td>
+<td>Percentage increase applied to all hourly readings.</td>
 </tr>
 <tr class="even">
-<td><strong>Demand Cost ($/kW)</strong></td>
-<td>20</td>
-<td>Demand rate per kW.</td>
-</tr>
-<tr class="odd">
-<td><strong>DG Can Curtail</strong></td>
-<td>Yes</td>
-<td>Allows for excess distributed generation to be automatically
-curtailed.</td>
-</tr>
-<tr class="even">
-<td><strong>DG Can Export</strong></td>
-<td>Yes</td>
-<td>Allows for excess distributed generation to be sold back to the
-grid.</td>
-</tr>
-<tr class="odd">
-<td><strong>Use URDB Rate? (removed)</strong></td>
-<td>No</td>
-<td>The electricity rate can be selected from a list of rates available
-in the location entered. The rates are downloaded from the <a
-href="http://en.openei.org/wiki/Utility_Rate_Database"><u>Utility Rate
-Database (URDB)</u></a>. If available, the most common rates are listed
-at the top of the list. Due to data limitations in some parts of the
-country, the full list of rates includes rates available within 25 miles
-of the location specified. <strong>This value, or a custom annual,
-monthly or detailed rate, is required.</strong> Utility rates that are
-not in URDB can only be modeled as custom rates. For more information,
-please see the <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
-</tr>
-<tr class="even">
-<td><strong>URDB Label (removed)</strong></td>
-<td>5b75cfe95457a3454faf0aea</td>
-<td>If you want to use a URDB rate that isn’t available in the dropdown
-list for your selected location, you can enter a URDB label that
-corresponds to an unlisted rate. This label can be found in the URL for
-the URDB rate on the Open EI website. For example, the label for the
-rate found at the URL <a
-href="https://openei.org/apps/IURDB/rate/view/5e6134175457a3cf56019407"><u>https://openei.org/apps/IURDB/rate/view/5e6134175457a3cf56019407</u></a>would
-be entered as just the label 5e6134175457a3cf56019407.</td>
-</tr>
-<tr class="odd">
-<td><strong>Custom URDB Rate (JSON format)</strong></td>
+<td><strong>Specific Load Growth (JSON format)</strong></td>
 <td>(none)</td>
-<td>Optional. Paste a utility rate in the <a
-href="https://openei.org/services/doc/rest/util_rates/?version=7"><u>URDB
-JSON format</u></a> to model a rate that is not in the URDB. When this
-field is set, it is sent to REopt as a urdb_response and takes precedence
-over Energy Cost and Demand Cost. The easiest way to generate a custom rate
-is to go to the <a href="https://reopt.nlr.gov/tool/custom_tariffs">REopt tariff builder</a>,
-build the rate, and download the JSON file. The keys energyratestructure,
-energyweekdayschedule, and energyweekendschedule are required. Demand charges,
-tiers, and fixed charges are optional. Rate periods are zero-indexed. See the <a
-href="https://natlabrockies.github.io/REopt.jl/dev/reopt/inputs/#ElectricTariff"><u>REopt.jl
-ElectricTariff inputs</u></a> for the full list of recognized keys.</td>
+<td>Additional growth by exact CSV meter name. For example,
+<code>{"004": 10}</code> increases meter 004 by 10% after global growth.</td>
 </tr>
 <tr class="odd">
-<td><strong>Load Data (.csv)</strong></td>
-<td>(none)</td>
-<td>Please upload a .csv file representing the hourly load shape. See <a
-href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md</a>
-for formatting details.</td>
-</tr>
-<tr class="even">
-<td><strong>Analysis Period (years)</strong></td>
-<td>25</td>
-<td><p>The financial life of the project in years. Salvage value is not
-considered. Units: years. <strong>This value is not
-required.</strong> </p>
-<p>Note for energy storage: 25-year project life, with 10-year battery
-life, replaced once. For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></p></td>
-</tr>
-<tr class="odd">
-<td><strong>Year</strong></td>
-<td>2017</td>
-<td>Baseline year of data collection.</td>
+<td><strong>Outage Duration (hours)</strong></td>
+<td>48</td>
+<td>Enter 1 to 8,760 whole hours. Each microgrid must sustain its critical
+load during one outage around its own critical peak. Check the Overview
+for coverage at other start hours.</td>
 </tr>
 <tr class="even">
 <td><strong>Outage Location(s)</strong></td>
 <td>None (no outage simulation)</td>
 <td><p>The line or lines in the circuit where the outage of the control
 simulation takes place. The dropdown shows <strong>Please submit
-circuit</strong> until a circuit is uploaded or submitted in Step 2. It
+circuit</strong> until a circuit is uploaded or submitted in Step 1. It
 then lists the first line on each path out of the substation, because
 an outage on such a line cuts everything behind it off from the grid.
 For a circuit built manually, these lines are its feeders.</p>
@@ -1302,28 +1124,87 @@ control simulation. The microgrids are still sized to sustain the
 critical load for the Outage Duration.</p></td>
 </tr>
 <tr class="odd">
-<td><strong>Outage Duration (hours)</strong></td>
-<td>48</td>
-<td>The number of hours the electric outage lasts. The system will be
-sized to minimize the lifecycle cost of energy, with the additional
-requirement that it must also sustain the critical load during the
-outage period specified. <br />
-<br />
-<strong>This input is required to complete the optimization for energy
-resilience. Enter a whole number of hours from 1 through 8,760.
-The sizing run enforces one outage around the island’s critical peak.
-Check the Overview tab for coverage at other start hours.</strong> <br />
-<br />
-For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td><strong>Outage history (.csv)</strong></td>
+<td>(none)</td>
+<td>Optional historical replay. See the
+<a href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">outage CSV format</a>.</td>
 </tr>
 <tr class="even">
-<td><strong>Historical Outage Data (.csv)</strong></td>
+<td><strong>Value of lost load ($/kWh)</strong></td>
+<td>1</td>
+<td>Specify the value of lost load during a power outage in $/kWh.</td>
+</tr>
+<tr class="odd">
+<td><strong>Energy price ($/kWh)</strong></td>
+<td>0.12</td>
+<td>Energy charge per kWh.</td>
+</tr>
+<tr class="even">
+<td><strong>Demand charge ($/kW-month)</strong></td>
+<td>20</td>
+<td>Monthly demand charge per kW.</td>
+</tr>
+<tr class="odd">
+<td><strong>Allow exports?</strong></td>
+<td>No</td>
+<td>Enable only if the site can export to the grid.</td>
+</tr>
+<tr class="even">
+<td><strong>Export credit ($/kWh)</strong></td>
+<td>0.034</td>
+<td>Payment per kWh exported. Applies only when export is enabled, including
+with a custom tariff. A price of zero allows unpaid exports.</td>
+</tr>
+<tr class="odd">
+<td><strong>Allow curtailment?</strong></td>
+<td>Yes</td>
+<td>Allows for excess distributed generation to be automatically
+curtailed.</td>
+</tr>
+<tr class="even">
+<td><strong>Custom tariff (URDB JSON)</strong></td>
 <td>(none)</td>
-<td><p>Please upload a .csv file representing historical outages. See <a
-href="https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md">https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md</a></p>
-<p>for formatting details.</p></td>
+<td>A custom rate in <a href="https://openei.org/services/doc/rest/util_rates/?version=7">URDB
+JSON format</a> replaces the energy price and demand charge. Export
+terms apply separately. You can create a rate with the
+<a href="https://reopt.nlr.gov/tool/custom_tariffs">REopt tariff builder</a>. The keys energyratestructure,
+energyweekdayschedule, and energyweekendschedule are required. Demand charges,
+tiers, and fixed charges are optional. Rate periods are zero-indexed. See the <a
+href="https://natlabrockies.github.io/REopt.jl/dev/reopt/inputs/#ElectricTariff"><u>REopt.jl
+ElectricTariff inputs</u></a> for the full list of recognized keys.</td>
+</tr>
+<tr class="odd">
+<td><strong>Analysis period (years)</strong></td>
+<td>25</td>
+<td>Financial analysis period from 2 to 75 years. Check the battery
+replacement years against this period.</td>
+</tr>
+<tr class="even">
+<td><strong>Discount rate (%/year)</strong></td>
+<td>8.3</td>
+<td>Rate used to discount future costs and savings. Use an after-tax rate
+for a taxable host. Hold this rate constant when comparing net present
+values across designs.</td>
+</tr>
+<tr class="odd">
+<td><strong>O&amp;M escalation (%/year)</strong></td>
+<td>2.5</td>
+<td>Annual nominal increase in operations and maintenance costs.</td>
+</tr>
+<tr class="even">
+<td><strong>Single-phase disconnect ($)</strong></td>
+<td>300</td>
+<td>Unit cost of a single-phase AMI disconnect.</td>
+</tr>
+<tr class="odd">
+<td><strong>Three-phase disconnect ($)</strong></td>
+<td>20000</td>
+<td>Unit cost of a three-phase relay.</td>
+</tr>
+<tr class="even">
+<td><strong>Interconn. Time Steps (hours)</strong></td>
+<td>480</td>
+<td>Step 5 accepts 1 to 480 hourly power-flow steps for normal operation.</td>
 </tr>
 <tr class="odd">
 <td><strong>Maximum REopt Run-time (seconds)</strong></td>
@@ -1335,60 +1216,15 @@ report flag a time-limited result. A longer run may find a lower cost.
 If no usable solution exists, check the outage and technology limits
 before increasing the run time.</td>
 </tr>
-<tr class="even">
-<td><strong>Value of Lost Load ($/kWh)</strong></td>
-<td>1</td>
-<td>Specify the value of lost load during a power outage in $/kWh.</td>
-</tr>
-<tr class="odd">
-<td><strong>Single-Phase Relay Cost ($)</strong></td>
-<td>300</td>
-<td>Specify the cost of a single-phase relay in $.</td>
-</tr>
-<tr class="even">
-<td><strong>Three-Phase Relay Cost ($)</strong></td>
-<td>20000</td>
-<td>Specify the cost of a three-phase relay in $.</td>
-</tr>
-<tr class="odd">
-<td><strong>O+M Escalation (% per year)</strong></td>
-<td>0.025</td>
-<td>Please enter a number 0-1 for the Annual nominal O&amp;M cost
-escalation rate. Format 0.XXX</td>
-</tr>
-<tr class="even">
-<td><strong>Discount Rate (% per year)</strong></td>
-<td>0.083</td>
-<td><p>The rate at which the host discounts the future value of all
-future costs and savings. Note this is an after tax discount rate if the
-Host is a taxable entity. Units: decimal percent. <strong>This value is
-not required.</strong> For more information, please see the <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></p>
-<p>Discount rate: a percent value that represents the cooperative’s
-internal cost of capital. A cooperative’s cost of capital is a
-combination of equity and debt, calculated on a weighted basis, also
-known as Weighted Average Cost of Capital (WACC). The cost of capital
-represents how much the value a dollar would change over time and in the
-future, but calculated to equal the value of today’s dollar, or Net
-Present Value (NPV). Projects that have higher savings in the early
-years will have a higher NPV than projects with savings that occur at
-the end of project, assuming they are of the same term in years.</p>
-<p>When comparing multiple options, they should all have the same
-discount rate so that their respective NPVs will be comparable.</p>
-<p>If the discount rate is part of the negotiable contract, then
-different discount rates can be used.</p>
-<p>Higher discount rates will typically result in lower NPVs when
-compared on an equal basis.</p>
-<p>MicrogridUP uses discounting when calculating the optimum dispatch.
-Changing your discount rate will sometimes change how much of a specific
-resource the model will specify, though the amount might not vary very
-much.</p></td>
-</tr>
 </tbody>
 </table>
 
-**Table 2. Fields Used in Step 4 of the MicrogridUP Interface**
+**Table 2. Equipment and fuel settings in Step 4**
+
+Capacity limits apply separately to each microgrid. To specify a fixed
+addition, set its minimum and maximum to the same value. For instance,
+enter 350 kW for both generator limits to add exactly 350 kW. Verify
+that site space and interconnection limits can accommodate the result.
 
 <table>
 <colgroup>
@@ -1405,382 +1241,204 @@ much.</p></td>
 </thead>
 <tbody>
 <tr class="odd">
-<td><strong>Solar Cost ($/kWh-DC)</strong></td>
+<td><strong>Solar cost ($/kW DC)</strong></td>
 <td>1600</td>
-<td>Fully burdened cost of installed PV system in dollars per
-kilowatt. <strong>This value is not required.</strong> For more
-information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td>Installed PV cost per kW of DC capacity.</td>
 </tr>
 <tr class="even">
-<td><strong>Solar Power Max (kW-DC)</strong></td>
-<td>1000000000</td>
-<td><p>REopt identifies the total system size that minimizes the
-lifecycle cost of energy at the site. The maximum new PV size limits the
-new PV system (not including any existing PV system) to no greater than
-the specified maximum.</p>
-<p>To remove the option of a new PV system from consideration in the
-analysis, set the maximum size to 0. If a specific sized new generator
-is desired, please enter that size as both the minimum size and also the
-maximum size. This value is not required. For more information, please
-see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></p></td>
+<td><strong>Solar maximum (kW DC)</strong></td>
+<td>10000</td>
+<td>Maximum new solar capacity in addition to existing PV. Set to zero to
+exclude new solar.</td>
 </tr>
 <tr class="odd">
-<td><strong>Solar Power Min (kW-DC)</strong></td>
+<td><strong>Solar tax credit (%)</strong></td>
 <td>0</td>
-<td>REopt identifies the total system size that minimizes the lifecycle
-cost of energy at the site. The minimum new PV size forces a new PV
-system of at least this size to appear at the site (in addition to any
-existing PV system). If there is not enough land available, or if the
-interconnection limit will not accommodate the system size, the problem
-will be infeasible. The default value is 0 (no minimum size). If a
-specific sized new generator is desired, please enter that size as both
-the minimum size and also the maximum size. This value is not required.
-For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td>Enter the applicable investment tax credit as a percentage from 0 to 100.</td>
 </tr>
 <tr class="even">
-<td><strong>Solar MACRS Years</strong></td>
-<td>5</td>
+<td><strong>Solar minimum (kW DC)</strong></td>
+<td>0</td>
+<td>Minimum new solar capacity. Check land and interconnection constraints
+before setting a positive minimum.</td>
+</tr>
+<tr class="odd">
+<td><strong>Solar MACRS (years)</strong></td>
+<td>0</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
 solar.</td>
 </tr>
+<tr class="even">
+<td><strong>Battery energy cost ($/kWh AC)</strong></td>
+<td>420</td>
+<td>Cost per kWh of stored energy, including the battery pack.
+REopt sizes the battery energy capacity and power rating separately.</td>
+</tr>
 <tr class="odd">
-<td><strong>Solar ITC (% as decimal)</strong></td>
-<td>0.26</td>
-<td>Please enter a number 0-1 for the solar investment tax credit.
-Format 0.XX</td>
+<td><strong>Battery power cost ($/kW AC)</strong></td>
+<td>840</td>
+<td>Cost per kW for the inverter and other power components. Add the cost
+of energy capacity to estimate the total. For example, at the default
+prices, a 5 kW / 10 kWh battery costs 5 × $840 + 10 × $420 = $8,400.</td>
 </tr>
 <tr class="even">
-<td><strong>Battery Capacity Cost ($/kWh-AC)</strong></td>
-<td>420</td>
-<td>Energy capacity cost is the cost of the energy components of the
-battery system (e.g., battery pack). <br />
-<br />
-The amount of energy that a battery can store is determined by its
-capacity (kWh) while the rate at which it charges or discharges is
-determined by its power rating (kW). While PV system cost is typically
-estimated based on power rating (kW) alone, <strong>battery costs are
-estimated based on both apacityy (kWh) and power (kW)</strong>. <br />
-<br />
-The power components of the system (e.g., inverter, balance of system
-(BOS)) are captured by the power metric of $/kW and the energy
-components of the system (e.g., battery) are captured by the energy
-metric of $/kWh. <br />
-<br />
-This allows the capacity (kWh) and power (kW) rating of the battery to
-be optimized individually for maximum economic performance based on the
-load and rate tariff characteristics of the site. Some systems are
-optimized to deliver high power capacity (kW), while others are
-optimized for longer discharges through more energy capacity (kWh).</td>
+<td><strong>Battery tax credit (%)</strong></td>
+<td>0</td>
+<td>Enter the applicable investment tax credit as a percentage from 0 to 100.</td>
 </tr>
 <tr class="odd">
-<td><strong>Battery Capacity Max<br />
-(kWh-AC)</strong></td>
-<td>1000000</td>
+<td><strong>Battery energy maximum (kWh AC)</strong></td>
+<td>100000</td>
 <td>Specify the maximum desired battery capacity in kWh.</td>
 </tr>
 <tr class="even">
-<td><strong>Battery Capacity Min<br />
-(kWh-AC)</strong></td>
+<td><strong>Battery power maximum (kW AC)</strong></td>
+<td>10000</td>
+<td>Specify the maximum desired battery power in kW.</td>
+</tr>
+<tr class="odd">
+<td><strong>Minimum state of charge (%)</strong></td>
+<td>20</td>
+<td>Minimum stored energy as a percentage of battery energy capacity.</td>
+</tr>
+<tr class="even">
+<td><strong>Battery energy minimum (kWh AC)</strong></td>
 <td>0</td>
 <td>Specify the minimum desired battery capacity in kWh.</td>
 </tr>
 <tr class="odd">
-<td><strong>Battery Power Cost ($/kW-AC)</strong></td>
-<td>840</td>
-<td>Power capacity cost is the cost of the power components of the
-battery system (e.g., inverter and balance of system (BOS)). <br />
-<br />
-The amount of energy that a battery can store is determined by its
-capacity [kWh] while the rate at which it charges or discharges is
-determined by its power rating [kW]. While PV system cost is typically
-estimated based on power rating [kW] alone, <strong>storage costs are
-estimated based on both capacity [kWh] and power [kW]</strong>. <br />
-<br />
-The power components of the system (e.g., inverter, BOS) are captured by
-the power metric of $/kW and the energy components of the system (e.g.,
-battery) are captured by the energy metric of $/kWh. <br />
-<br />
-This allows the capacity (kWh) and power (kW) rating of the battery to
-be optimized individually for maximum economic performance based on the
-load and rate tariff characteristics of the site. Some systems are
-optimized to deliver high power capacity (kW), while others are
-optimized for longer discharges through more energy capacity
-(kWh). <br />
-<br />
-For example, assume the unit cost of power components is $1,000/kW, and
-the unit cost of energy components is $500/kWh. Consider a battery with
-5 kW of power capacity and 10 kWh of energy capacity (5 kW/10 kWh). The
-total cost of the battery would be: <br />
-<br />
-(5 kW * $1,000/kW) + (10 kWh * $500/kWh) = $10,000. <br />
-<br />
-For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
-</tr>
-<tr class="even">
-<td><strong>Battery Power Max (kW-AC)</strong></td>
-<td>1000000000</td>
-<td>Specify the maximum desired battery power in kW.</td>
-</tr>
-<tr class="odd">
-<td><strong>Battery Power Min (kW-AC)</strong></td>
+<td><strong>Battery power minimum (kW AC)</strong></td>
 <td>0</td>
 <td>Specify the minimum desired battery power in kW.</td>
 </tr>
 <tr class="even">
-<td><strong>Battery MACRS Years</strong></td>
-<td>7</td>
+<td><strong>Battery MACRS (years)</strong></td>
+<td>0</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
 batteries.</td>
 </tr>
 <tr class="odd">
-<td><strong>Battery ITC (% as decimal)</strong></td>
-<td>0</td>
-<td>Please enter a number 0-1 for the battery investment tax credit.
-Format 0.XX</td>
-</tr>
-<tr class="even">
-<td><strong>Battery Replacement Power Cost ($/kW-AC)</strong></td>
+<td><strong>Inverter replacement ($/kW AC)</strong></td>
 <td>410</td>
-<td>Power capacity replacement cost is the expected cost, in today’s
-dollars, of replacing the power components of the battery system (e.g.
-inverter, balance of systems) during the project lifecycle. <strong>This
-value is not required.</strong> For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td>Replacement cost per kW of inverter power in today's dollars.</td>
 </tr>
-<tr class="odd">
-<td><strong>Battery Replacement Capacity Cost ($/kWh-AC)</strong></td>
+<tr class="even">
+<td><strong>Cell replacement ($/kWh AC)</strong></td>
 <td>200</td>
-<td>Energy capacity replacement cost is the expected cost, in today’s
-dollars, of replacing the energy components of the battery system (e.g.
-battery pack) during the project lifecycle. <strong>This value is not
-required.</strong> For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
-</tr>
-<tr class="even">
-<td><strong>Battery Power Replacement (years)</strong></td>
-<td>10</td>
-<td>Energy capacity replacement year is the year in which the energy
-components of the battery system (e.g. battery pack) are replaced during
-the project lifecycle. The default is year 10. <strong>This value is not
-required.</strong> For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td>Replacement cost per kWh of battery capacity in today's dollars.</td>
 </tr>
 <tr class="odd">
-<td><strong>Battery Capacity Replacement (years)</strong></td>
+<td><strong>Inverter replacement year</strong></td>
 <td>10</td>
-<td>Power capacity replacement year is the year in which the power
-components of the battery system (e.g. inverter, balance of systems) are
-replaced during the project lifecycle. The default is year
-10. <strong>This value is not required.</strong> For more information,
-please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td>Year to replace the battery inverter or other power components.</td>
 </tr>
 <tr class="even">
-<td><strong>Genset Cost ($/kW)</strong></td>
-<td>500</td>
-<td>Fully burdened cost of the new installed backup diesel generator in
-dollars per kilowatt. <strong>This value is not required.</strong> For
-more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td><strong>Cell replacement year</strong></td>
+<td>10</td>
+<td>Year to replace the battery cells.</td>
 </tr>
 <tr class="odd">
-<td><strong>Genset Max (kW)</strong></td>
-<td>1000000000</td>
-<td>Specify max fossil generation in kW. Only specify if needed, as the
-optimization runs best if left unedited.</td>
+<td><strong>Generator cost ($/kW)</strong></td>
+<td>1000</td>
+<td>Installed cost per kW of new diesel generation.</td>
 </tr>
 <tr class="even">
-<td><strong>Genset Min (kW)</strong></td>
+<td><strong>Generator maximum (kW)</strong></td>
+<td>10000</td>
+<td>Maximum new generator capacity on this island.</td>
+</tr>
+<tr class="odd">
+<td><strong>Run only during outages?</strong></td>
+<td>Yes</td>
+<td>Choose No to allow the generator to run while the grid is available.
+Grid-connected operation draws on the same fuel budget.</td>
+</tr>
+<tr class="even">
+<td><strong>Generator minimum (kW)</strong></td>
 <td>0</td>
-<td>Specify minimum fossil generation in kW. Only specify if needed, as
-the optimization runs best if left unedited.</td>
+<td>Minimum new generator capacity on this island.</td>
 </tr>
 <tr class="odd">
-<td><strong>Fuel Available (Gal)</strong></td>
-<td>50000</td>
-<td>Availability of diesel fuel in gallons for new and/or existing
-generator. <strong>This field is not required.</strong> For more
-information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
-</tr>
-<tr class="even">
-<td><strong>Min Gen Loading (% as decimal)</strong></td>
-<td>0.3</td>
-<td>Enter a fraction from 0 to 1 of the combined generator rating in kW.
-For example, 0.30 sets a 30 kW minimum for a running 100 kW generator
+<td><strong>Minimum generator loading (%)</strong></td>
+<td>0</td>
+<td>Enter a percentage of the combined generator rating in kW.
+For example, 30 sets a 30 kW minimum for a running 100 kW generator
 while the grid is available. REopt does not enforce this minimum during
 the modeled outage. The overview and design report flag outage hours
 with positive generation below the threshold. Check individual generator
 loading before relying on the schedule.</td>
 </tr>
-<tr class="odd">
-<td><strong>Fuel Cost (diesel gal equiv)</strong></td>
-<td>3</td>
-<td>Fully burdened cost of diesel fuel in dollars per
-gallon. <strong>This value is not required.</strong> For more
-information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
-</tr>
 <tr class="even">
-<td><strong>Genset Emissions Factor<br />
-(lb CO2/gal)</strong></td>
-<td>22.4</td>
-<td>Default fuel emissions factors, and their relevant units (lbs/MMBtu
-or lbs/gal), are determined by the fuel types entered in the Site and
-Utility Section. The fuel type for Generators is assumed to be diesel.
-Emissions factors are not required inputs. For more information, please
-see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+<td><strong>Generator emissions (lb CO₂/gal)</strong></td>
+<td>24.1</td>
+<td>Carbon dioxide emissions per gallon of diesel consumed.</td>
 </tr>
 <tr class="odd">
-<td><strong>Genset Annual O+M Cost<br />
-($/kW/year)</strong></td>
-<td>10</td>
+<td><strong>Fixed generator O&amp;M ($/kW-year)</strong></td>
+<td>35</td>
 <td>Estimated annual backup diesel generator operation and maintenance
 (O&amp;M) costs per installed kilowatt (including both new and existing
 generators). Includes regular O&amp;M based on calendar intervals
 including testing, stored fuel maintenance, and service
-contracts. <strong>This value is not required.</strong> For more
-information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+contracts.</td>
 </tr>
 <tr class="even">
-<td><strong>Genset Hourly O+M Cost<br />
-($/kWh/year)</strong></td>
-<td>0</td>
+<td><strong>Variable generator O&amp;M ($/kWh)</strong></td>
+<td>0.02</td>
 <td>Estimated non-fuel operation and maintenance (O&amp;M) costs which
 vary with the amount of electricity produced (by both new and existing
 backup diesel generators). Variable O&amp;M may include filters and oil
 changes, and other maintenance requirements based on engine
-run-hours. <strong>This value is not required.</strong> For more
-information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></td>
+run-hours.</td>
 </tr>
 <tr class="odd">
-<td><strong>Genset only runs during outage?</strong></td>
-<td>No</td>
-<td>"No" signifies that fossil generator is enabled to run at any point
-in the year.</td>
-</tr>
-<tr class="even">
-<td><strong>Fossil MACRS Years</strong></td>
+<td><strong>Generator MACRS (years)</strong></td>
 <td>0</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
 fossil generators.</td>
 </tr>
-<tr class="odd">
-<td><strong>Wind Cost ($/kW)</strong></td>
+<tr class="even">
+<td><strong>Wind cost ($/kW)</strong></td>
 <td>4989</td>
-<td><p>Fully burdened cost of installed wind system in dollars per
-kilowatt. The chart below gives the default system capital costs that
-are used by REopt for each wind size class. If a custom cost is entered,
-it will be used instead of the default cost. <strong>This value is not
-required.</strong> For more information, please see <a
-href="https://reopt.nrel.gov/tool/reopt-user-manual.pdf#page=5"><u>The
-REopt Web Tool User Manual.</u></a></p>
-<table>
-<colgroup>
-<col style="width: 28%" />
-<col style="width: 44%" />
-<col style="width: 24%" />
-<col style="width: 1%" />
-<col style="width: 1%" />
-</colgroup>
-<thead>
-<tr class="header">
-<th colspan="5"><strong>Wind CAPEX Defaults</strong></th>
+<td>Installed cost per kW of new wind capacity.</td>
 </tr>
 <tr class="odd">
-<th><strong>Size Class</strong></th>
-<th><strong>System Size Range</strong></th>
-<th><strong>Base Cost</strong></th>
-<th></th>
-<th></th>
-</tr>
-<tr class="header">
-<th><strong>-</strong></th>
-<th><strong>(kW)</strong></th>
-<th><strong>($/kW)</strong></th>
-<th></th>
-<th></th>
-</tr>
-</thead>
-<tbody>
-<tr class="odd">
-<td><strong>Residential</strong></td>
-<td>0-20</td>
-<td>$5,675</td>
-<td></td>
-<td></td>
+<td><strong>Wind maximum (kW)</strong></td>
+<td>1000</td>
+<td>Maximum new wind capacity if wind is enabled.</td>
 </tr>
 <tr class="even">
-<td><strong>Commercial</strong></td>
-<td>21-100</td>
-<td>$4,300</td>
-<td></td>
-<td></td>
+<td><strong>Wind tax credit (%)</strong></td>
+<td>0</td>
+<td>Enter the applicable investment tax credit as a percentage from 0 to 100.</td>
 </tr>
 <tr class="odd">
-<td><strong>Midsize</strong></td>
-<td>101-999</td>
-<td>$2,766</td>
-<td></td>
-<td></td>
-</tr>
-<tr class="even">
-<td><strong>Large</strong></td>
-<td>&gt;=1,000</td>
-<td>$2,239</td>
-<td></td>
-<td></td>
-</tr>
-</tbody>
-</table></td>
-</tr>
-<tr class="even">
-<td><strong>Wind Power Max (kW)</strong></td>
-<td>1000000000</td>
-<td>Specify the maximum desired generation in kW. Leave at default for
-full optimization on wind power.</td>
-</tr>
-<tr class="odd">
-<td><strong>Wind Power Min (kW)</strong></td>
+<td><strong>Wind minimum (kW)</strong></td>
 <td>0</td>
 <td>Specify the minimum desired generation in kW.</td>
 </tr>
 <tr class="even">
-<td><strong>Wind MACRS Years</strong></td>
-<td>5</td>
+<td><strong>Wind MACRS (years)</strong></td>
+<td>0</td>
 <td>MACRS schedule for financial analysis. Possible inputs are 0, 5 and
 7 years. Set to zero to disable accelerated depreciation accounting for
 wind turbines.</td>
 </tr>
 <tr class="odd">
-<td><strong>Wind ITC (% as decimal)</strong></td>
-<td>0.26</td>
-<td>Please enter a number 0-1 for the wind investment tax credit. Format
-0.XX</td>
+<td><strong>Fuel limit (gal)</strong></td>
+<td>12,000 for the whole site</td>
+<td>Usable diesel for new and existing generators. For a site total,
+deduct any individual tank overrides and divide the balance equally among
+the remaining islands. <strong>Each microgrid</strong> repeats the
+entered amount for every island without an override.</td>
+</tr>
+<tr class="even">
+<td><strong>Fuel price ($/gal)</strong></td>
+<td>3</td>
+<td>Delivered diesel cost per gallon.</td>
 </tr>
 </tbody>
 </table>

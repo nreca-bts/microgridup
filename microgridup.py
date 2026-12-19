@@ -70,7 +70,7 @@ def main(data, invalidate_cache=True, open_results=False):
 	assert 'ADDITIONAL_LOADSHAPE_METER' in data and isinstance(data['ADDITIONAL_LOADSHAPE_METER'], str)
 	# Wizard projects may also specify the center used to lay out the circuit. An uploaded circuit may have the latitude and longitude that the
 	# upload form gave for it
-	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION', 'UPLOAD_LOCATION'}) == 16
+	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION', 'UPLOAD_LOCATION', 'SITE_FUEL_GAL'}) == 16
 	assert 'WIZARD_LOCATION' not in data or 'jsCircuitModel' in data
 	assert 'UPLOAD_LOCATION' not in data or ('jsCircuitModel' not in data and set(data['UPLOAD_LOCATION']) == {'latitude', 'longitude'})
 	assert isinstance(invalidate_cache, bool)
@@ -80,6 +80,9 @@ def main(data, invalidate_cache=True, open_results=False):
 	assert bool(pattern.match(data['MODEL_DIR'])), f'MODEL_DIR may only contain lowercase alphanumeric characters and dashes. Received MODEL_DIR: {data["MODEL_DIR"]}'
 	# - Format a copy so failed input conversion cannot partially update a caller's project.
 	data = data.copy()
+	if 'SITE_FUEL_GAL' in data:
+		# Recompute from the committed layout, including on Python reruns.
+		data['REOPT_INPUTS'] = {**data['REOPT_INPUTS'], 'fuelAvailable': microgridup_validation.site_fuel_share(data)}
 	#   - TODO: move maxRuntimeSeconds out of REOPT_INPUTS
 	data['QSTS_STEPS'] = microgridup_validation.interconnection_steps(data['QSTS_STEPS'])
 	for key in ('singlePhaseRelayCost', 'threePhaseRelayCost'):
@@ -104,6 +107,8 @@ def main(data, invalidate_cache=True, open_results=False):
 		'LOAD_GROWTH_PERCENT': data['LOAD_GROWTH_PERCENT'],
 		'LOAD_GROWTH_SPECIFIC': data['LOAD_GROWTH_SPECIFIC']
 	}
+	if 'SITE_FUEL_GAL' in data:
+		inputs['SITE_FUEL_GAL'] = data['SITE_FUEL_GAL']
 	if 'jsCircuitModel' in data:
 		inputs['jsCircuitModel'] = data['jsCircuitModel']
 		if 'WIZARD_LOCATION' in data:

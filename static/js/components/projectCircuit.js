@@ -1,4 +1,4 @@
-import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView } from './circuitBuilder/circuitBuilder.js';
+import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView, starterEquipment, meterSummary } from './circuitBuilder/circuitBuilder.js';
 
 export function initializeCircuit(in_data, forgetSubmittedCircuit) {
     window.CircuitElement = CircuitElement;
@@ -20,9 +20,9 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
     // - A change to the circuit builder after "Submit circuit" leaves the submitted circuit out of date, so the page forgets it and asks for the
     //   circuit to be submitted again. The observer watches every element of the builder, the way the CircuitTableView does
     class SubmittedCircuitObserver {
-        handleNewElement(element) {
+        handleNewElement(element, refresh = true) {
             circuitModel.addObserver(this, element.fullName);
-            forgetSubmittedCircuit();
+            if (refresh) forgetSubmittedCircuit();
         }
         handleRemovedElement(element) {
             circuitModel.removeObserver(this, element.fullName);
@@ -68,21 +68,30 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
 // must update the read-only fields and the data sent by Submit circuit.
 function refreshWizardLoads(elements) {
     const loads = window.csvLoadParser.getLoads();
-    if (!elements.length || !loads || !document.querySelector('[name=LOAD_CSV]')?.files.length) return false;
+    if (!elements.length || !loads) return false;
+    // An edit can display annual energy from the saved CSV. Only a new upload
+    // should change the existing circuit's peak ratings.
+    const replacing = document.querySelector('[name=LOAD_CSV]')?.files.length;
     const meters = new Map(loads.map(load => [load.fullName.toLowerCase(), load]));
     let changed = false;
     for (const element of elements) {
         if (element.getProperty('type') !== 'load') continue;
         const meter = meters.get(element.fullName.toLowerCase());
         if (!meter) continue;
-        if (Number(element.getProperty('kw')) !== meter.getProperty('kw')) changed = true;
-        element.setProperty('kw', meter.getProperty('kw'));
+        if (replacing && Number(element.getProperty('kw')) !== meter.getProperty('kw')) {
+            element.setProperty('kw', meter.getProperty('kw'));
+            changed = true;
+        }
         element.setProperty('loadProfile', meter.getProperty('loadProfile'));
     }
     // Preserve unsaved edits and validation messages on other circuit elements.
     for (const field of document.querySelectorAll('#circuitTableView [data-meter]')) {
         const meter = meters.get(field.dataset.meter.toLowerCase());
-        if (meter) field.value = meter.getProperty(field.dataset.property);
+        if (field.dataset.property === 'loadProfile') {
+            field.textContent = meter ? meterSummary(meter.getProperty('loadProfile')) : 'Missing from CSV';
+        } else if (meter && replacing) {
+            field.value = meter.getProperty('kw');
+        }
     }
     return changed;
 }
@@ -91,10 +100,9 @@ function defaultCircuit() {
     return [
         {name: 'substation_1', type: 'substation', basekv: 2.4},
         {name: 'feeder_1', type: 'feeder', parent: 'element.substation_1'},
-        {name: 'solar_1', type: 'solar', parent: 'element.feeder_1', kw: 440},
-        {name: 'wind_1', type: 'wind', parent: 'element.feeder_1', kw: 200},
-        {name: 'fossil_1', type: 'fossil', parent: 'element.feeder_1', kw: 265},
-        {name: 'battery_1', type: 'battery', parent: 'element.feeder_1', kwh: 307, kw: 79}
+        ...Object.entries(starterEquipment).map(([type, ratings]) => ({
+            name: type + '_1', type, parent: 'element.feeder_1', ...ratings
+        }))
     ].map(properties => new CircuitElement({namespace: 'element', ...properties}));
 }
 
