@@ -56,10 +56,16 @@ class IslandReplayTests(unittest.TestCase):
 		for scenario in ('Without Microgrid', 'Microgrid'):
 			self.assertEqual(self.charts[f'{scenario} (2020)']['MAIFI'], 0)
 
-	def test_unknown_fault_credit_is_visible_in_standalone_report(self):
-		table = self.replay('missing,2020-01-01 01:00,2020-01-01 01:30,30,clinic')
-		self.assertEqual(table['Microgrid Customer Outage Minutes'][0], 0)
+	def test_unknown_fault_location_never_assumes_backup(self):
+		# No known external faults. No survival profile is needed.
+		Path('reopt_mg/allOutputData.json').unlink()
+		table = self.replay(
+			'missing,2020-01-01 01:00,2020-01-01 01:30,30,clinic',
+			',2020-01-02 01:00,2020-01-02 01:30,30,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 30])
+		self.assertIn('no backup credit', self.warnings[0])
 		self.assertIn('unknown or blank', Path('report.html').read_text())
+		self.assertIn('no backup credit', Path('report.html').read_text())
 
 	def test_missing_survival_exports_identify_the_affected_island(self):
 		Path('reopt_mg/allOutputData.json').unlink()

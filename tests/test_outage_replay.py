@@ -302,15 +302,34 @@ new object=load.outside bus1=upstream.1
 		self.replay('001,20200101,20200102,1440,clinic')
 		self.assertEqual(self.charts['Microgrid (2020)']['SAIDI'], 480)
 
+	def test_unmatched_meters_stay_in_history_but_cannot_change_either_scenario(self):
+		table = self.replay('01,2020-01-01 00:00,2020-01-01 01:00,60,outside Missing missing')
+		self.assertEqual(table['Meters Affected'][0], 'outside Missing')
+		self.assertEqual(table['Unmatched Meters'][0], 'Missing')
+		for prefix in ['', 'Microgrid ']:
+			self.assertEqual(table[prefix + 'Meter Count'][0], 1)
+			self.assertEqual(table[prefix + 'Customer Outage Minutes'][0], 60)
+			self.assertEqual(self.charts[prefix + 'Customer Outage Minutes']['2020-01'], 60)
+		for prefix in ['Without Microgrid', 'Microgrid']:
+			self.assertEqual(self.charts[prefix + ' (2020)']['SAIDI'], 20)
+			self.assertEqual(self.charts[prefix + ' (2020)']['SAIFI'], .333)
+
+	def test_no_matched_meters_does_not_claim_full_availability(self):
+		table = self.replay('01,2020-01-01 00:00,2020-01-01 01:00,60,missing')
+		self.assertEqual(table['Unmatched Meters'][0], 'missing')
+		self.assertNotIn('Microgrid (2020)', self.charts)
+		self.assertIn('Unmatched meters', Path('report.html').read_text())
+
 	def test_year_rollover_and_unknown_ids(self):
 		self.replay(
 			'01,2020-12-31 23:30,2021-01-01 01:00,90,clinic',
 			'x99,2020-01-01 01:00,2020-01-01 01:30,30,missing')
 		self.assertIn('missing', self.warnings[0])
 		self.assertIn('x99', self.warnings[1])
-		self.assertEqual(self.charts['Microgrid (2020)']['SAIDI'], 10)
+		# The missing meter cannot contribute interruption minutes to this feeder.
+		self.assertEqual(self.charts['Microgrid (2020)']['SAIDI'], 0)
 		self.assertEqual(self.charts['Microgrid (2021)']['SAIDI'], 10)
-		self.assertEqual(self.charts['Microgrid Customer Outage Minutes'], {'2020-01': 30, '2020-12': 0, '2021-01': 30})
+		self.assertEqual(self.charts['Microgrid Customer Outage Minutes'], {'2020-01': 0, '2020-12': 0, '2021-01': 30})
 
 
 if __name__ == '__main__':

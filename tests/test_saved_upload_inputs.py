@@ -63,6 +63,7 @@ class SavedUploadTests(unittest.TestCase):
 			response = self.client.post('/run', data=form)
 		self.assertEqual(response.status_code, 302, response.data)
 		data, = worker.call_args.kwargs['args']
+		gui._prepare_original(self.project, self.project, data)
 		with patch.object(mgu, 'get_immutable_dict', side_effect=StopIteration), self.assertRaises(StopIteration):
 			mgu.main(data)
 		return data

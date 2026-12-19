@@ -120,10 +120,11 @@ def _interruptions(events):
 
 
 def _replay_critical(events, internal, data):
-	"""Overlapping external faults share one backup window. Internal faults get no credit."""
+	"""Share backup across known external faults. Never infer a location from a missing ID."""
 	residual = events.copy()
 	residual['Backup expired'] = False
-	external = events.loc[[component not in internal[mg] for component, mg in zip(events['Component'], events['Microgrid'])]]
+	known = events.dropna(subset=['Component'])
+	external = known.loc[[component not in internal[mg] for component, mg in zip(known['Component'], known['Microgrid'])]]
 	legacy = []
 	unmodeled = set()
 	for mg, rows in external.groupby('Microgrid'):
@@ -245,8 +246,15 @@ def main(in_csv, data, in_dss, out_html):
 	# OpenDSS identifiers are case insensitive. Preserve the supplied spelling in the report.
 	by_meter = {str(meter).strip().casefold(): name for name, mg in data['MICROGRIDS'].items() for meter in mg['loads']}
 	critical = {str(meter).strip().casefold() for meter in data['CRITICAL_LOADS']}
-	meters = atomic_outages['Meters Affected'].str.casefold().map(lambda name: load_names.get(name, name))
-	atomic_outages['Meter'] = meters
+	# Keep unmatched IDs for reconciliation, but use the same circuit population
+	# for both numerators and denominators. A bad ID is not an avoided outage.
+	atomic_outages['Meter'] = atomic_outages['Meters Affected'].str.casefold().map(load_names)
+	unmatched = atomic_outages[atomic_outages['Meter'].isna()]
+	if not unmatched.empty:
+		no_microgrids_df['Unmatched Meters'] = unmatched.groupby('Event')['Meters Affected'].agg(' '.join)
+		no_microgrids_df['Unmatched Meters'] = no_microgrids_df['Unmatched Meters'].fillna('')
+		atomic_outages = atomic_outages.dropna(subset=['Meter']).copy()
+	meters = atomic_outages['Meter']
 	atomic_outages['Component'] = atomic_outages['ComponentAff'].str.casefold().map(component_names)
 	atomic_outages['Microgrid'] = meters.map(by_meter)
 	atomic_outages['Criticality'] = meters.isin(critical)
@@ -259,8 +267,10 @@ def main(in_csv, data, in_dss, out_html):
 	internal = _internal_components(omd, data['MICROGRIDS'], branches)
 	unknown = critical_mg.loc[critical_mg['Component'].isna(), 'Event'].nunique()
 	critical_mg, legacy, unmodeled = _replay_critical(critical_mg, internal, data)
-	# A load may also have edit commands. Count its definition only once.
-	load_count = len({x['object'] for x in tree if x.get('!CMD') == 'new' and x.get('object', '').startswith('load.')})
+	# Count each load once even when there are qualified aliases or DSS edits.
+	load_count = len(set(load_names.values()))
+	if not load_count:
+		raise ValueError('Outage replay requires at least one circuit load.')
 	categories = {
 		'noncritical_without_mg': noncritical_without_mg,
 		'noncritical_mg': noncritical_mg,
@@ -287,7 +297,9 @@ def main(in_csv, data, in_dss, out_html):
 	microgrids_df = pd.concat(interruptions.values())
 	# Include years with sustained service loss even if no new outage starts.
 	scenarios = [(events, _annual_downtime(events)) for events in (atomic_outages, microgrids_df)]
-	years = set(no_microgrids_df['Start'].dt.year) | set(microgrids_df['Start'].dt.year)
+	# Don't report perfect availability for a year whose only meters were unmatched.
+	years = set(atomic_outages['Start'].dt.year) | set(microgrids_df['Start'].dt.year)
+	years.update(no_microgrids_df.loc[no_microgrids_df['Meters Affected'] == '', 'Start'].dt.year)
 	years = sorted(years.union(*(downtime for _, downtime in scenarios)))
 	df = pd.DataFrame(
 		[_annual_stats(events, year, load_count, downtime) for year in years for events, downtime in scenarios],
@@ -316,6 +328,8 @@ def main(in_csv, data, in_dss, out_html):
 	# Retain the original event dates in the history.
 	no_microgrids_df['Date'] = no_microgrids_df['Start'].dt.strftime('%Y-%m-%d')
 	no_microgrids_df['Meter Count'] = no_microgrids_df['Meters Affected'].str.split().str.len()
+	if not unmatched.empty:
+		no_microgrids_df['Meter Count'] -= no_microgrids_df['Unmatched Meters'].str.split().str.len()
 	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df['Meter Count'] * no_microgrids_df['Replay Duration_min']
 	# Combine the two scenarios by event.
 	table_df = no_microgrids_df.join(microgrid_meters)
@@ -336,6 +350,7 @@ def main(in_csv, data, in_dss, out_html):
 		'Duration_min',
 		*(['Replay Duration_min'] if mismatch else []),
 		'Meters Affected',
+		*(['Unmatched Meters'] if not unmatched.empty else []),
 		'Average Microgrid Duration_min',
 		'Microgrid Meters Affected',
 		'Date',
@@ -384,10 +399,14 @@ using the start timestamp's time zone. Rates per customer use the circuit's load
 		if mismatch:
 			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
 				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>')
+		if not unmatched.empty:
+			report.write(f'<p>Unmatched meters are listed in the history (affected records: {unmatched["Event"].nunique()}). '
+				'Both scenarios exclude these meters from counts, outage minutes and reliability indices. '
+				'Check the meter IDs before relying on the comparison.</p>')
 		if unknown:
 			report.write(f'<p>The replay found an unknown or blank ComponentAff in {unknown} fault '
 				f'{"record" if unknown == 1 else "records"} affecting critical microgrid loads. '
-				'It assumes these faults are external and may overestimate backup service. Check the circuit names.</p>')
+				'These interruptions receive no backup credit. Check the circuit names.</p>')
 		if unmodeled:
 			report.write(f'<p>REopt has no December 31 start hours for {escape(", ".join(sorted(unmodeled)))}. '
 				'Interruptions starting that day remain unchanged in the replay.</p>')

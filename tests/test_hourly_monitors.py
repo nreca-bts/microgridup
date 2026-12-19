@@ -177,6 +177,41 @@ class HourlyMonitorTests(unittest.TestCase):
 			'new load.clinic bus1=town phases=3 kv=4.16 kw=10 pf=1 yearly=m\n'
 			'makebuslist\nset voltagebases=[4.16]\ncalcvoltagebases\n')
 
+	def test_duplicate_or_shifted_hours_cannot_hide_a_missing_solve(self):
+		for hours in ([1, 1, 3], [2, 3, 4], [1, 2.5, 3]):
+			with self.subTest(hours=hours), patch.object(hosting.microgridup, '_warn_user') as warn:
+				with hosting.monitor_convergence(4, 'Grid-connected', logging.getLogger(__name__)) as actions:
+					monitor = actions[4].split()[2]
+					pd.DataFrame({'hour': hours, 'Converged': [1, 1, 1]}).to_csv(monitor + '.csv', index=False)
+				self.assertIn('could not verify convergence', warn.call_args.args[0])
+				self.assertFalse(list(Path.cwd().glob('*mgu_solution_*.csv')))
+
+	def test_meter_and_phase_coverage_use_the_circuit(self):
+		# Each live meter should provide both hours. Introduce four kinds
+		# of missing data after OpenDSS solves a real circuit.
+		solve = hosting.opendss.newQstsPlot
+
+		def drop_samples(*args, **kwargs):
+			solve(*args, **kwargs)
+			path = 'timeseries_load.csv'
+			frame = pd.read_csv(path)
+			frame.loc[frame.Name == 'monload-repeated', 'hour'] = 1
+			frame.loc[(frame.Name == 'monload-partial') & (frame.hour == 2), 'V3(PU)'] = np.nan
+			frame.loc[frame.Name == 'monload-whole', 'V2(PU)'] = np.nan
+			frame[frame.Name != 'monload-absent'].to_csv(path, index=False)
+
+		commands = '\n'.join(f'new load.{name} bus1=src phases=3 kv=4.16 kw=10 pf=1'
+			for name in ('repeated', 'partial', 'whole', 'absent', 'disabled'))
+		commands += '\ndisable load.disabled\nnew load.single bus1=src.3 phases=1 kv=2.4 kw=10 pf=1'
+		with patch.object(hosting.opendss, 'newQstsPlot', drop_samples):
+			fig = self.charts(commands)['timeseries_load']
+		self.assertIn('4 monitors incomplete', fig.layout.title.text)
+		warning = Path('user_warnings.txt').read_text()
+		for name in ('repeated', 'partial', 'whole', 'absent'):
+			self.assertIn('monload-' + name, warning)
+		self.assertNotIn('monload-disabled', warning)
+		self.assertNotIn('monload-single', warning)
+
 	def test_intermediate_nonconvergence_is_visible_even_if_the_final_solve_passes(self):
 		self.stressed_feeder()
 		with patch.object(hosting, '_make_chart'):

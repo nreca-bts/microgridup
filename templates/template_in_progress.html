@@ -1,33 +1,17 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>MicrogridUP &raquo; In Progress</title>
         <style>
             /* SEMANTIC ELEMENTS */
             :root {
-                /* Heading div was moved into top nav */
-                /*--headingDivHeight: 3rem;*/
-                --mobileToDesktopBreakpointWidth: 977px;
-                --sideNavTransitionTime: 0.3s;
-                --sideNavWidth: 272px;
                 --topNavHeight: 64px;
-            }
-            @media screen and (min-width: 977px) {
-                article {
-                    margin: 0;
-                    transition: margin-left var(--sideNavTransitionTime);
-                }
-                article.compressed {
-                    margin-left: var(--sideNavWidth);
-                    transition: margin-left var(--sideNavTransitionTime);
-                }
             }
             body {
                 margin: 0;
                 background: white;
-            }
-            body.loading {
-                overflow-y: hidden;
             }
             header {
                 height: var(--topNavHeight);
@@ -38,30 +22,9 @@
             header span {
                 color: white;
             }
-            iframe {
-                border: 0;
-                width: 100%;
-                height: calc(99.5vh - var(--topNavHeight));
-                /*height: calc(99vh - var(--topNavHeight) - var(--headingDivHeight));*/
-            }
             main {
                 height: calc(100% - var(--topNavHeight));
                 padding: var(--topNavHeight) 0px 0px 0px;
-            }
-            main.loading {
-                padding: initial;
-            }
-            /* No longer used
-            div.div--spanDisplay {
-                align-items: center;
-                display: flex;
-                height: var(--headingDivHeight);
-            } */
-            section.hidden {
-                display: none;
-            }
-            section.loading {
-                visibility: hidden;
             }
             span.span--sectionTitle {
                 font-family: sans-serif;
@@ -80,18 +43,6 @@
             nav.js-nav--topNav a {
                 text-decoration: none;
             }
-            /* TOP NAV BUTTONS */
-            nav.js-nav--topNav button {
-                border: 0;
-                background-color: transparent;
-                cursor: pointer;
-                padding: 14px;
-                width: var(--topNavHeight);
-            }
-            nav.js-nav--topNav button:hover {
-                background-color: gray;
-                transition: background-color 0.2s ease-out;
-            }
             /* TOP NAV SPANS */
             nav.js-nav--topNav div {
                 align-items: center;
@@ -101,105 +52,6 @@
             nav.js-nav--topNav svg {
                 fill: white;
             }
-            nav.js-nav--sideNav {
-                /*background-clip: content-box;*/
-                background-color: white;
-                box-shadow: inset -1px 0px darkgray;
-                font-family: sans-serif;
-                height: 100%;
-                overflow-y: auto;
-                position: fixed;
-                transform: translate(calc(var(--sideNavWidth) * -1), 0px);
-                transition: transform var(--sideNavTransitionTime);
-                width: var(--sideNavWidth);
-                z-index: 1;
-            }
-            nav.js-nav--sideNav.open {
-                transform: translate(0px, 0px);
-            }
-            /* SIDE NAV BUTTONS */
-            nav.js-nav--sideNav button {
-                /*background-clip: content-box;*/
-                align-items: center;
-                background-color: white;
-                box-shadow: inset -1px 0px darkgray;
-                border: 0;
-                cursor: pointer;
-                display: flex;
-                height: 6em;
-                padding: 10px 0 10px 10px;
-                width: 100%;
-            }
-            nav.js-nav--sideNav button:hover {
-                background-color: lightgray;
-            }
-            /* Safari workaround for missing :focus implementation */
-            nav.js-nav--sideNav button.focused {
-                /*background-clip: content-box;*/
-                box-shadow: inset 0 0 0 1px darkgray;
-            }
-            nav.js-nav--sideNav button.focused > span {
-                font-weight: bold;
-            }
-            /* SIDE NAV COVER */
-            div.js-div--sideNavCover {
-                display: none;
-            }
-            div.js-div--sideNavCover.loading {
-                align-items: center;
-                background-color: rgba(189, 189, 189, 0.6);
-                display: flex;
-                height: 100%;
-                justify-content: space-around; 
-                position: fixed;
-                width: 100%;
-            }
-            @media screen and (max-width: 976px) {
-                div.js-div--sideNavCover.open {
-                    background-color: rgba(189, 189, 189, 0.6);
-                    display: initial;
-                    height: 100%;
-                    position: fixed;
-                    width: 100%;
-                }
-            }
-            /* SIDE NAV BUTTON DIVS */
-            div.js-div--dropdownContainer {
-                max-height: 0;
-                overflow: hidden;
-                transition: max-height 0.25s;
-            }
-            div.js-div--dropdownContainer.expanded {
-                max-height: 500px;
-                /* TODO: fix box shadow with scroll bar */
-                overflow: auto;
-            }
-            /* SIDE NAV BUTTON SPANS */
-            nav.js-nav--sideNav * span {
-                color: black;
-                margin: auto 0 auto 1rem;
-                font-size: 1.6rem;
-            }
-            div.js-div--dropdownContainer > * > span {
-                font-size: 1.35rem;
-                margin: auto 0 auto 2rem;
-            }
-            div.js-div--dropdownContainer > div.js-div--dropdownContainer > * > span {
-                font-size: 1rem;
-                margin: auto 0 auto 3rem;
-            }
-            /* SIDE NAV SVGS */
-            nav.js-nav--sideNav svg {
-                transform: rotate(0deg);
-                transition: transform 0.25s;
-                transform-box: fill-box;
-                transform-origin: center;
-                width: 20%;
-            }
-            nav.js-nav--sideNav svg.rotated {
-                transform: rotate(90deg);
-            }
-            /* template_microgridDesign.html */
             * {
                 font-family:sans-serif
             }
@@ -246,6 +98,19 @@
             }
             #logs-container {
                 white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                overflow-y: auto;
+                max-height: 50vh;
+            }
+            #run-notice {
+                margin-left: 4%;
+            }
+            #cancel-run {
+                margin-left: 1rem;
+            }
+            #cancel-run:disabled {
+                opacity: .6;
+                cursor: wait;
             }
             .log-line {
                 margin-bottom: 0.15rem;
@@ -286,14 +151,19 @@
         </header>
         <main>
             <div class="header-container">
-                <h2 id="header-text"><em>Project running. Updates will appear automatically on this screen.</em></h2>
+                <h2 id="header-text" role="status"><em>Checking run status…</em></h2>
                 <div class="spinner-container">
                     <svg width="24" height="24" stroke="#000" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><style>.spinner_V8m1{transform-origin:center;animation:spinner_zKoa 2s linear infinite}.spinner_V8m1 circle{stroke-linecap:round;animation:spinner_YpZS 1.5s ease-in-out infinite}@keyframes spinner_zKoa{100%{transform:rotate(360deg)}}@keyframes spinner_YpZS{0%{stroke-dasharray:0 150;stroke-dashoffset:0}47.5%{stroke-dasharray:42 150;stroke-dashoffset:-16}95%,100%{stroke-dasharray:42 150;stroke-dashoffset:-59}}</style><g class="spinner_V8m1"><circle cx="12" cy="12" r="9.5" fill="none" stroke-width="3"></circle></g></svg>
                 </div>
+                <button hidden type="button" id="cancel-run" class="button">Cancel run</button>
             </div>
-            <div class="button-container" hidden>
-                <a class="button" href='../edit/{{model_name}}'>Edit Project</a>
-                <a class="button" href='../delete/{{model_name}}' onclick='return confirmDelete(event)'>Delete Project</a>
+            <p id="run-notice" role="status"></p>
+            <div id="run-actions" class="button-container" hidden>
+                {% if has_previous %}
+                <a class="button" href="/data/projects/{{model_name}}/output_final.html">Last successful report</a>
+                {% endif %}
+                <a class="button" href="/edit/{{model_name}}">Edit Project</a>
+                <a class="button" href="/">All projects</a>
             </div>
             <div class="container">
                 <h3>Logs</h3>
@@ -323,94 +193,9 @@
                 </div>
             </div>
         </main>
-        <script>
-        function isOutageFeasibilityLine(logLine) {
-            return logLine.includes('Likely outage feasibility issue in reopt_');
-        }
-
-        function renderLogs(logs) {
-            const logContainer = document.getElementById('logs-container');
-            logContainer.innerHTML = '';
-
-            for (const rawLine of logs) {
-                const line = rawLine.replace(/\n$/, '');
-                const lineElement = document.createElement('div');
-                lineElement.className = 'log-line';
-                if (isOutageFeasibilityLine(line)) {
-                    lineElement.classList.add('log-line--highlight');
-                }
-                lineElement.textContent = line;
-                logContainer.appendChild(lineElement);
-            }
-        }
-
-        // Function to fetch logs from the server and update the page.
-        async function fetchLogs(model_name) {
-            try {
-                const response = await fetch(`/get_logs/${model_name}`);
-                const responseJson = await response.json();
-                renderLogs(responseJson.logs);
-            } catch (error) { alert(error); }
-        }
-
-        // Function to update logs periodically.
-        function updateLogsPeriodically(model_name) {
-            fetchLogs(model_name);
-            setTimeout(() => updateLogsPeriodically(model_name), 5000); // Fetch logs every 5 seconds.
-        }
-
-        async function checkStatus() {
-            const model_name = "{{model_name}}";
-            const checkStatusUrl = `/check_status/${model_name}`;
-            try {
-                const response = await fetch(checkStatusUrl);
-                const responseJson = await response.json();
-                if (!response.ok) {
-                    throw new Error(responseJson.message);
-                }
-                if (responseJson.status === 'complete') {
-                    window.location.href = responseJson.url; // Redirect to 'output_final.html'.
-                } else if (responseJson.status === 'crashed') {
-                    modelCrashed();
-                } else {
-                    setTimeout(checkStatus, 5000); // Check again after 5 seconds.
-                }
-            } catch (error) {
-                alert(error);
-            }
-        }
-
-        function modelCrashed() {
-            document.querySelector('.spinner-container').style.display = 'none';
-            document.querySelector('.button-container').style.display = 'block';
-            var newHeaderText = 'Project crashed. Please see logs for details.';
-            document.getElementById('header-text').textContent = newHeaderText;
-            var newStatusText = 'Project Crashed';
-            document.getElementById('span--sectionTitle').textContent = newStatusText;
-            document.title = 'MicrogridUP » Project Crashed';
-        }
-
-        function confirmDelete(event) {
-            var confirmed = confirm("Are you sure you want to delete?");
-            if (!confirmed) {
-                event.preventDefault();
-            }
-        }
-        
-        window.onload = function () {
-            // Adjust content if model has already crashed. Fetch logs once.
-            var crashed = {% if crashed %}true{% else %}false{% endif %};
-            const model_name = "{{model_name}}";
-            if (crashed) {
-                modelCrashed();
-                fetchLogs(model_name);
-            } else {
-                // Start fetching logs when the page loads.
-                updateLogsPeriodically(model_name);
-                // Start checking run status when the page loads.
-                checkStatus();
-            }
-        };
+        <script type="module">
+            import { showProgress } from '/static/js/progress.js';
+            showProgress({{ model_name | tojson }}, {{ (in_data | length > 0) | tojson }});
         </script>
     </body>
 </html>
