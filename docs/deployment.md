@@ -12,8 +12,9 @@ commit and gives the verified image the same tag in GHCR. Production deployments
 continue to use the exact tested digest. This step does not deploy the site or
 change the desktop `:main` tag.
 
-The Home footer links to the editor check. Choose **Build details** there to
-copy the installed version, exact MicrogridUP and OMF commits and editor status.
+The Home footer shows the installed version. For diagnostics, open
+`/static/editor-check.html` and choose **Build details** to copy the version,
+exact MicrogridUP and OMF commits and editor status.
 Later main builds show `+changes`. A full rebuild of a tagged commit shows
 `+rebuild` because the OMF dependency can change. Untagged local builds show
 `development`. Saved reports keep their original version after refresh.
