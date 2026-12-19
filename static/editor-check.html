@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="/static/projects.css">
     <style>
         main { max-width: 40rem; margin: 3rem auto; padding: 0 var(--gutter); }
+        #version { color: var(--muted); font-size: .875rem; }
+        #details { overflow-wrap: anywhere; white-space: pre-wrap; }
         h1 { font-size: 1.4rem; }
         #result[data-status="passed"] { color: var(--green); }
         #result[data-status="failed"] { color: #a32216; }
@@ -19,7 +21,37 @@
         <noscript>Enable JavaScript to check the editor.</noscript>
         <p>This checks the controls without uploading files, saving a draft or starting a run.</p>
         <p><a href="/new">Open New Project</a> · <a href="/static/editor-check.html">Check again</a></p>
+        <p id="version"></p>
+        <details id="diagnostics" hidden>
+            <summary>Build details</summary>
+            <pre id="details"></pre>
+            <button type="button" id="copy">Copy diagnostics</button>
+            <span id="copy-status" role="status"></span>
+        </details>
     </main>
+    <script>
+        // Keep the check usable if the version request or Clipboard API fails.
+        fetch('/healthcheck', {cache: 'no-store'}).then(response => response.json()).then(build => {
+            if (!build.version) return;
+            const label = 'MicrogridUP ' + build.version;
+            document.getElementById('version').textContent = label;
+            const info = document.getElementById('details');
+            info.textContent = [label, 'MicrogridUP commit ' + (build.microgridup || 'unknown'),
+                'OMF commit ' + (build.omf || 'unknown')].join('\n');
+            document.getElementById('diagnostics').hidden = false;
+            document.getElementById('copy').onclick = async () => {
+                const message = document.getElementById('copy-status');
+                try {
+                    await navigator.clipboard.writeText(info.textContent + '\n' + document.getElementById('result').textContent);
+                    message.textContent = 'Copied.';
+                } catch {
+                    const selection = window.getSelection();
+                    selection.selectAllChildren(info);
+                    message.textContent = 'Copy the selected build details.';
+                }
+            };
+        }).catch(() => { document.getElementById('version').textContent = 'Build details unavailable.'; });
+    </script>
     <script>
         // Run independently of the editor's modules so a broken import can still be reported.
         const frame = document.createElement('iframe');

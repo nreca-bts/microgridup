@@ -6,16 +6,24 @@ from pathlib import Path
 import re
 
 RUN_FILE = Path('study_run.json')
+VERSION = re.compile(r'v[0-9]+[.][0-9]+[.][0-9]+(?:[+](?:changes|rebuild))?')
 
 
-def record_run(seconds):
-	"""Store the analysis environment once. A later report refresh may run on another build."""
+def build_info():
+	"""Expose only release metadata supplied when building the image."""
 	def revision(name):
 		value = os.getenv(name, '')
 		return value if re.fullmatch(r'[0-9a-f]{40}', value) else None
 
-	RUN_FILE.write_text(json.dumps(dict(microgridup=revision('MGU_REV'), omf=revision('OMF_REV'),
-		analysis_seconds=round(seconds, 1)), indent=2))
+	version = os.getenv('MGU_VERSION', '')
+	if not VERSION.fullmatch(version):
+		version = 'development'
+	return dict(version=version, microgridup=revision('MGU_REV'), omf=revision('OMF_REV'))
+
+
+def record_run(seconds):
+	"""Use the original release even if a report is refreshed on a newer host."""
+	RUN_FILE.write_text(json.dumps(dict(**build_info(), analysis_seconds=round(seconds, 1)), indent=2))
 
 
 def headline(inputs, summary, service):
@@ -79,7 +87,10 @@ def details(inputs, folders):
 	if isinstance(run, dict):
 		for key, label in [('microgridup', 'MicrogridUP'), ('omf', 'OMF')]:
 			revision = run.get(key)
-			if isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
+			version = run.get('version')
+			if key == 'microgridup' and isinstance(version, str) and VERSION.fullmatch(version):
+				rows.append((label, version))
+			elif isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
 				rows.append((label, revision[:12]))
 		if run.get('analysis_seconds') is not None:
 			rows.append(('Analysis time', f"{run['analysis_seconds']} s"))

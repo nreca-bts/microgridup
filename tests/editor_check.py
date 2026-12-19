@@ -12,7 +12,16 @@ def editor_check(page):
     page.add_init_script("""if (window.self === window.top) {
         sessionStorage.setItem('microgridup:draft:/new', 'keep');
     }""")
-    page.goto('/static/editor-check.html')
+    page.goto('/')
+    link = page.locator('.build-info a')
+    expect(link).to_have_attribute('href', '/static/editor-check.html')
+    label = link.inner_text()
+    if os.environ.get('EXPECTED_MGU_VERSION'):
+        assert label == 'MicrogridUP ' + os.environ['EXPECTED_MGU_VERSION'], label
+    link.click()
+    expect(page.locator('#version')).to_have_text(label)
+    page.locator('#diagnostics summary').click()
+    expect(page.locator('#details')).to_contain_text('OMF commit')
     expect(page.locator('#result')).to_have_attribute('data-status', 'passed', timeout=22000)
     assert page.evaluate("sessionStorage.getItem('microgridup:draft:/new')") == 'keep'
     assert all(method == 'GET' for method, url in requests), requests

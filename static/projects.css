@@ -49,6 +49,9 @@ header :focus-visible { outline-color: white; }
 }
 
 /* Home */
+.build-info { margin-top: 1.25rem; font-size: .825rem; }
+.build-info a { color: var(--muted); text-decoration: none; }
+.build-info a:hover { text-decoration: underline; }
 #container {
     max-width: 100rem;
     margin: 0 auto;

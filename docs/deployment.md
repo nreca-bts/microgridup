@@ -4,6 +4,25 @@ Each push to `main` starts a full build. A newer push cancels the previous build
 
 Both releases use that digest. Desktop promotion and the standard `deploy` option require **build-and-test** to pass on the current `main` commit. If the release record is missing or expired, rerun the **push** build for that commit. PRs and manual test runs do not publish release images.
 
+## Versioned releases
+
+Change `VERSION` to an unused tag such as `v2.0.0` in the final PR of a release.
+The first successful main build for that version creates a Git tag at the tested
+commit and gives the verified image the same tag in GHCR. Production deployments
+continue to use the exact tested digest. This step does not deploy the site or
+change the desktop `:main` tag.
+
+The Home footer links to the editor check. Choose **Build details** there to
+copy the installed version, exact MicrogridUP and OMF commits and editor status.
+Later main builds show `+changes`. A full rebuild of a tagged commit shows
+`+rebuild` because the OMF dependency can change. Untagged local builds show
+`development`. Saved reports keep their original version after refresh.
+
+If the final release job fails after creating the Git tag, retry **failed jobs**
+on that same run while the commit is still current. This reuses the original
+tested digest. Existing tags are never moved. If main moved, inspect the old
+tag and release a new version as needed.
+
 ## Desktop and Docker users
 
 Run **Actions → [Promote desktop image](https://github.com/nreca-bts/microgridup/actions/workflows/docker-image.yml) → Run workflow** on `main`. The workflow updates `ghcr.io/nreca-bts/microgridup:main` and verifies that its digest matches the tested image. Desktop users get it on their next pull. This step does not rebuild the image or touch the shared host.

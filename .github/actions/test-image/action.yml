@@ -4,6 +4,9 @@ inputs:
   omf-revision:
     description: Current OMF commit shared across this workflow
     required: true
+  version:
+    description: Version of this image
+    default: development
   group:
     description: Run all checks, or one of the two parallel groups (lehigh or mackelroy)
     default: all
@@ -21,10 +24,12 @@ runs:
         load: true
         tags: mguim:latest
         labels: |
+          org.opencontainers.image.version=${{ inputs.version }}
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
         build-args: |
           OMF_REV=${{ inputs.omf-revision }}
+          MGU_VERSION=${{ inputs.version }}
           MGU_REV=${{ github.sha }}
         # Only the main release build writes the cache. Test containers are always fresh.
         cache-from: type=gha,scope=microgridup-ci
@@ -55,6 +60,8 @@ runs:
     - name: Check the release image's actual New Project controls in Chrome
       if: inputs.group != 'mackelroy'
       shell: bash
+      env:
+        EXPECTED_MGU_VERSION: ${{ inputs.version }}
       run: |
         python3 -m venv "$RUNNER_TEMP/browser"
         python="$RUNNER_TEMP/browser/bin/python"

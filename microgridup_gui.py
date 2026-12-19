@@ -18,6 +18,7 @@ from microgridup_gen_mgs import partition_omd, form_microgrids, form_mg_groups, 
 # from microgridup_gen_mgs import new_nx_group_branch # Add to above imports when transitioning to new_nx_group_branch().
 import microgridup_validation
 import microgridup_progress as progress
+from microgridup_study import build_info
 import microgridup
 from microgridup_hosting_cap import editor_snapshot, service_requirements
 
@@ -484,7 +485,7 @@ def project_statuses():
 @app.route('/')
 def home():
 	projects, project_timestamps, project_descriptions = list_projects()
-	return render_template('template_home.html', projects=projects, project_timestamps=project_timestamps, project_descriptions=project_descriptions)
+	return render_template('template_home.html', version=build_info()['version'], projects=projects, project_timestamps=project_timestamps, project_descriptions=project_descriptions)
 
 @app.get('/compare')
 def compare_projects():
@@ -521,7 +522,7 @@ def compare_projects():
 
 @app.route('/healthcheck')
 def healthcheck():
-    return jsonify(status="running")
+	return jsonify(status="running", **build_info())
 
 @app.route('/rfile/<project>/<filename>')
 def rfile(project, filename):
