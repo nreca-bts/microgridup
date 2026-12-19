@@ -71,8 +71,9 @@ class ReoptCacheTests(unittest.TestCase):
 		example = Path(microgridup.PROJ_DIR) / 'lehigh4mgs'
 		self.data = json.loads((example / 'allInputData.json').read_text())
 		self.logger = logging.getLogger(__name__)
-		for filename in ('circuit.dss', 'loads.csv'):
-			shutil.copy(example / filename, filename)
+		shutil.copy(example / 'circuit.dss', 'circuit.dss')
+		# Keep exercising uploads that include the original hour column.
+		shutil.copy(example / 'loads_original.csv', 'loads.csv')
 		self.folder = Path('reopt_mg0')
 		report = patch.object(design, '_microgrid_design_output')
 		report.start()
@@ -174,6 +175,8 @@ class ReoptCacheTests(unittest.TestCase):
 		self.assertEqual(self.solver.call_count, 4)
 
 	def test_replaces_feeder_wide_island_and_discards_stale_output(self):
+		# The synthetic generator supplies the whole feeder without renewables or storage.
+		self.data["REOPT_INPUTS"]["fuelAvailable"] = 12000
 		meters = pd.read_csv('loads.csv').drop(columns=['hour'])
 		assigned = self.data['MICROGRIDS']['mg0']['loads']
 		self.data['MICROGRIDS']['mg0']['loads'] = list(meters.columns)
@@ -275,6 +278,8 @@ class ReoptCacheTests(unittest.TestCase):
 		self.assertEqual(self.solver.call_count, 2)
 
 	def test_pooled_comparison_checks_current_meter_readings(self):
+		# The synthetic generator supplies the whole feeder without renewables or storage.
+		self.data["REOPT_INPUTS"]["fuelAvailable"] = 12000
 		data = microgridup.get_immutable_dict(self.data)
 		for _ in range(2):
 			self.assertTrue(design.create_central_microgrid(data, self.logger, False))

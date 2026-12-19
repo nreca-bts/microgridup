@@ -1,3 +1,6 @@
 # Keep the six bundled report snapshots out of the expanded source review.
 data/projects/**/*.html linguist-generated=true
 data/projects/**/plotly-*.min.js linguist-generated=true
+# Collapse generated solver outputs in the refreshed examples.
+data/projects/lehigh1mg/** linguist-generated=true
+data/projects/lehigh4mgs/** linguist-generated=true

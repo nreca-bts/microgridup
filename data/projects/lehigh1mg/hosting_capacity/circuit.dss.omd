@@ -25,14 +25,15 @@
             "object": "circuit",
             "name": "lehigh",
             "parent": "sourcebus",
+            "!CONNCODE": "",
             "basekv": "115",
             "pu": "1.0001",
             "phases": "3",
             "angle": "30",
             "mvasc3": "20000",
             "mvasc1": "21000",
-            "latitude": "30.284832722308856",
-            "longitude": "-84.07140639772477"
+            "latitude": "30.28481487837599",
+            "longitude": "-84.07146565366386"
         },
         "4": {
             "object": "vsource",
@@ -46,51 +47,51 @@
             "x1": "0.0001",
             "r0": "0",
             "x0": "0.0001",
-            "latitude": "30.284813189041667",
-            "longitude": "-84.0715016937294"
+            "latitude": "30.2851376432238",
+            "longitude": "-84.07133659006821"
         },
         "5": {
             "object": "vsource",
             "name": "secondsource",
             "parent": "680",
+            "!CONNCODE": ".1.2.3",
             "basekv": "4.16",
             "pu": "1.00",
             "r1": "0",
             "x1": "0.0001",
             "r0": "0",
             "x0": "0.0001",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.285192037804897",
-            "longitude": "-84.07558213733458"
+            "latitude": "30.285209900114992",
+            "longitude": "-84.07545792373001"
         },
         "6": {
             "object": "transformer",
             "name": "sub",
             "from": "sourcebus",
             "to": "650",
+            "!FROCODE": ".1.2.3",
+            "!TOCODE": ".1.2.3",
             "phases": "3",
             "windings": "2",
             "xhl": "0.008",
             "conns": "[delta,wye]",
             "kvs": "[115,4.16]",
             "kvas": "[5000,5000]",
-            "%rs": "[0.0005,0.0005]",
-            "!FROCODE": ".1.2.3",
-            "!TOCODE": ".1.2.3"
+            "%rs": "[0.0005,0.0005]"
         },
         "7": {
             "object": "transformer",
             "name": "reg1",
             "from": "650",
             "to": "rg60",
+            "!FROCODE": ".1",
+            "!TOCODE": ".1",
             "phases": "1",
             "bank": "reg1",
             "xhl": "0.01",
             "kvas": "[1666,1666]",
             "kvs": "[2.4,2.4]",
-            "%loadloss": "0.01",
-            "!FROCODE": ".1",
-            "!TOCODE": ".1"
+            "%loadloss": "0.01"
         },
         "8": {
             "object": "regcontrol",
@@ -109,14 +110,14 @@
             "name": "reg2",
             "from": "650",
             "to": "rg60",
+            "!FROCODE": ".2",
+            "!TOCODE": ".2",
             "phases": "1",
             "bank": "reg1",
             "xhl": "0.01",
             "kvas": "[1666,1666]",
             "kvs": "[2.4,2.4]",
-            "%loadloss": "0.01",
-            "!FROCODE": ".2",
-            "!TOCODE": ".2"
+            "%loadloss": "0.01"
         },
         "10": {
             "object": "regcontrol",
@@ -135,14 +136,14 @@
             "name": "reg3",
             "from": "650",
             "to": "rg60",
+            "!FROCODE": ".3",
+            "!TOCODE": ".3",
             "phases": "1",
             "bank": "reg1",
             "xhl": "0.01",
             "kvas": "[1666,1666]",
             "kvs": "[2.4,2.4]",
-            "%loadloss": "0.01",
-            "!FROCODE": ".3",
-            "!TOCODE": ".3"
+            "%loadloss": "0.01"
         },
         "12": {
             "object": "regcontrol",
@@ -161,6 +162,8 @@
             "name": "xfm1",
             "from": "633",
             "to": "634",
+            "!FROCODE": ".1.2.3",
+            "!TOCODE": ".1.2.3",
             "phases": "3",
             "windings": "2",
             "xhl": "2",
@@ -169,9 +172,7 @@
             "kvas": "[500,500]",
             "%rs": "[0.55,0.55]",
             "xht": "1",
-            "xlt": "1",
-            "!FROCODE": ".1.2.3",
-            "!TOCODE": ".1.2.3"
+            "xlt": "1"
         },
         "14": {
             "object": "linecode",
@@ -241,228 +242,229 @@
             "object": "load",
             "name": "684_command_center",
             "parent": "684",
+            "!CONNCODE": ".3",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "2.4",
             "kw": "1155",
             "kvar": "660",
-            "!CONNCODE": ".3",
-            "latitude": "30.284145539649717",
-            "longitude": "-84.07434322269447"
+            "latitude": "30.283944846176578",
+            "longitude": "-84.0746810294029"
         },
         "22": {
             "object": "load",
             "name": "634a_data_center",
             "parent": "634",
+            "!CONNCODE": ".1",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "0.277",
             "kw": "160",
             "kvar": "110",
-            "!CONNCODE": ".1",
-            "latitude": "30.28682408847561",
-            "longitude": "-84.07305866914002"
+            "latitude": "30.2868152263477",
+            "longitude": "-84.07296324126253"
         },
         "23": {
             "object": "load",
             "name": "634b_radar",
             "parent": "634",
+            "!CONNCODE": ".1",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "0.277",
             "kw": "120",
             "kvar": "90",
-            "!CONNCODE": ".1",
-            "latitude": "30.287187117262782",
-            "longitude": "-84.07289459685573"
+            "latitude": "30.286816440327343",
+            "longitude": "-84.07295606363466"
         },
         "24": {
             "object": "load",
             "name": "634c_atc_tower",
             "parent": "634",
+            "!CONNCODE": ".1",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "0.277",
             "kw": "120",
             "kvar": "90",
-            "!CONNCODE": ".1",
-            "latitude": "30.28719962906094",
-            "longitude": "-84.07292110011394"
+            "latitude": "30.286867323500775",
+            "longitude": "-84.07313003414747"
         },
         "25": {
             "object": "load",
             "name": "645_hangar",
             "parent": "645",
+            "!CONNCODE": ".2",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "2.4",
             "kw": "170",
             "kvar": "125",
-            "!CONNCODE": ".2",
-            "latitude": "30.28418943607086",
-            "longitude": "-84.07308718233857"
+            "latitude": "30.284032509426794",
+            "longitude": "-84.07319204618123"
         },
         "26": {
             "object": "load",
             "name": "646_office",
             "parent": "646",
+            "!CONNCODE": ".2",
             "phases": "1",
             "conn": "wye",
             "model": "2",
             "kv": "2.4",
             "kw": "230",
             "kvar": "132",
-            "!CONNCODE": ".2",
-            "latitude": "30.28320723216893",
-            "longitude": "-84.07294531494414"
+            "latitude": "30.282822112817517",
+            "longitude": "-84.0729333168067"
         },
         "27": {
             "object": "load",
             "name": "692_warehouse2",
             "parent": "692",
+            "!CONNCODE": ".1.2.3",
             "phases": "3",
             "conn": "delta",
             "model": "5",
             "kv": "4.16",
             "kw": "170",
             "kvar": "151",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.285323726416234",
-            "longitude": "-84.07442838180994"
+            "latitude": "30.285677825185378",
+            "longitude": "-84.07437971867645"
         },
         "28": {
             "object": "load",
             "name": "675a_hospital",
             "parent": "675",
+            "!CONNCODE": ".1.2.3",
             "phases": "3",
             "conn": "wye",
             "model": "1",
             "kv": "4.16",
             "kw": "485",
             "kvar": "190",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.286989306595846",
-            "longitude": "-84.0742944084025"
+            "latitude": "30.28683059341967",
+            "longitude": "-84.07441097659206"
         },
         "29": {
             "object": "load",
             "name": "675b_residential1",
             "parent": "675",
+            "!CONNCODE": ".1.2.3",
             "phases": "3",
             "conn": "wye",
             "model": "1",
             "kv": "4.16",
             "kw": "68",
             "kvar": "60",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.28684069674513",
-            "longitude": "-84.07459454599136"
+            "latitude": "30.286998816956704",
+            "longitude": "-84.07429350353065"
         },
         "30": {
             "object": "load",
             "name": "675c_residential1",
             "parent": "675",
+            "!CONNCODE": ".1.2.3",
             "phases": "3",
             "conn": "wye",
             "model": "1",
             "kv": "4.16",
             "kw": "290",
             "kvar": "212",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.286825038851877",
-            "longitude": "-84.0745613418378"
+            "latitude": "30.287109878361438",
+            "longitude": "-84.07466797023486"
         },
         "31": {
             "object": "load",
             "name": "611_runway",
             "parent": "611",
+            "!CONNCODE": ".3",
             "phases": "1",
             "conn": "wye",
             "model": "5",
             "kv": "2.4",
             "kw": "170",
             "kvar": "80",
-            "!CONNCODE": ".3",
-            "latitude": "30.283207497213517",
-            "longitude": "-84.07453959220895"
+            "latitude": "30.282828117824717",
+            "longitude": "-84.07441672037453"
         },
         "32": {
             "object": "load",
             "name": "652_residential",
             "parent": "652",
+            "!CONNCODE": ".3",
             "phases": "1",
             "conn": "wye",
             "model": "2",
             "kv": "2.4",
             "kw": "128",
             "kvar": "86",
-            "!CONNCODE": ".3",
-            "latitude": "30.28399399051445",
-            "longitude": "-84.07529390545095"
+            "latitude": "30.28411090466899",
+            "longitude": "-84.07531860196161"
         },
         "33": {
             "object": "load",
             "name": "670a_residential2",
             "parent": "670",
+            "!CONNCODE": ".1",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "2.4",
             "kw": "17",
             "kvar": "10",
-            "!CONNCODE": ".1",
-            "latitude": "30.284814689710128",
-            "longitude": "-84.07346705719885"
+            "latitude": "30.285059293094108",
+            "longitude": "-84.07368756862398"
         },
         "34": {
             "object": "load",
             "name": "670b_residential2",
             "parent": "670",
+            "!CONNCODE": ".2",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "2.4",
             "kw": "66",
             "kvar": "38",
-            "!CONNCODE": ".2",
-            "latitude": "30.28521229322265",
-            "longitude": "-84.07347620085105"
+            "latitude": "30.28499408414168",
+            "longitude": "-84.07329389653367"
         },
         "35": {
             "object": "load",
             "name": "670c_residential2",
             "parent": "670",
+            "!CONNCODE": ".3",
             "phases": "1",
             "conn": "wye",
             "model": "1",
             "kv": "2.4",
             "kw": "117",
             "kvar": "68",
-            "!CONNCODE": ".3",
-            "latitude": "30.285207718857897",
-            "longitude": "-84.0734473429482"
+            "latitude": "30.28503989449815",
+            "longitude": "-84.07329481653457"
         },
         "36": {
             "object": "generator",
             "name": "solar_634_existing",
             "parent": "634",
+            "!CONNCODE": ".1",
             "phases": "1",
             "kv": "0.277",
             "kw": "440",
             "pf": "1",
-            "!CONNCODE": ".1",
-            "latitude": "30.286822188516812",
-            "longitude": "-84.07305292476852"
+            "latitude": "30.287125494782885",
+            "longitude": "-84.07282763699378"
         },
         "37": {
             "object": "storage",
             "name": "battery_634_existing",
             "parent": "634",
+            "!CONNCODE": ".1",
             "phases": "1",
             "kv": "0.277",
             "kwrated": "79",
@@ -476,26 +478,26 @@
             "%idlingkw": "1",
             "%r": "0",
             "%x": "50",
-            "!CONNCODE": ".1",
-            "latitude": "30.286832185947063",
-            "longitude": "-84.0729075232297"
+            "latitude": "30.287127005312566",
+            "longitude": "-84.0728286747472"
         },
         "38": {
             "object": "generator",
             "name": "solar_675_existing",
             "parent": "675",
+            "!CONNCODE": ".1.2.3",
             "phases": "3",
-            "kv": "2.4",
+            "kv": "4.16",
             "kw": "800",
             "pf": "1",
-            "!CONNCODE": ".1.2.3",
-            "latitude": "30.286852175764224",
-            "longitude": "-84.074374106917"
+            "latitude": "30.28717755045017",
+            "longitude": "-84.07437931996944"
         },
         "39": {
             "object": "generator",
             "name": "fossil_684_existing",
             "parent": "684",
+            "!CONNCODE": ".3",
             "phases": "1",
             "kw": "81",
             "pf": "1",
@@ -503,14 +505,14 @@
             "xdp": "0.27",
             "xdpp": "0.2",
             "h": "2",
-            "!CONNCODE": ".3",
-            "latitude": "30.28418799726776",
-            "longitude": "-84.07458982952173"
+            "latitude": "30.28409845954146",
+            "longitude": "-84.07431217780344"
         },
         "40": {
             "object": "storage",
             "name": "battery_684_existing",
             "parent": "684",
+            "!CONNCODE": ".3",
             "phases": "1",
             "kv": "2.4",
             "kwrated": "20",
@@ -524,30 +526,30 @@
             "%idlingkw": "1",
             "%r": "0",
             "%x": "50",
-            "!CONNCODE": ".3",
-            "latitude": "30.28412911520157",
-            "longitude": "-84.07433015878911"
+            "latitude": "30.28409162669598",
+            "longitude": "-84.07430910371761"
         },
         "41": {
             "object": "capacitor",
             "name": "cap1",
             "parent": "675",
+            "!CONNCODE": "",
             "phases": "3",
             "kvar": "600",
             "kv": "4.16",
-            "latitude": "30.28681788638879",
-            "longitude": "-84.07453693948929"
+            "latitude": "30.287181329712844",
+            "longitude": "-84.07460100512847"
         },
         "42": {
             "object": "capacitor",
             "name": "cap2",
             "parent": "611",
+            "!CONNCODE": ".3",
             "phases": "1",
             "kvar": "100",
             "kv": "2.4",
-            "!CONNCODE": ".3",
-            "latitude": "30.282880008592166",
-            "longitude": "-84.07464237632156"
+            "latitude": "30.283015718064124",
+            "longitude": "-84.07469298152947"
         },
         "43": {
             "object": "line",
@@ -702,6 +704,12 @@
             "linecode": "mtx601",
             "length": "1000",
             "units": "ft"
+        },
+        "55": {
+            "object": "!CMD",
+            "name": "open",
+            "!TARGET": "line.671680",
+            "term": "1"
         },
         "56": {
             "object": "!CMD",

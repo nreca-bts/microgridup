@@ -1,7 +1,9 @@
 {
     "MODEL_DIR": "lehigh1mg",
-    "BASE_DSS": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh1mg/circuit.dss",
-    "LOAD_CSV": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh1mg/loads.csv",
+    "BASE_DSS": "circuit.dss",
+    "LOAD_CSV": "loads_original.csv",
+    "ADDITIONAL_LOADSHAPE_CSV": null,
+    "ADDITIONAL_LOADSHAPE_METER": "",
     "QSTS_STEPS": 480,
     "REOPT_INPUTS": {
         "energyCost": 0.12,
@@ -9,6 +11,7 @@
         "demandCost": 20.0,
         "solarCanCurtail": true,
         "solarCanExport": true,
+        "urdbResponse": "",
         "year": 2017,
         "analysisYears": 25,
         "outageDuration": 48,
@@ -20,12 +23,12 @@
         "fossil": true,
         "wind": false,
         "solarCost": 1600.0,
-        "solarMax": 10000.0,
+        "solarMax": 100000.0,
         "solarMin": 0.0,
         "solarMacrsOptionYears": 0,
         "solarItcPercent": 0.26,
         "batteryCapacityCost": 420.0,
-        "batteryCapacityMax": 100000.0,
+        "batteryCapacityMax": 1000000.0,
         "batteryCapacityMin": 0.0,
         "batteryPowerCost": 840.0,
         "batteryPowerMax": 10000.0,
@@ -37,18 +40,18 @@
         "batteryPowerReplaceYear": 10,
         "batteryCapacityReplaceYear": 10,
         "dieselGenCost": 1000.0,
-        "dieselMax": 10000.0,
+        "dieselMax": 1000000.0,
         "dieselMin": 0.0,
-        "fuelAvailable": 150000.0,
+        "fuelAvailable": 12000.0,
         "minGenLoading": 0.0,
-        "dieselFuelCostGal": 1.5,
+        "dieselFuelCostGal": 3.0,
         "dieselCO2Factor": 24.1,
         "dieselOMCostKw": 35.0,
         "dieselOMCostKwh": 0.02,
-        "dieselOnlyRunsDuringOutage": false,
+        "dieselOnlyRunsDuringOutage": true,
         "dieselMacrsOptionYears": 0,
         "windCost": 4989.0,
-        "windMax": 1000.0,
+        "windMax": 100000.0,
         "windMin": 0.0,
         "windMacrsOptionYears": 0,
         "windItcPercent": 0.26,
@@ -59,9 +62,9 @@
             "gen_bus": "670",
             "gen_obs_existing": [
                 "solar_634_existing",
+                "battery_634_existing",
                 "solar_675_existing",
                 "fossil_684_existing",
-                "battery_634_existing",
                 "battery_684_existing"
             ],
             "loads": [
@@ -76,7 +79,10 @@
                 "652_residential",
                 "611_runway",
                 "645_hangar",
-                "646_office"
+                "646_office",
+                "670a_residential2",
+                "670b_residential2",
+                "670c_residential2"
             ],
             "parameter_overrides": {
                 "reopt_inputs": {}
@@ -87,21 +93,24 @@
     "FAULTED_LINES": [
         "650632"
     ],
-    "OUTAGE_CSV": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh1mg/outages.csv",
+    "OUTAGE_CSV": "outages.csv",
     "CRITICAL_LOADS": [
         "684_command_center",
         "634a_data_center",
         "634b_radar",
         "634c_atc_tower",
-        "692_warehouse2",
+        "645_hangar",
+        "646_office",
         "675a_hospital",
         "675b_residential1",
         "675c_residential1",
-        "611_runway",
         "652_residential"
     ],
-    "CREATION_DATE": "2024-08-30 19:01:46",
-    "DESCRIPTION": "",
+    "CREATION_DATE": "2026-12-19 10:34:59",
+    "DESCRIPTION": "One island with 12,000 gal of diesel. Ten critical meters, 48-hour target. Outage-only diesel at $3/gal. Uses saved Lehigh weather and emissions factors. Renewable share counts on-site generation only.",
     "singlePhaseRelayCost": 300.0,
-    "threePhaseRelayCost": 20000.0
+    "threePhaseRelayCost": 20000.0,
+    "LOAD_GROWTH_PERCENT": 0.0,
+    "LOAD_GROWTH_SPECIFIC": {},
+    "circuitSource": "uploaded"
 }

@@ -1,4 +1,0 @@
-2024-04-03 19:29:46,764 - Logging status updates for /Users/austinchang/programming/repositories/microgridup/microgridup/data/projects/lehigh1mg.
-2024-04-03 19:29:46,764 - Rerunning existing project. DSS file not moved.
-2024-04-03 19:29:46,764 - Rerunning existing project. Load CSV file not moved.
-2024-04-03 19:29:46,765 - Rerunning existing project. Outages CSV file not moved.

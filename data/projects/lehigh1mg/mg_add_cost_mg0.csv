@@ -14,3 +14,6 @@ mg0,652_residential,AMI disconnect meter(s),1,300.0
 mg0,611_runway,AMI disconnect meter(s),1,300.0
 mg0,645_hangar,AMI disconnect meter(s),1,300.0
 mg0,646_office,AMI disconnect meter(s),1,300.0
+mg0,670a_residential2,AMI disconnect meter(s),1,300.0
+mg0,670b_residential2,AMI disconnect meter(s),1,300.0
+mg0,670c_residential2,AMI disconnect meter(s),1,300.0

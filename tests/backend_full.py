@@ -23,6 +23,8 @@ def test_1mg():
 	# three residential meters at 670. Include them for load shedding and cost.
 	data = _lehigh_four_islands()
 	data['MODEL_DIR'] = 'lehigh1mg'
+	# Same total diesel inventory at one site or split between four tanks.
+	data['REOPT_INPUTS']['fuelAvailable'] *= len(data['MICROGRIDS'])
 	islands = data['MICROGRIDS'].values()
 	data['MICROGRIDS'] = {'mg0': {
 		'gen_bus': '670',
@@ -311,13 +313,13 @@ def _lehigh_four_islands():
 			'dieselGenCost': 1000.0,
 			'dieselMax': 1000000.0,
 			'dieselMin': 0.0,
-			'fuelAvailable': 1000000.0,
+			'fuelAvailable': 3000.0,  # gallons per island
 			'minGenLoading': 0.0,
-			'dieselFuelCostGal': 1.5,
+			'dieselFuelCostGal': 3.0,
 			'dieselCO2Factor': 24.1,
 			'dieselOMCostKw': 35.0,
 			'dieselOMCostKwh': 0.02,
-			'dieselOnlyRunsDuringOutage': False,
+			'dieselOnlyRunsDuringOutage': True,
 			'dieselMacrsOptionYears': 0,
 			'windCost': 4989.0,
 			'windMax': 100000.0,

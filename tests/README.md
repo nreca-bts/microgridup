@@ -15,7 +15,11 @@ Python discovers every `tests/test_*.py` module and runs up to four worker proce
 
 For just the six backend scenarios, run `python3 -m unittest tests.test_backend_inputs`. The tests pass the real Lehigh and Mackelroy cases through MicrogridUP and OMF, intercepting the request before Julia launches. They check island switches, meter assignments, all 8,760 hours of load and critical load per island, and the 48-hour outage windows. They cannot verify optimizer feasibility or cost.
 
-The same suite runs partitioning, wizard, resilience, control and hosting capacity checks. Each writable example gets its own temporary copy. The saved Lehigh run checks OpenDSS voltage minima, the 48-hour outage dispatch, equipment purchases and project financials. Its historical normal demand is site-wide, so only the full scenarios compare all 8,760 hours of dispatch with the assigned meters. Keep the saved `lehigh1mg` and `lehigh4mgs` projects and the inputs in `tests/fixtures/` available.
+The same suite runs partitioning, wizard, resilience, control and hosting capacity checks. Each writable example gets its own temporary copy. Both bundled Lehigh studies are checked against their assigned meters for all 8,760 hours, including the 48-hour sizing outage. These checks also reconcile OpenDSS voltage minima, equipment purchases, cash flows and outage coverage without running another optimization. Keep the saved `lehigh1mg` and `lehigh4mgs` projects and the inputs in `tests/fixtures/` available.
+
+Both examples protect the same ten meters for a target of 48 hours. Each has 12,000 gallons of outage-only diesel at $3 per gallon, split equally among the physical islands. These are tutorial assumptions. The separate pooled sizing comparison in the four-island report uses one set of equipment and fuel limits (3,000 gallons). Use `lehigh1mg` for the 12,000-gallon single-island case.
+
+The saved runs used Julia 1.10.10 and REopt.jl 0.59.2 with the same saved Lehigh hourly PV, wind and grid emissions profiles. Renewable share counts on-site generation only. Live reruns can use updated resource data and produce different results. See each project's `study_run.json` and `reopt_*/REoptInputs.json` for the versions and inputs. The voltage and generator warnings describe real limits in these simulations. Passing the consistency checks does not establish electrical feasibility.
 
 ## Integration checks
 

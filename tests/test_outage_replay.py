@@ -78,25 +78,29 @@ new object=load.outside bus1=upstream.1
 		self.assertEqual(self.charts['Microgrid (2020)']['ASAI'], 1)
 
 	def test_lehigh_four_microgrid_history(self):
-		# The bundled example has 100 numeric component IDs. Each island survives
-		# every external event, while three internal lines interrupt critical loads.
+		# Isolate fault location from the available fuel and battery charge. With
+		# unlimited backup only three internal lines and transformer xfm1 interrupt
+		# critical loads in the 100 recorded events.
 		report = Path('report.html').resolve()
 		os.chdir(Path(resilience.microgridup.PROJ_DIR) / 'lehigh4mgs')
 		data = json.loads(Path('allInputData.json').read_text())
-		with patch.object(resilience.go.Figure, 'to_html', return_value=''):
+		with patch.object(resilience, 'hourly_survival', return_value=[8760] * 8760), \
+				patch.object(resilience.go.Figure, 'to_html', return_value=''):
 			resilience.main('outages.csv', data, 'circuit_plus_mgAll.dss', report)
 		table = pd.read_html(io.StringIO(report.read_text()), keep_default_na=False, index_col=0)[0]
 		self.assertEqual(len(table), 100)
 		critical = set(data['CRITICAL_LOADS'])
-		interruptions = 0
+		interruptions = {'645646': 0, '692675': 0, '684652': 0, 'xfm1': 0}
 		for _, row in table.iterrows():
 			residual = set(row['Microgrid Meters Affected'].split()) - {'None'}
 			self.assertEqual(residual - critical, set(row['Meters Affected'].split()) - critical - {'None'})
 			actual = critical & residual
-			expected = critical.intersection(row['Meters Affected'].split()) if row['ComponentAff'] in (645646, 692675, 684652) else set()
+			component = str(row['ComponentAff'])
+			expected = critical.intersection(row['Meters Affected'].split()) if component in interruptions else set()
 			self.assertEqual(actual, expected)
-			interruptions += len(actual)
-		self.assertEqual(interruptions, 46)
+			if component in interruptions:
+				interruptions[component] += len(actual)
+		self.assertEqual(interruptions, {'645646': 8, '692675': 21, '684652': 6, 'xfm1': 12})
 
 	def test_shed_noncritical_meters_receive_no_coverage(self):
 		table = self.replay(

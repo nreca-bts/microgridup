@@ -23,7 +23,7 @@ def _saved_report(projects):
 	sample = ROOT / 'data/projects/lehigh1mg'
 	project = projects / sample.name
 	project.mkdir()
-	for filename in ('allInputData.json', 'circuit.dss', 'loads.csv', 'outages.csv'):
+	for filename in ('allInputData.json', 'circuit.dss', 'loads.csv', 'loads_original.csv', 'outages.csv'):
 		shutil.copyfile(sample / filename, project / filename)
 	inputs = json.loads((project / 'allInputData.json').read_text())
 	templates = Environment(loader=FileSystemLoader(ROOT / 'templates'))

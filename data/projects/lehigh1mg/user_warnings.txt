@@ -1,5 +1,12 @@
-More than one load voltage is specified on microgrid mg0. Check Oneline diagram to verify that phases and voltages of ('634a_data_center', '634b_radar', '634c_atc_tower', '675a_hospital', '675b_residential1', '675c_residential1', '692_warehouse2', '684_command_center', '652_residential', '611_runway', '645_hangar', '646_office') are correctly supported by gen_bus 670.
+Before adding generation, the hosting capacity snapshot already shows 5 elements above thermal ratings (Transformer.xfm1 at 167.0% of its normal rating), maximum voltage 1.056 pu at rg60.3, minimum voltage 0.802 pu at 652.3. Existing overloads or high voltage can limit hosting capacity at other buses. Check low voltage against the hourly load voltage plots.
+More than one load voltage is specified on microgrid mg0. Check Oneline diagram to verify that phases and voltages of ('634a_data_center', '634b_radar', '634c_atc_tower', '675a_hospital', '675b_residential1', '675c_residential1', '692_warehouse2', '684_command_center', '652_residential', '611_runway', '645_hangar', '646_office', '670a_residential2', '670b_residential2', '670c_residential2') are correctly supported by gen_bus 670.
 Pre-existing battery battery_634_existing will not be utilized to support loads in microgrid mg0.
 Pre-existing battery battery_684_existing will not be utilized to support loads in microgrid mg0.
 Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
 Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
+Grid-connected OpenDSS power for solar_675_existing differed from its schedule by over 0.01 kW + 0.1% in 21 of 480 hours. Largest difference at hour 474 was 0.40 kW (scheduled 47.49, simulated 47.09, positive for output).
+Grid-connected load voltage outside 0.95–1.05 pu in 367 of 480 simulated hours (minimum 0.8758 pu at 652_residential V3(PU), hour 258, maximum 1.0724 pu at 675a_hospital V1(PU), hour 157).
+mg0 generator leadgen_670 cannot follow the simulated outage dispatch. Output exceeded the 1442.25 kW rating in 14 outage hours. Peak output was 1896.5512 kW, an excess of 454.3012 kW. Check dispatch or add capacity.
+mg0 generator leadgen_670 (1442.25 kW) is outside the fuel tables for natural gas (20–1000 kW). Affected fuel and storage estimates are unavailable.
+mg0 critical service voltage was outside 0.95–1.05 pu in 23 of 48 outage hours. Minimum measured 0.9357 pu at 634a_data_center (V1) on 2017-08-16 15:00. Check service connections, voltage regulation and feeder drop.
+mg0 falls short of 48 hours for 187 of 8,760 outage starts. Review the hourly replay before accepting this design.

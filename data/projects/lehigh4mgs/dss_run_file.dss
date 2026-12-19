@@ -1,59 +1,59 @@
-redirect "circuit_control.dss"
-set datapath="/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs"
+clear
+set datapath="."
+redirect "./circuit_control.dss"
+set datapath="."
 set maxcontroliter=1000
 calcvoltagebases
-new object=monitor.monvsource-source element=vsource.source terminal=1 mode=0
-new object=monitor.monvsource-secondsource element=vsource.secondsource terminal=1 mode=0
+new object=monitor.monvsource-source element=Vsource.source terminal=1 mode=0
+new object=monitor.monvsource-secondsource element=Vsource.secondsource terminal=1 mode=0
 new object=monitor.monregcontrol-reg1 element=transformer.reg1 terminal=2 mode=2
 new object=monitor.monregcontrol-reg2 element=transformer.reg2 terminal=2 mode=2
 new object=monitor.monregcontrol-reg3 element=transformer.reg3 terminal=2 mode=2
-new object=monitor.monload-684_command_center element=load.684_command_center terminal=1 mode=0
-new object=monitor.monload-634a_data_center element=load.634a_data_center terminal=1 mode=0
-new object=monitor.monload-634b_radar element=load.634b_radar terminal=1 mode=0
-new object=monitor.monload-634c_atc_tower element=load.634c_atc_tower terminal=1 mode=0
-new object=monitor.monload-645_hangar element=load.645_hangar terminal=1 mode=0
-new object=monitor.monload-646_office element=load.646_office terminal=1 mode=0
-new object=monitor.monload-692_warehouse2 element=load.692_warehouse2 terminal=1 mode=0
-new object=monitor.monload-675a_hospital element=load.675a_hospital terminal=1 mode=0
-new object=monitor.monload-675b_residential1 element=load.675b_residential1 terminal=1 mode=0
-new object=monitor.monload-675c_residential1 element=load.675c_residential1 terminal=1 mode=0
-new object=monitor.monload-611_runway element=load.611_runway terminal=1 mode=0
-new object=monitor.monload-652_residential element=load.652_residential terminal=1 mode=0
-new object=monitor.monload-670a_residential2 element=load.670a_residential2 terminal=1 mode=0
-new object=monitor.monload-670b_residential2 element=load.670b_residential2 terminal=1 mode=0
-new object=monitor.monload-670c_residential2 element=load.670c_residential2 terminal=1 mode=0
-new object=monitor.mongenerator-solar_634_existing element=generator.solar_634_existing terminal=1 mode=1 ppolar=no
-new object=monitor.mongenerator-solar_675_existing element=generator.solar_675_existing terminal=1 mode=1 ppolar=no
-new object=monitor.mongenerator-fossil_684_existing element=generator.fossil_684_existing terminal=1 mode=1 ppolar=no
-new object=monitor.moncapacitor-cap1 element=capacitor.cap1 terminal=1 mode=6
-new object=monitor.moncapacitor-cap2 element=capacitor.cap2 terminal=1 mode=6
-new object=monitor.mongenerator-battery_634 element=storage.battery_634 terminal=1 mode=1 ppolar=no
-new object=monitor.monvsource-lead_gen_634 element=vsource.lead_gen_634 terminal=1 mode=0
-new object=monitor.mongenerator-solar_634 element=generator.solar_634 terminal=1 mode=1 ppolar=no
-new object=monitor.mongenerator-battery_675 element=storage.battery_675 terminal=1 mode=1 ppolar=no
-new object=monitor.monvsource-lead_gen_675 element=vsource.lead_gen_675 terminal=1 mode=0
-new object=monitor.mongenerator-solar_675 element=generator.solar_675 terminal=1 mode=1 ppolar=no
-new object=monitor.mongenerator-battery_684 element=storage.battery_684 terminal=1 mode=1 ppolar=no
-new object=monitor.monvsource-lead_gen_684 element=vsource.lead_gen_684 terminal=1 mode=0
-new object=monitor.mongenerator-solar_684 element=generator.solar_684 terminal=1 mode=1 ppolar=no
-new object=monitor.mongenerator-battery_646 element=storage.battery_646 terminal=1 mode=1 ppolar=no
-new object=monitor.monvsource-lead_gen_646 element=vsource.lead_gen_646 terminal=1 mode=0
-new object=monitor.mongenerator-solar_646 element=generator.solar_646 terminal=1 mode=1 ppolar=no
+new object=monitor.monload-684_command_center element=Load.684_command_center terminal=1 mode=0
+new object=monitor.monload-634a_data_center element=Load.634a_data_center terminal=1 mode=0
+new object=monitor.monload-634b_radar element=Load.634b_radar terminal=1 mode=0
+new object=monitor.monload-634c_atc_tower element=Load.634c_atc_tower terminal=1 mode=0
+new object=monitor.monload-645_hangar element=Load.645_hangar terminal=1 mode=0
+new object=monitor.monload-646_office element=Load.646_office terminal=1 mode=0
+new object=monitor.monload-692_warehouse2 element=Load.692_warehouse2 terminal=1 mode=0
+new object=monitor.monload-675a_hospital element=Load.675a_hospital terminal=1 mode=0
+new object=monitor.monload-675b_residential1 element=Load.675b_residential1 terminal=1 mode=0
+new object=monitor.monload-675c_residential1 element=Load.675c_residential1 terminal=1 mode=0
+new object=monitor.monload-611_runway element=Load.611_runway terminal=1 mode=0
+new object=monitor.monload-652_residential element=Load.652_residential terminal=1 mode=0
+new object=monitor.monload-670a_residential2 element=Load.670a_residential2 terminal=1 mode=0
+new object=monitor.monload-670b_residential2 element=Load.670b_residential2 terminal=1 mode=0
+new object=monitor.monload-670c_residential2 element=Load.670c_residential2 terminal=1 mode=0
+new object=monitor.mongenerator-solar_634_existing element=Generator.solar_634_existing terminal=1 mode=1 ppolar=no
+new object=monitor.mongenerator-solar_675_existing element=Generator.solar_675_existing terminal=1 mode=1 ppolar=no
+new object=monitor.mongenerator-fossil_684_existing element=Generator.fossil_684_existing terminal=1 mode=1 ppolar=no
+new object=monitor.moncapacitor-cap1 element=Capacitor.cap1 terminal=1 mode=6
+new object=monitor.moncapacitor-cap2 element=Capacitor.cap2 terminal=1 mode=6
+new object=monitor.monvsource-leadgen_634 element=Vsource.leadgen_634 terminal=1 mode=0
+new object=monitor.mongenerator-battery_675 element=Storage.battery_675 terminal=1 mode=1 ppolar=no
+new object=monitor.monvsource-leadgen_675 element=Vsource.leadgen_675 terminal=1 mode=0
+new object=monitor.mongenerator-solar_675 element=Generator.solar_675 terminal=1 mode=1 ppolar=no
+new object=monitor.mongenerator-battery_684 element=Storage.battery_684 terminal=1 mode=1 ppolar=no
+new object=monitor.monvsource-leadgen_684 element=Vsource.leadgen_684 terminal=1 mode=0
+new object=monitor.mongenerator-solar_684 element=Generator.solar_684 terminal=1 mode=1 ppolar=no
+new object=monitor.monvsource-leadgen_646 element=Vsource.leadgen_646 terminal=1 mode=0
+new object=monitor.mongenerator-solar_646 element=Generator.solar_646 terminal=1 mode=1 ppolar=no
 set mode=yearly stepsize=60m 
 set number=1
+new monitor.mgu_solution_b86c7b9d3073426eac502c1d64677db2 element=vsource.source terminal=1 mode=5
+set hour=5439
 
-				open line.line_for_lead_gen_634
+				open line.line_for_leadgen_634
 				calcv
 			
-				open line.line_for_lead_gen_675
+				open line.line_for_leadgen_675
 				calcv
 			
-				open line.line_for_lead_gen_684
+				open line.line_for_leadgen_684
 				calcv
 			
-				open line.line_for_lead_gen_646
+				open line.line_for_leadgen_646
 				calcv
-			solve
 solve
 solve
 solve
@@ -77,37 +77,23 @@ solve
 solve
 solve
 solve
+solve
+open object=line.650632 term=1
+open object=line.632633 term=1
+open object=line.671692 term=1
+open object=line.671684 term=1
+open object=line.632645 term=1
 
-			open object=line.650632 term=1
-			open object=line.650632 term=2
-			open object=line.650632 term=3
-		
-			open object=line.632633 term=1
-			open object=line.632633 term=2
-			open object=line.632633 term=3
-		
-				close line.line_for_lead_gen_634
+				close line.line_for_leadgen_634
 				calcv
 			
-			open object=line.671692 term=1
-			open object=line.671692 term=2
-			open object=line.671692 term=3
-		
-				close line.line_for_lead_gen_675
+				close line.line_for_leadgen_675
 				calcv
 			
-			open object=line.671684 term=1
-			open object=line.671684 term=2
-			open object=line.671684 term=3
-		
-				close line.line_for_lead_gen_684
+				close line.line_for_leadgen_684
 				calcv
 			
-			open object=line.632645 term=1
-			open object=line.632645 term=2
-			open object=line.632645 term=3
-		
-				close line.line_for_lead_gen_646
+				close line.line_for_leadgen_646
 				calcv
 			calcv
 solve
@@ -158,37 +144,22 @@ solve
 solve
 solve
 solve
+close object=line.650632 term=1 cond=0
+close object=line.632633 term=1 cond=0
+close object=line.671692 term=1 cond=0
+close object=line.671684 term=1 cond=0
+close object=line.632645 term=1 cond=0
 
-			close object=line.650632 term=1
-			close object=line.650632 term=2
-			close object=line.650632 term=3
-		
-			close object=line.632633 term=1
-			close object=line.632633 term=2
-			close object=line.632633 term=3
-		
-				open line.line_for_lead_gen_634
+				open line.line_for_leadgen_634
 				calcv
 			
-			close object=line.671692 term=1
-			close object=line.671692 term=2
-			close object=line.671692 term=3
-		
-				open line.line_for_lead_gen_675
+				open line.line_for_leadgen_675
 				calcv
 			
-			close object=line.671684 term=1
-			close object=line.671684 term=2
-			close object=line.671684 term=3
-		
-				open line.line_for_lead_gen_684
+				open line.line_for_leadgen_684
 				calcv
 			
-			close object=line.632645 term=1
-			close object=line.632645 term=2
-			close object=line.632645 term=3
-		
-				open line.line_for_lead_gen_646
+				open line.line_for_leadgen_646
 				calcv
 			calcv
 solve
@@ -214,6 +185,7 @@ solve
 solve
 solve
 solve
+export monitors mgu_solution_b86c7b9d3073426eac502c1d64677db2
 solve
 export monitors monitorname=monvsource-source
 export monitors monitorname=monvsource-secondsource
@@ -240,15 +212,12 @@ export monitors monitorname=mongenerator-solar_675_existing
 export monitors monitorname=mongenerator-fossil_684_existing
 export monitors monitorname=moncapacitor-cap1
 export monitors monitorname=moncapacitor-cap2
-export monitors monitorname=mongenerator-battery_634
-export monitors monitorname=monvsource-lead_gen_634
-export monitors monitorname=mongenerator-solar_634
+export monitors monitorname=monvsource-leadgen_634
 export monitors monitorname=mongenerator-battery_675
-export monitors monitorname=monvsource-lead_gen_675
+export monitors monitorname=monvsource-leadgen_675
 export monitors monitorname=mongenerator-solar_675
 export monitors monitorname=mongenerator-battery_684
-export monitors monitorname=monvsource-lead_gen_684
+export monitors monitorname=monvsource-leadgen_684
 export monitors monitorname=mongenerator-solar_684
-export monitors monitorname=mongenerator-battery_646
-export monitors monitorname=monvsource-lead_gen_646
+export monitors monitorname=monvsource-leadgen_646
 export monitors monitorname=mongenerator-solar_646
