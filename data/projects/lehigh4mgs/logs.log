@@ -1,57 +1,26 @@
-2024-08-30 18:36:10,402 Process-4  root Logging status updates for /home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs.
-2024-08-30 18:36:10,404 Process-4  root Rerunning existing project. "circuit.dss" file not moved.
-2024-08-30 18:36:10,408 Process-4  root Rerunning existing project. "loads.csv" file not moved.
-2024-08-30 18:36:10,410 Process-4  root Rerunning existing project. "outages.csv" file not moved.
-2024-08-30 18:43:52,655 Process-4  root load_phases on bus_name: phases ['1'] on bus 634.1
-2024-08-30 18:43:52,667 Process-4  root load_phases on bus_name: phases ['1'] on bus 634.1
-2024-08-30 18:43:52,675 Process-4  root load_phases on bus_name: phases ['1'] on bus 634.1
-2024-08-30 18:43:52,695 Process-4  root mg_phase_and_kv out_dict: {'gen_bus': '634', 'phases': ['1'], 'kv': 0.27712812921102037}
-2024-08-30 18:43:52,776 Process-4  root Pre-existing battery battery_634_existing will not be utilized to support loads in microgrid mg0.
+2026-12-19 10:39:29,728 MainProcess root Logging status updates for ..
+2026-12-19 10:39:30,616 MainProcess microgridup_hosting_cap Before adding generation, the hosting capacity snapshot already shows 5 elements above thermal ratings (Transformer.xfm1 at 167.0% of its normal rating), maximum voltage 1.056 pu at rg60.3, minimum voltage 0.802 pu at 652.3. Existing overloads or high voltage can limit hosting capacity at other buses. Check low voltage against the hourly load voltage plots.
+2026-12-19 10:39:33,016 ForkProcess-1 reopt_mg0 mg0 has 79 kW / 307 kWh of existing storage. REopt selected no storage, so this design gives the batteries no dispatch or outage credit.
+2026-12-19 10:39:38,500 MainProcess root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
+2026-12-19 10:39:38,517 MainProcess root Generation sizes for mg0: {'solar_size_total': 440.0, 'solar_size_existing': 440.0, 'solar_size_new': 0.0, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 249.93, 'fossil_size_existing': 0.0, 'fossil_size_new': 249.93, 'battery_cap_total': -0.0, 'battery_cap_existing': 307.0, 'battery_cap_new': 0.0, 'battery_pow_total': 0.0, 'battery_pow_existing': 79.0, 'battery_pow_new': 0.0}
+2026-12-19 10:39:39,679 MainProcess root Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
+2026-12-19 10:39:39,711 MainProcess root Generation sizes for mg1: {'solar_size_total': 1008.0345, 'solar_size_existing': 800.0, 'solar_size_new': 208.03449999999998, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 508.92, 'fossil_size_existing': 0.0, 'fossil_size_new': 508.92, 'battery_cap_total': 255.87, 'battery_cap_existing': 0.0, 'battery_cap_new': 255.87, 'battery_pow_total': 109.49, 'battery_pow_existing': 0.0, 'battery_pow_new': 109.49}
+2026-12-19 10:39:40,091 MainProcess root Limiting peak storage dispatch in mg2 from 160.9020 kW to 160.9000 kW.
+2026-12-19 10:39:40,091 MainProcess root Pre-existing battery battery_684_existing will not be utilized to support loads in microgrid mg2.
 
-2024-08-30 18:43:52,970 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:52,971 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:52,973 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:53,050 Process-4  root microgrid_report_csv() gen_sizes into CSV report: {'solar_size_total': 1663.3458, 'solar_size_existing': 440.0, 'solar_size_new': 1223.3458, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 305.84, 'fossil_size_existing': 0.0, 'fossil_size_new': 305.84, 'battery_cap_total': 248.12, 'battery_cap_existing': 307.0, 'battery_cap_new': 0.0, 'battery_pow_total': 137.43, 'battery_pow_existing': 79.0, 'battery_pow_new': 58.43000000000001}
-2024-08-30 18:43:53,269 Process-4  root load_phases on bus_name: phases ['1', '2', '3'] on bus 675.1.2.3
-2024-08-30 18:43:53,286 Process-4  root load_phases on bus_name: phases ['1', '2', '3'] on bus 675.1.2.3
-2024-08-30 18:43:53,290 Process-4  root load_phases on bus_name: phases ['1', '2', '3'] on bus 675.1.2.3
-2024-08-30 18:43:53,298 Process-4  root load_phases on bus_name: phases ['1', '2', '3'] on bus 692.1.2.3
-2024-08-30 18:43:53,396 Process-4  root mg_phase_and_kv out_dict: {'gen_bus': '675', 'phases': ['1', '2', '3'], 'kv': 2.4017771198288433}
-2024-08-30 18:43:53,526 Process-4  root Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
-
-2024-08-30 18:43:53,527 Process-4  root Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
-
-2024-08-30 18:43:53,529 Process-4  root Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
-
-2024-08-30 18:43:53,531 Process-4  root Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
-
-2024-08-30 18:43:53,593 Process-4  root microgrid_report_csv() gen_sizes into CSV report: {'solar_size_total': 2969.1354, 'solar_size_existing': 800.0, 'solar_size_new': 2169.1354, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 713.06, 'fossil_size_existing': 0.0, 'fossil_size_new': 713.06, 'battery_cap_total': 304.15, 'battery_cap_existing': 0.0, 'battery_cap_new': 304.15, 'battery_pow_total': 181.09, 'battery_pow_existing': 0.0, 'battery_pow_new': 181.09}
-2024-08-30 18:43:53,885 Process-4  root load_phases on bus_name: phases ['3'] on bus 684.3
-2024-08-30 18:43:53,887 Process-4  root load_phases on bus_name: phases ['3'] on bus 652.3
-2024-08-30 18:43:53,890 Process-4  root load_phases on bus_name: phases ['3'] on bus 611.3
-2024-08-30 18:43:53,984 Process-4  root mg_phase_and_kv out_dict: {'gen_bus': '684', 'phases': ['3'], 'kv': 2.4017771198288433}
-2024-08-30 18:43:54,018 Process-4  root Pre-existing battery battery_684_existing will not be utilized to support loads in microgrid mg2.
-
-2024-08-30 18:43:54,132 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:54,136 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:54,137 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:54,247 Process-4  root microgrid_report_csv() gen_sizes into CSV report: {'solar_size_total': 2957.6143, 'solar_size_existing': 0.0, 'solar_size_new': 2957.6143, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 990.22, 'fossil_size_existing': 81.0, 'fossil_size_new': 909.22, 'battery_cap_total': 171.97, 'battery_cap_existing': 100.0, 'battery_cap_new': 71.97, 'battery_pow_total': 130.41, 'battery_pow_existing': 20.0, 'battery_pow_new': 110.41}
-2024-08-30 18:43:54,620 Process-4  root load_phases on bus_name: phases ['2'] on bus 645.2
-2024-08-30 18:43:54,621 Process-4  root load_phases on bus_name: phases ['2'] on bus 646.2
-2024-08-30 18:43:54,785 Process-4  root mg_phase_and_kv out_dict: {'gen_bus': '646', 'phases': ['2'], 'kv': 2.4017771198288433}
-2024-08-30 18:43:54,984 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:54,984 Process-4  root Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-
-2024-08-30 18:43:55,084 Process-4  root microgrid_report_csv() gen_sizes into CSV report: {'solar_size_total': 1538.416, 'solar_size_existing': 0.0, 'solar_size_new': 1538.416, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 384.6, 'fossil_size_existing': 0.0, 'fossil_size_new': 384.6, 'battery_cap_total': 213.7, 'battery_cap_existing': 0.0, 'battery_cap_new': 213.7, 'battery_pow_total': 144.5, 'battery_pow_existing': 0.0, 'battery_pow_new': 144.5}
-2024-08-30 18:43:55,802 Process-4  root QSTS with circuit_plus_mgAll.dss AND CWD IS /home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs
-2024-08-30 18:44:01,960 Process-4  root CONTROLLING ON {'mg0': mappingproxy({'gen_bus': '634', 'gen_obs_existing': ('solar_634_existing', 'battery_634_existing'), 'loads': ('634a_data_center', '634b_radar', '634c_atc_tower'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '632633'}), 'mg1': mappingproxy({'gen_bus': '675', 'gen_obs_existing': ('solar_675_existing',), 'loads': ('675a_hospital', '675b_residential1', '675c_residential1', '692_warehouse2'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '671692'}), 'mg2': mappingproxy({'gen_bus': '684', 'gen_obs_existing': ('fossil_684_existing', 'battery_684_existing'), 'loads': ('684_command_center', '652_residential', '611_runway'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '671684'}), 'mg3': mappingproxy({'gen_bus': '646', 'gen_obs_existing': (), 'loads': ('645_hangar', '646_office'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '632645'})}
-2024-08-30 18:44:02,021 Process-4  root reduced 692_warehouse2 from 170kW to 0kW.
-2024-08-30 18:44:02,067 Process-4  root reduced 611_runway from 170kW to 0kW.
-2024-08-30 18:44:07,168 Process-4  root Control microgrids count 4 and renewable count 0
+2026-12-19 10:39:40,620 MainProcess root Generation sizes for mg2: {'solar_size_total': 1341.2069, 'solar_size_existing': 0.0, 'solar_size_new': 1341.2069, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 623.35, 'fossil_size_existing': 81.0, 'fossil_size_new': 542.35, 'battery_cap_total': 421.83, 'battery_cap_existing': 100.0, 'battery_cap_new': 321.83, 'battery_pow_total': 160.9, 'battery_pow_existing': 20.0, 'battery_pow_new': 140.9}
+2026-12-19 10:39:41,744 MainProcess root Generation sizes for mg3: {'solar_size_total': 309.32, 'solar_size_existing': 0.0, 'solar_size_new': 309.32, 'wind_size_total': 0, 'wind_size_existing': 0.0, 'wind_size_new': 0.0, 'fossil_size_total': 365.92, 'fossil_size_existing': 0.0, 'fossil_size_new': 365.92, 'battery_cap_total': -0.0, 'battery_cap_existing': 0.0, 'battery_cap_new': 0.0, 'battery_pow_total': -0.0, 'battery_pow_existing': 0.0, 'battery_pow_new': 0.0}
+2026-12-19 10:39:42,098 MainProcess root QSTS with circuit_plus_mgAll.dss AND CWD IS .
+2026-12-19 10:39:42,920 MainProcess root Grid-connected OpenDSS power for battery_684 differed from its schedule by over 0.01 kW + 0.1% in 60 of 480 hours. Largest difference at hour 234 was 3.18 kW (scheduled 160.13, simulated 156.96, positive for output).
+2026-12-19 10:39:42,924 MainProcess root Grid-connected OpenDSS power for solar_684 differed from its schedule by over 0.01 kW + 0.1% in 47 of 480 hours. Largest difference at hour 230 was 2.31 kW (scheduled 187.10, simulated 184.79, positive for output).
+2026-12-19 10:39:43,031 MainProcess microgridup_hosting_cap Grid-connected load voltage outside 0.95–1.05 pu in 293 of 480 simulated hours (minimum 0.8887 pu at 652_residential V3(PU), hour 474).
+2026-12-19 10:39:43,788 MainProcess root CONTROLLING ON {'mg0': mappingproxy({'gen_bus': '634', 'gen_obs_existing': ('solar_634_existing', 'battery_634_existing'), 'loads': ('634a_data_center', '634b_radar', '634c_atc_tower'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '632633'}), 'mg1': mappingproxy({'gen_bus': '675', 'gen_obs_existing': ('solar_675_existing',), 'loads': ('675a_hospital', '675b_residential1', '675c_residential1', '692_warehouse2'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '671692'}), 'mg2': mappingproxy({'gen_bus': '684', 'gen_obs_existing': ('fossil_684_existing', 'battery_684_existing'), 'loads': ('684_command_center', '652_residential', '611_runway'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '671684'}), 'mg3': mappingproxy({'gen_bus': '646', 'gen_obs_existing': (), 'loads': ('645_hangar', '646_office'), 'parameter_overrides': mappingproxy({'reopt_inputs': mappingproxy({})}), 'switch': '632645'})}
+2026-12-19 10:39:44,721 MainProcess root mg0 generator leadgen_634 cannot follow the simulated outage dispatch. Output exceeded the 249.93 kW rating in 6 outage hours. Peak output was 276.70319 kW, an excess of 26.77319 kW. Check dispatch or add capacity.
+2026-12-19 10:39:44,747 MainProcess root mg1 generator leadgen_675 cannot follow the simulated outage dispatch. Output exceeded the 508.92 kW rating in 11 outage hours. Peak output was 618.42628 kW, an excess of 109.50628 kW. Check dispatch or add capacity.
+2026-12-19 10:39:44,773 MainProcess root mg2 generator leadgen_684 cannot follow the simulated outage dispatch. Output exceeded the 542.35 kW rating in 15 outage hours. Peak output was 702.14121 kW, an excess of 159.79121 kW. Check dispatch or add capacity.
+2026-12-19 10:39:45,359 MainProcess root Control simulates one 48-hour outage beginning 2017-08-16 15:00. Some islands were sized for a different outage. See the Control tab for their sizing intervals.
+2026-12-19 10:39:45,360 MainProcess root Control microgrids count 4 and renewable count 0
+2026-12-19 10:39:50,567 MainProcess root mg0 falls short of 48 hours for 1,734 of 8,760 outage starts. Review the hourly replay before accepting this design.
+2026-12-19 10:39:50,682 MainProcess root mg1 falls short of 48 hours for 272 of 8,760 outage starts. Review the hourly replay before accepting this design.
+2026-12-19 10:39:50,949 MainProcess root mg2 falls short of 48 hours for 1,009 of 8,760 outage starts. Review the hourly replay before accepting this design.
+2026-12-19 10:39:51,277 MainProcess root mgCentral falls short of 48 hours for 254 of 8,760 outage starts. Review the hourly replay before accepting this design.

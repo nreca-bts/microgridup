@@ -24,22 +24,21 @@ new object=load.634b_radar bus1=634.1 phases=1 conn=wye model=1 kv=0.277 kw=120 
 new object=load.634c_atc_tower bus1=634.1 phases=1 conn=wye model=1 kv=0.277 kw=120 kvar=90
 new object=load.645_hangar bus1=645.2 phases=1 conn=wye model=1 kv=2.4 kw=170 kvar=125
 new object=load.646_office bus1=646.2 phases=1 conn=wye model=2 kv=2.4 kw=230 kvar=132
-new object=load.692_warehouse2 bus1=692.1.2.3 phases=3 conn=delta model=5 kv=2.4 kw=170 kvar=151
-new object=load.675a_hospital bus1=675.1.2.3 phases=3 conn=wye model=1 kv=2.4 kw=485 kvar=190
-new object=load.675b_residential1 bus1=675.1.2.3 phases=3 conn=wye model=1 kv=2.4 kw=68 kvar=60
-new object=load.675c_residential1 bus1=675.1.2.3 phases=3 conn=wye model=1 kv=2.4 kw=290 kvar=212
+new object=load.692_warehouse2 bus1=692.1.2.3 phases=3 conn=delta model=5 kv=4.16 kw=170 kvar=151
+new object=load.675a_hospital bus1=675.1.2.3 phases=3 conn=wye model=1 kv=4.16 kw=485 kvar=190
+new object=load.675b_residential1 bus1=675.1.2.3 phases=3 conn=wye model=1 kv=4.16 kw=68 kvar=60
+new object=load.675c_residential1 bus1=675.1.2.3 phases=3 conn=wye model=1 kv=4.16 kw=290 kvar=212
 new object=load.611_runway bus1=611.3 phases=1 conn=wye model=5 kv=2.4 kw=170 kvar=80
 new object=load.652_residential bus1=652.3 phases=1 conn=wye model=2 kv=2.4 kw=128 kvar=86
 new object=load.670a_residential2 bus1=670.1 phases=1 conn=wye model=1 kv=2.4 kw=17 kvar=10
 new object=load.670b_residential2 bus1=670.2 phases=1 conn=wye model=1 kv=2.4 kw=66 kvar=38
 new object=load.670c_residential2 bus1=670.3 phases=1 conn=wye model=1 kv=2.4 kw=117 kvar=68
 new object=generator.solar_634_existing bus1=634.1 phases=1 kv=0.277 kw=440 pf=1
-new object=storage.battery_634_existing bus1=634.1 phases=1 kv=0.277 kwrated=81 kwhstored=307 kwhrated=307 dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 %idlingkw=1
-new object=generator.solar_675_existing bus1=675.1.2.3 phases=3 kv=2.4 kw=800 pf=1
+new object=storage.battery_634_existing bus1=634.1 phases=1 kv=0.277 kwrated=79 kwhstored=307 kwhrated=307 dispmode=default %charge=100 %discharge=100 %effcharge=100 %effdischarge=100 %idlingkw=1 %r=0 %x=50
+new object=generator.solar_675_existing bus1=675.1.2.3 phases=3 kv=4.16 kw=800 pf=1
 new object=generator.fossil_684_existing bus1=684.3 phases=1 kw=81 pf=1 kv=2.4 xdp=0.27 xdpp=0.2 h=2
-new object=storage.battery_684_existing bus1=684.3 phases=1 kv=2.4 kwrated=20 kwhstored=100 kwhrated=100 dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 %idlingkw=1
-new object=generator.fossil_646_existing bus1=646.2 phases=1 kw=145 pf=1 kv=2.4 xdp=0.27 xdpp=0.2 h=2
-new object=capacitor.cap1 bus1=675 phases=3 kvar=600 kv=2.4
+new object=storage.battery_684_existing bus1=684.3 phases=1 kv=2.4 kwrated=20 kwhstored=100 kwhrated=100 dispmode=default %charge=100 %discharge=100 %effcharge=100 %effdischarge=100 %idlingkw=1 %r=0 %x=50
+new object=capacitor.cap1 bus1=675 phases=3 kvar=600 kv=4.16
 new object=capacitor.cap2 bus1=611.3 phases=1 kvar=100 kv=2.4
 new object=line.670671 bus1=670.1.2.3 bus2=671.1.2.3 phases=3 linecode=mtx601 length=1333 units=ft
 new object=line.645646 bus1=645.2 bus2=646.2 phases=1 linecode=mtx603 length=300 units=ft
@@ -53,6 +52,7 @@ new object=line.632645 bus1=632.2 bus2=645.2 phases=1 switch=y linecode=mtx603 l
 new object=line.632670 bus1=632.1.2.3 bus2=670.1.2.3 phases=3 switch=y linecode=mtx601 length=667 units=ft
 new object=line.650632 bus1=rg60.1.2.3 bus2=632.1.2.3 phases=3 switch=y linecode=mtx601 length=2000 units=ft
 new object=line.671680 bus1=671.1.2.3 bus2=680.1.2.3 phases=3 switch=y linecode=mtx601 length=1000 units=ft
+open object=line.671680 term=1
 makebuslist
 setbusxy bus=sourcebus x=-84.071493 y=30.285013
 setbusxy bus=650 x=-84.071993 y=30.285013

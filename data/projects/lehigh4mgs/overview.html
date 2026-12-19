@@ -1,544 +1,887 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
+        <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Overview</title>
         <link rel="stylesheet" href="/static/microgridup.css">
-        <style type="text/css">
-            * {
-                font-family:sans-serif
-            }
-            .over_block {
-                break-inside: avoid-column;
-                width:100%;
-            }
-            #grid {
-                column-width: 700px; /*make it whatever you want the min column size, max size will be around 2x this number.*/
-                margin-right: 12px; /*lets the right hand side breathe, make it about 3% of the column-width*/
-            }
-            h3 {
-                margin-bottom: 11px;
-            }
-            pre {
-                width: 95%;
-                white-space: pre-wrap;
-                margin-top: 0px;
-            }
-            .chunk {
-                display: inline-block;
-                background-color: lightgray;
-                padding: 6px;
-                border-radius: 4px;
-                margin: 4px 2px 4px 2px;
-            }
-        </style>
+        <script>
+// Plotly fixes each SVG to the screen width. Reflow at a width that fits
+// Letter and A4 with the report margins, then restore responsive sizing.
+window.addEventListener('beforeprint', () => {
+    const charts = document.querySelectorAll('.plotly-graph-div.js-plotly-plot');
+    for (const chart of charts) {
+        Plotly.relayout(chart, {width: 660, height: Math.min(chart.clientHeight * .75, 360)});
+    }
+    window.addEventListener('afterprint', () => {
+        for (const chart of charts) {
+            Plotly.relayout(chart, {width: null, height: null, autosize: true});
+        }
+    }, {once: true});
+});
+</script>
     </head>
     <body>
-        <html>
-<head><meta charset="utf-8" /></head>
-<body>
-    <div>                        <script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-        <script charset="utf-8" src="plotly-d5dae4bdea4f17da17c8.min.js"></script>                <div id="d9626585-d6a8-4e0d-81c4-833f88444478" class="plotly-graph-div" style="height:400px; width:100%;"></div>            <script type="text/javascript">                                    window.PLOTLYENV=window.PLOTLYENV || {};                                    if (document.getElementById("d9626585-d6a8-4e0d-81c4-833f88444478")) {                    Plotly.newPlot(                        "d9626585-d6a8-4e0d-81c4-833f88444478",                        [{"name":"Net Present Value","x":["mg0","mg1","mg2","mg3","Summary"],"y":[488194,552370,1074934,570263,2685761],"type":"bar"},{"name":"O+M Costs (Y1 before tax)","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[42523,93749,120291,44378,300941],"type":"bar"},{"name":"CapEx","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[2538441,4793529,6015272,3307803,16655045],"type":"bar"},{"name":"CapEx After Tax Incentives","x":["mg0","mg1","mg2","mg3","Summary"],"y":[2017739,3895611,4837166,2668047,13418563],"type":"bar"}],                        {"template":{"data":{"histogram2dcontour":[{"type":"histogram2dcontour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"choropleth":[{"type":"choropleth","colorbar":{"outlinewidth":0,"ticks":""}}],"histogram2d":[{"type":"histogram2d","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmap":[{"type":"heatmap","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmapgl":[{"type":"heatmapgl","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"contourcarpet":[{"type":"contourcarpet","colorbar":{"outlinewidth":0,"ticks":""}}],"contour":[{"type":"contour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"surface":[{"type":"surface","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"mesh3d":[{"type":"mesh3d","colorbar":{"outlinewidth":0,"ticks":""}}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"parcoords":[{"type":"parcoords","line":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolargl":[{"type":"scatterpolargl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"scattergeo":[{"type":"scattergeo","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolar":[{"type":"scatterpolar","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"scattergl":[{"type":"scattergl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatter3d":[{"type":"scatter3d","line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattermapbox":[{"type":"scattermapbox","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterternary":[{"type":"scatterternary","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattercarpet":[{"type":"scattercarpet","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"type":"carpet"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}],"barpolar":[{"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"pie":[{"automargin":true,"type":"pie"}]},"layout":{"autotypenumbers":"strict","colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"hovermode":"closest","hoverlabel":{"align":"left"},"paper_bgcolor":"white","plot_bgcolor":"#E5ECF6","polar":{"bgcolor":"#E5ECF6","angularaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"radialaxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"ternary":{"bgcolor":"#E5ECF6","aaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"baxis":{"gridcolor":"white","linecolor":"white","ticks":""},"caxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]]},"xaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"yaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"scene":{"xaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"yaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"zaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"geo":{"bgcolor":"white","landcolor":"#E5ECF6","subunitcolor":"white","showland":true,"showlakes":true,"lakecolor":"white"},"title":{"x":0.05},"mapbox":{"style":"light"}}},"legend":{"orientation":"h","xanchor":"left"},"yaxis":{"tickprefix":"$"},"font":{"family":"sans-serif","color":"black"},"title":{"text":"Financial Summary"}},                        {"responsive": true}                    )                };                            </script>        </div>
-</body>
-</html><html>
-<head><meta charset="utf-8" /></head>
-<body>
-    <div>                        <script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-                        <div id="1d21ba54-d3f8-4eaa-b8ee-16c288edcf6b" class="plotly-graph-div" style="height:400px; width:100%;"></div>            <script type="text/javascript">                                    window.PLOTLYENV=window.PLOTLYENV || {};                                    if (document.getElementById("1d21ba54-d3f8-4eaa-b8ee-16c288edcf6b")) {                    Plotly.newPlot(                        "1d21ba54-d3f8-4eaa-b8ee-16c288edcf6b",                        [{"name":"Peak Load","x":["mg0","mg1","mg2","mg3","Summary"],"y":[2713,2713,2713,2713,2713],"type":"bar"},{"name":"Peak Crit. Load","x":["mg0","mg1","mg2","mg3","Summary"],"y":[306,713,909,385,2313],"type":"bar"},{"name":"Total Generation","x":["mg0","mg1","mg2","mg3","Summary"],"y":[2107,3863,4078,2068,12116],"type":"bar"}],                        {"template":{"data":{"histogram2dcontour":[{"type":"histogram2dcontour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"choropleth":[{"type":"choropleth","colorbar":{"outlinewidth":0,"ticks":""}}],"histogram2d":[{"type":"histogram2d","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmap":[{"type":"heatmap","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmapgl":[{"type":"heatmapgl","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"contourcarpet":[{"type":"contourcarpet","colorbar":{"outlinewidth":0,"ticks":""}}],"contour":[{"type":"contour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"surface":[{"type":"surface","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"mesh3d":[{"type":"mesh3d","colorbar":{"outlinewidth":0,"ticks":""}}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"parcoords":[{"type":"parcoords","line":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolargl":[{"type":"scatterpolargl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"scattergeo":[{"type":"scattergeo","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolar":[{"type":"scatterpolar","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"scattergl":[{"type":"scattergl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatter3d":[{"type":"scatter3d","line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattermapbox":[{"type":"scattermapbox","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterternary":[{"type":"scatterternary","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattercarpet":[{"type":"scattercarpet","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"type":"carpet"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}],"barpolar":[{"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"pie":[{"automargin":true,"type":"pie"}]},"layout":{"autotypenumbers":"strict","colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"hovermode":"closest","hoverlabel":{"align":"left"},"paper_bgcolor":"white","plot_bgcolor":"#E5ECF6","polar":{"bgcolor":"#E5ECF6","angularaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"radialaxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"ternary":{"bgcolor":"#E5ECF6","aaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"baxis":{"gridcolor":"white","linecolor":"white","ticks":""},"caxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]]},"xaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"yaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"scene":{"xaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"yaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"zaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"geo":{"bgcolor":"white","landcolor":"#E5ECF6","subunitcolor":"white","showland":true,"showlakes":true,"lakecolor":"white"},"title":{"x":0.05},"mapbox":{"style":"light"}}},"legend":{"orientation":"h","xanchor":"left"},"yaxis":{"ticksuffix":" kW"},"font":{"family":"sans-serif","color":"black"},"title":{"text":"Microgrid Load and Generation"}},                        {"responsive": true}                    )                };                            </script>        </div>
-</body>
-</html><html>
-<head><meta charset="utf-8" /></head>
-<body>
-    <div>                        <script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-                        <div id="cf5f6550-6bb7-4f5c-b1bc-8c562f905f6b" class="plotly-graph-div" style="height:400px; width:100%;"></div>            <script type="text/javascript">                                    window.PLOTLYENV=window.PLOTLYENV || {};                                    if (document.getElementById("cf5f6550-6bb7-4f5c-b1bc-8c562f905f6b")) {                    Plotly.newPlot(                        "cf5f6550-6bb7-4f5c-b1bc-8c562f905f6b",                        [{"name":"Existing Solar","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[440,800,0,0,1240],"type":"bar"},{"name":"New Solar","x":["mg0","mg1","mg2","mg3","Summary"],"y":[1223,2169,2958,1538,7888],"type":"bar"},{"name":"Existing Wind","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,0,0,0],"type":"bar"},{"name":"New Wind","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,0,0,0],"type":"bar"},{"name":"Existing Storage (kWh)","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[307,0,100,0,407],"type":"bar"},{"name":"New Storage","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,304,72,214,590],"type":"bar"},{"name":"Existing Fossil","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,81,0,81],"type":"bar"},{"name":"New Fossil","x":["mg0","mg1","mg2","mg3","Summary"],"y":[306,713,909,385,2313],"type":"bar"}],                        {"template":{"data":{"histogram2dcontour":[{"type":"histogram2dcontour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"choropleth":[{"type":"choropleth","colorbar":{"outlinewidth":0,"ticks":""}}],"histogram2d":[{"type":"histogram2d","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmap":[{"type":"heatmap","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmapgl":[{"type":"heatmapgl","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"contourcarpet":[{"type":"contourcarpet","colorbar":{"outlinewidth":0,"ticks":""}}],"contour":[{"type":"contour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"surface":[{"type":"surface","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"mesh3d":[{"type":"mesh3d","colorbar":{"outlinewidth":0,"ticks":""}}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"parcoords":[{"type":"parcoords","line":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolargl":[{"type":"scatterpolargl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"scattergeo":[{"type":"scattergeo","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolar":[{"type":"scatterpolar","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"scattergl":[{"type":"scattergl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatter3d":[{"type":"scatter3d","line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattermapbox":[{"type":"scattermapbox","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterternary":[{"type":"scatterternary","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattercarpet":[{"type":"scattercarpet","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"type":"carpet"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}],"barpolar":[{"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"pie":[{"automargin":true,"type":"pie"}]},"layout":{"autotypenumbers":"strict","colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"hovermode":"closest","hoverlabel":{"align":"left"},"paper_bgcolor":"white","plot_bgcolor":"#E5ECF6","polar":{"bgcolor":"#E5ECF6","angularaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"radialaxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"ternary":{"bgcolor":"#E5ECF6","aaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"baxis":{"gridcolor":"white","linecolor":"white","ticks":""},"caxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]]},"xaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"yaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"scene":{"xaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"yaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"zaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"geo":{"bgcolor":"white","landcolor":"#E5ECF6","subunitcolor":"white","showland":true,"showlakes":true,"lakecolor":"white"},"title":{"x":0.05},"mapbox":{"style":"light"}}},"legend":{"orientation":"h","xanchor":"left"},"yaxis":{"ticksuffix":" kW\u002fkWh"},"font":{"family":"sans-serif","color":"black"},"title":{"text":"Microgrid Generation Mix, Existing and New"}},                        {"responsive": true}                    )                };                            </script>        </div>
-</body>
-</html>
-        <div class="tableDiv">
-            <h3>Overview of Microgrid Results</h3>
-            <table>
-                 <th>Microgrid Name</th> <th>Generation Bus</th> <th>Minimum 1 hr Load (kW)</th> <th>Average 1 hr Load (kW)</th> <th>Average Daytime 1 hr Load (kW)</th> <th>Maximum 1 hr Load (kW)</th> <th>Minimum 1 hr Critical Load (kW)</th> <th>Average 1 hr Critical Load (kW)</th> <th>Average Daytime 1 hr Critical Load (kW)</th> <th>Maximum 1 hr Critical Load (kW)</th> <th>Existing Fossil Generation (kW)</th> <th>New Fossil Generation (kW)</th> <th>Existing Solar (kW)</th> <th>New Solar (kW)</th> <th>Existing Battery Power (kW)</th> <th>Existing Battery Energy Storage (kWh)</th> <th>New Battery Power (kW)</th> <th>New Battery Energy Storage (kWh)</th> <th>Existing Wind (kW)</th> <th>New Wind (kW)</th> <th>Total Generation on Microgrid (kW)</th> <th>Renewable Generation (% of Annual kWh)</th> <th>Emissions (Yr 1 Tons CO2)</th> <th>Emissions Reduction (Yr 1 % CO2)</th> <th>Average Outage Survived (h)</th> <th>O+M Costs (Yr 1 $ before tax)</th> <th>CapEx ($)</th> <th>CapEx after Tax Incentives ($)</th> <th>Net Present Value ($)</th>
+        <div class="generated">
+            <span>Report generated 2026-12-19 10:40:06</span>
+            <button type="button" onclick="window.print()">Print overview</button>
+        </div>
+        <p>The $6,679,203 design (before incentives) meets the 48-hour target for 10 critical loads in 6,625 of 8,760 modeled starts.</p>
+        
+        
+        
+        <section class="notes" aria-label="Design warnings">
+            <h3>Design warnings and notes (16)</h3>
+            <ul>
+            
                 
+                <li>Before adding generation, the hosting capacity snapshot already shows 5 elements above thermal ratings (Transformer.xfm1 at 167.0% of its normal rating), maximum voltage 1.056 pu at rg60.3, minimum voltage 0.802 pu at 652.3. Existing overloads or high voltage can limit hosting capacity at other buses. Check low voltage against the hourly load voltage plots.
+                    <a href="view_inputs.html" data-report="Inputs" target="_blank" rel="noopener">Inputs</a></li>
+            
+                
+                <li>mg0 has 79 kW / 307 kWh of existing storage. REopt selected no storage, so this design gives the batteries no dispatch or outage credit.
+                    <a href="#island-results">Equipment</a></li>
+            
+                
+                <li>Pre-existing battery battery_684_existing will not be utilized to support loads in microgrid mg2.
+                    <a href="#island-results">Equipment</a></li>
+            
+                
+                <li>Grid-connected OpenDSS power for battery_684 differed from its schedule by over 0.01 kW + 0.1% in 60 of 480 hours. Largest difference at hour 234 was 3.18 kW (scheduled 160.13, simulated 156.96, positive for output).
+                    <a href="timeseries_load.csv.plot.html" data-report="Interconnection" target="_blank" rel="noopener">Interconnection</a></li>
+            
+                
+                <li>Grid-connected OpenDSS power for solar_684 differed from its schedule by over 0.01 kW + 0.1% in 47 of 480 hours. Largest difference at hour 230 was 2.31 kW (scheduled 187.10, simulated 184.79, positive for output).
+                    <a href="timeseries_load.csv.plot.html" data-report="Interconnection" target="_blank" rel="noopener">Interconnection</a></li>
+            
+                
+                <li>Grid-connected load voltage outside 0.95–1.05 pu in 293 of 480 simulated hours (minimum 0.8887 pu at 652_residential V3(PU), hour 474).
+                    <a href="timeseries_load.csv.plot.html" data-report="Interconnection" target="_blank" rel="noopener">Interconnection</a></li>
+            
+                
+                <li>mg0 generator leadgen_634 cannot follow the simulated outage dispatch. Output exceeded the 249.93 kW rating in 6 outage hours. Peak output was 276.70319 kW, an excess of 26.77319 kW. Check dispatch or add capacity.
+                    <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a></li>
+            
+                
+                <li>mg1 generator leadgen_675 cannot follow the simulated outage dispatch. Output exceeded the 508.92 kW rating in 11 outage hours. Peak output was 618.42628 kW, an excess of 109.50628 kW. Check dispatch or add capacity.
+                    <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a></li>
+            
+                
+                <li>mg2 generator leadgen_684 cannot follow the simulated outage dispatch. Output exceeded the 542.35 kW rating in 15 outage hours. Peak output was 702.14121 kW, an excess of 159.79121 kW. Check dispatch or add capacity.
+                    <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a></li>
+            
+                
+                <li>Control simulates one 48-hour outage beginning 2017-08-16 15:00. Some islands were sized for a different outage. See the Control tab for their sizing intervals.
+                    <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a></li>
+            
+                
+                <li>mg0 falls short of 48 hours for 1,734 of 8,760 outage starts. Review the hourly replay before accepting this design.
+                    <a href="#coverage">Coverage</a></li>
+            
+                
+                <li>mg1 falls short of 48 hours for 272 of 8,760 outage starts. Review the hourly replay before accepting this design.
+                    <a href="#coverage">Coverage</a></li>
+            
+                
+                <li>mg2 falls short of 48 hours for 1,009 of 8,760 outage starts. Review the hourly replay before accepting this design.
+                    <a href="#coverage">Coverage</a></li>
+            
+                
+                <li>mgCentral falls short of 48 hours for 254 of 8,760 outage starts. Review the hourly replay before accepting this design.
+                    <a href="#coverage">Coverage</a></li>
+            
+                
+                <li><strong>Note.</strong> Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
+                    <a href="#upgrades">Upgrade costs</a></li>
+            
+                
+                <li><strong>Note.</strong> Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
+                    <a href="#upgrades">Upgrade costs</a></li>
+            
+            </ul>
+        </section>
+        
+        
+        <section id="coverage">
+            <h3>Critical load coverage</h3>
+            <p>REopt sizes equipment for one outage per island. This replay tests 8,760 hourly starts.
+                The joint count requires every island to meet its own target for the same start hour.
+                The mgCentral row is a separate pooled estimate.
+                Check the Control tab for voltage and generator loading during the simulated event.</p>
+            <div class="tableDiv" role="region" aria-label="Critical load coverage" tabindex="0">
+            <table class="coverage">
+                <thead><tr><th>Design</th><th>Target (h)</th><th>Starts meeting target</th>
+                    <th>Shortest service (h)</th><th>Peak power shortfall (kW)</th>
+                    <th>Diesel hours on grid</th><th>Annual diesel (gal)</th></tr></thead>
+                <tbody>
+                
+                <tr><td>mg0</td><td>48</td>
+                    <td class="shortfall">7,026 / 8,760
+                        (80.21%)</td>
+                    <td>0</td>
+                    <td>30.910</td>
+                    <td>0</td>
+                    <td>423.4</td></tr>
+                
+                <tr><td>mg1</td><td>48</td>
+                    <td class="shortfall">8,488 / 8,760
+                        (96.89%)</td>
+                    <td>0</td>
+                    <td>31.011</td>
+                    <td>0</td>
+                    <td>1,535.2</td></tr>
+                
+                <tr><td>mg2</td><td>48</td>
+                    <td class="shortfall">7,751 / 8,760
+                        (88.48%)</td>
+                    <td>0</td>
+                    <td>40.585</td>
+                    <td>0</td>
+                    <td>1,958.7</td></tr>
+                
+                <tr><td>mg3</td><td>48</td>
+                    <td>8,760 / 8,760
+                        (100.00%)</td>
+                    <td>280</td>
+                    <td>0.000</td>
+                    <td>0</td>
+                    <td>535.8</td></tr>
+                
+                <tr class="total"><td>All islands together</td><td>48</td>
+                    <td class="shortfall">6,625 / 8,760
+                        (75.63%)</td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td>—</td></tr>
+                
+                <tr><td>mgCentral</td><td>48</td>
+                    <td class="shortfall">8,506 / 8,760
+                        (97.10%)</td>
+                    <td>13</td>
+                    <td>0.000</td>
+                    <td>0</td>
+                    <td>3,000.0</td></tr>
+                
+                </tbody>
+            </table>
+            </div>
+            
+            
+            <details class="footnote" id="missed-starts">
+                <summary>Missed starts</summary>
+                <ul>
+                
+                    <li><strong>mg0</strong> provided 0 of 48 h for the outage starting at 2017-04-13 16:00 (hour 2,465).
+                        At peak net load, critical demand exceeds generator and battery ratings by 30.91 kW.
+                        </li>
+                
+                    <li><strong>mg1</strong> provided 0 of 48 h for the outage starting at 2017-06-22 16:00 (hour 4,145).
+                        At peak net load, critical demand exceeds generator and battery ratings by 31.01 kW.
+                        </li>
+                
+                    <li><strong>mg2</strong> provided 0 of 48 h for the outage starting at 2017-06-08 16:00 (hour 3,809).
+                        At peak net load, critical demand exceeds generator and battery ratings by 40.59 kW.
+                        </li>
+                
+                    <li><strong>mgCentral</strong> provided 13 of 48 h for the outage starting at 2017-09-05 16:00 (hour 5,945).
+                        No clear power deficit. Check fuel and stored energy at these starts.</li>
+                
+                </ul>
+                <a href="missed_starts.csv" download>Download all missed starts (CSV)</a>
+                · The list shows the first start with the shortest service per design. Hour 1 starts at midnight on January 1.
+            </details>
+            
+            <p class="footnote">Peak shortfall compares critical demand after solar and wind with generator and battery discharge ratings.
+                It excludes losses, fuel and state of charge. Small deficits can reflect rounding.
+                Annual fuel includes the sizing outage. Grid-connected hours exclude it.
+                
+                Diesel allowance is 3,000 gal each for mg0, mg1, mg2, mg3, mgCentral.
+                
+                </p>
+        </section>
+        
+        <div style="height:400px; width:100%;">                        <script>window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
+        <script charset="utf-8" src="plotly-3b6e15d45dbb7fca5bd2.min.js"></script>                <div id="f9b1a4f4-28c1-483f-93d2-523a28cee0d9" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("f9b1a4f4-28c1-483f-93d2-523a28cee0d9")) {                    Plotly.newPlot(                        "f9b1a4f4-28c1-483f-93d2-523a28cee0d9",                        [{"name":"Net Present Value","x":["mg0","mg1","mg2","mg3","Summary"],"y":[-599201,-1307868,-1167886,-701900,null],"type":"bar"},{"name":"O+M Costs (Y1 before tax)","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[16779,46898,59833,18515,142025],"type":"bar"},{"name":"CapEx","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[500830,1593320,3473625,1111428,6679203],"type":"bar"},{"name":"CapEx After Tax Incentives","x":["mg0","mg1","mg2","mg3","Summary"],"y":[500830,1412207,2830137,992612,5735786],"type":"bar"}],                        {"template":{"data":{"barpolar":[{"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"type":"carpet"}],"choropleth":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"choropleth"}],"contourcarpet":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"contourcarpet"}],"contour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"contour"}],"heatmap":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"heatmap"}],"histogram2dcontour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2dcontour"}],"histogram2d":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2d"}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"mesh3d":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"mesh3d"}],"parcoords":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"parcoords"}],"pie":[{"automargin":true,"type":"pie"}],"scatter3d":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatter3d"}],"scattercarpet":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattercarpet"}],"scattergeo":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergeo"}],"scattergl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergl"}],"scattermap":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattermap"}],"scatterpolargl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolargl"}],"scatterpolar":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolar"}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"scatterternary":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterternary"}],"surface":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"surface"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}]},"layout":{"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"autotypenumbers":"strict","coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]],"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]},"colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"geo":{"bgcolor":"white","lakecolor":"white","landcolor":"white","showlakes":true,"showland":true,"subunitcolor":"#C8D4E3"},"hoverlabel":{"align":"left"},"hovermode":"closest","paper_bgcolor":"white","plot_bgcolor":"white","polar":{"angularaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""},"bgcolor":"white","radialaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""}},"scene":{"xaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"yaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"zaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"ternary":{"aaxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"baxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"bgcolor":"white","caxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""}},"title":{"x":0.05},"xaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2},"yaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2}}},"xaxis":{"type":"category","automargin":true,"gridcolor":"#ebeeec","zerolinecolor":"#b6bfba"},"legend":{"orientation":"h","xanchor":"left","font":{"size":12}},"yaxis":{"tickprefix":"$","hoverformat":",.2f","automargin":true,"gridcolor":"#e2e7e4","zerolinecolor":"#a8b4ad"},"font":{"family":"Arial, sans-serif","color":"#222a25","size":13},"title":{"text":"Financial Summary","font":{"size":17},"x":0.02,"xanchor":"left"},"margin":{"l":52,"r":32,"t":62,"b":48},"hoverlabel":{"font":{"family":"Arial, sans-serif"},"namelength":-1},"colorway":["#237344","#3266a1","#b16d1e","#7855a0","#178585","#b34248","#606e82","#997428","#397595","#a8487e"]},                        {"responsive": true}                    )                };            </script>        </div><div style="height:400px; width:100%;">                            <div id="417da16a-71ef-4218-ac44-271caf28a45c" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("417da16a-71ef-4218-ac44-271caf28a45c")) {                    Plotly.newPlot(                        "417da16a-71ef-4218-ac44-271caf28a45c",                        [{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Solar PV","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[0.0,332855.19999999995,2145931.04,494912.0,2973698.24],"type":"bar","marker":{"color":"#b16d1e"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Battery Power","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[0.0,91971.59999999999,135156.0,0.0,227127.59999999998],"type":"bar","marker":{"color":"#3266a1"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Battery Energy","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[0.0,107465.40000000001,177168.6,0.0,284634.0],"type":"bar","marker":{"color":"#178585"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Genset","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[249930.0,508920.0,542350.0,365920.0,1667120.0],"type":"bar","marker":{"color":"#b34248"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Microgrid Design","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[100000.0,100000.0,100000.0,100000.0,400000.0],"type":"bar","marker":{"color":"#237344"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Microgrid Controls","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[100000.0,100000.0,100000.0,100000.0,400000.0],"type":"bar","marker":{"color":"#a8487e"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Distribution Upgrades","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[50900.0,130000.0,50900.0,50600.0,282400.0],"type":"bar","marker":{"color":"#606e82"}},{"hovertemplate":"%{x}\u003cbr\u003e%{fullData.name}: $%{y:,.0f}\u003cextra\u003e\u003c\u002fextra\u003e","name":"Other capital costs and rounding","x":["mg0","mg1","mg2","mg3","Portfolio Total"],"y":[0.0,222107.80000000005,222119.35999999987,-4.0,444223.1599999999],"type":"bar","marker":{"color":"#8b9592"}}],                        {"template":{"data":{"barpolar":[{"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"type":"carpet"}],"choropleth":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"choropleth"}],"contourcarpet":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"contourcarpet"}],"contour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"contour"}],"heatmap":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"heatmap"}],"histogram2dcontour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2dcontour"}],"histogram2d":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2d"}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"mesh3d":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"mesh3d"}],"parcoords":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"parcoords"}],"pie":[{"automargin":true,"type":"pie"}],"scatter3d":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatter3d"}],"scattercarpet":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattercarpet"}],"scattergeo":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergeo"}],"scattergl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergl"}],"scattermap":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattermap"}],"scatterpolargl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolargl"}],"scatterpolar":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolar"}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"scatterternary":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterternary"}],"surface":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"surface"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}]},"layout":{"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"autotypenumbers":"strict","coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]],"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]},"colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"geo":{"bgcolor":"white","lakecolor":"white","landcolor":"white","showlakes":true,"showland":true,"subunitcolor":"#C8D4E3"},"hoverlabel":{"align":"left"},"hovermode":"closest","paper_bgcolor":"white","plot_bgcolor":"white","polar":{"angularaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""},"bgcolor":"white","radialaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""}},"scene":{"xaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"yaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"zaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"ternary":{"aaxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"baxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"bgcolor":"white","caxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""}},"title":{"x":0.05},"xaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2},"yaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2}}},"legend":{"orientation":"h","xanchor":"left","font":{"size":12}},"yaxis":{"tickprefix":"$","automargin":true,"gridcolor":"#e2e7e4","zerolinecolor":"#a8b4ad"},"xaxis":{"type":"category","automargin":true,"gridcolor":"#ebeeec","zerolinecolor":"#b6bfba"},"font":{"family":"Arial, sans-serif","color":"#222a25","size":13},"title":{"text":"Capital Costs Before Tax Incentives","font":{"size":17},"x":0.02,"xanchor":"left"},"barmode":"stack","annotations":[{"font":{"size":12},"showarrow":false,"text":"Other costs include fixed charges and rounding in REopt equipment sizes.","x":0,"xanchor":"left","xref":"paper","y":1.14,"yref":"paper"}],"margin":{"l":52,"r":32,"t":100,"b":48},"hoverlabel":{"font":{"family":"Arial, sans-serif"},"namelength":-1},"colorway":["#237344","#3266a1","#b16d1e","#7855a0","#178585","#b34248","#606e82","#997428","#397595","#a8487e"]},                        {"responsive": true}                    )                };            </script>        </div><div style="height:400px; width:100%;">                            <div id="feba6f29-b8be-4fe7-8575-fb0b6339e35d" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("feba6f29-b8be-4fe7-8575-fb0b6339e35d")) {                    Plotly.newPlot(                        "feba6f29-b8be-4fe7-8575-fb0b6339e35d",                        [{"name":"Peak Load","x":["mg0","mg1","mg2","mg3","Summary"],"y":[305.8364,861.2111,1033.2539,384.604,2541.4583],"type":"bar"},{"name":"Peak Crit. Load","x":["mg0","mg1","mg2","mg3","Summary"],"y":[305.8364,713.0571,909.2174,384.604,2262.1683],"type":"bar"},{"name":"Total Generation","x":["mg0","mg1","mg2","mg3","Summary"],"y":[689.93,1626.4445,2125.4569,675.24,5117.0714],"type":"bar"}],                        {"template":{"data":{"barpolar":[{"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"type":"carpet"}],"choropleth":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"choropleth"}],"contourcarpet":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"contourcarpet"}],"contour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"contour"}],"heatmap":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"heatmap"}],"histogram2dcontour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2dcontour"}],"histogram2d":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2d"}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"mesh3d":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"mesh3d"}],"parcoords":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"parcoords"}],"pie":[{"automargin":true,"type":"pie"}],"scatter3d":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatter3d"}],"scattercarpet":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattercarpet"}],"scattergeo":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergeo"}],"scattergl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergl"}],"scattermap":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattermap"}],"scatterpolargl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolargl"}],"scatterpolar":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolar"}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"scatterternary":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterternary"}],"surface":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"surface"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}]},"layout":{"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"autotypenumbers":"strict","coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]],"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]},"colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"geo":{"bgcolor":"white","lakecolor":"white","landcolor":"white","showlakes":true,"showland":true,"subunitcolor":"#C8D4E3"},"hoverlabel":{"align":"left"},"hovermode":"closest","paper_bgcolor":"white","plot_bgcolor":"white","polar":{"angularaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""},"bgcolor":"white","radialaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""}},"scene":{"xaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"yaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"zaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"ternary":{"aaxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"baxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"bgcolor":"white","caxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""}},"title":{"x":0.05},"xaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2},"yaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2}}},"xaxis":{"type":"category","automargin":true,"gridcolor":"#ebeeec","zerolinecolor":"#b6bfba"},"legend":{"orientation":"h","xanchor":"left","font":{"size":12}},"yaxis":{"ticksuffix":" kW","exponentformat":"none","separatethousands":true,"automargin":true,"gridcolor":"#e2e7e4","zerolinecolor":"#a8b4ad"},"font":{"family":"Arial, sans-serif","color":"#222a25","size":13},"title":{"text":"Microgrid Load and Generation","font":{"size":17},"x":0.02,"xanchor":"left"},"margin":{"l":52,"r":32,"t":62,"b":48},"hoverlabel":{"font":{"family":"Arial, sans-serif"},"namelength":-1},"colorway":["#237344","#3266a1","#b16d1e","#7855a0","#178585","#b34248","#606e82","#997428","#397595","#a8487e"]},                        {"responsive": true}                    )                };            </script>        </div><div style="height:400px; width:100%;">                            <div id="9171fa63-4ca1-47a5-a69a-d4ffc37d6dae" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("9171fa63-4ca1-47a5-a69a-d4ffc37d6dae")) {                    Plotly.newPlot(                        "9171fa63-4ca1-47a5-a69a-d4ffc37d6dae",                        [{"name":"Existing Solar","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[440,800,0,0,1240],"type":"bar","marker":{"color":"#d8aa6c"}},{"name":"New Solar","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0.0,208.0345,1341.2069,309.32,1858.5614],"type":"bar","marker":{"color":"#b16d1e"}},{"name":"Existing Wind","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,0,0,0],"type":"bar","marker":{"color":"#b39fca"}},{"name":"New Wind","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,0,0,0],"type":"bar","marker":{"color":"#7855a0"}},{"name":"Existing Fossil","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0,0,81,0,81],"type":"bar","marker":{"color":"#d29195"}},{"name":"New Fossil","x":["mg0","mg1","mg2","mg3","Summary"],"y":[249.93,508.92,542.35,365.92,1667.12],"type":"bar","marker":{"color":"#b34248"}}],                        {"template":{"data":{"barpolar":[{"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"type":"carpet"}],"choropleth":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"choropleth"}],"contourcarpet":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"contourcarpet"}],"contour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"contour"}],"heatmap":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"heatmap"}],"histogram2dcontour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2dcontour"}],"histogram2d":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2d"}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"mesh3d":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"mesh3d"}],"parcoords":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"parcoords"}],"pie":[{"automargin":true,"type":"pie"}],"scatter3d":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatter3d"}],"scattercarpet":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattercarpet"}],"scattergeo":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergeo"}],"scattergl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergl"}],"scattermap":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattermap"}],"scatterpolargl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolargl"}],"scatterpolar":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolar"}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"scatterternary":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterternary"}],"surface":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"surface"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}]},"layout":{"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"autotypenumbers":"strict","coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]],"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]},"colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"geo":{"bgcolor":"white","lakecolor":"white","landcolor":"white","showlakes":true,"showland":true,"subunitcolor":"#C8D4E3"},"hoverlabel":{"align":"left"},"hovermode":"closest","paper_bgcolor":"white","plot_bgcolor":"white","polar":{"angularaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""},"bgcolor":"white","radialaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""}},"scene":{"xaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"yaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"zaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"ternary":{"aaxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"baxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"bgcolor":"white","caxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""}},"title":{"x":0.05},"xaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2},"yaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2}}},"xaxis":{"type":"category","automargin":true,"gridcolor":"#ebeeec","zerolinecolor":"#b6bfba"},"legend":{"orientation":"h","xanchor":"left","font":{"size":12}},"yaxis":{"ticksuffix":" kW","exponentformat":"none","separatethousands":true,"automargin":true,"gridcolor":"#e2e7e4","zerolinecolor":"#a8b4ad"},"font":{"family":"Arial, sans-serif","color":"#222a25","size":13},"title":{"text":"Generation by Technology","font":{"size":17},"x":0.02,"xanchor":"left"},"margin":{"l":52,"r":32,"t":62,"b":48},"hoverlabel":{"font":{"family":"Arial, sans-serif"},"namelength":-1},"colorway":["#237344","#3266a1","#b16d1e","#7855a0","#178585","#b34248","#606e82","#997428","#397595","#a8487e"]},                        {"responsive": true}                    )                };            </script>        </div><div style="height:400px; width:100%;">                            <div id="4f9e73c4-d17f-4106-a0a2-b92819714a3b" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("4f9e73c4-d17f-4106-a0a2-b92819714a3b")) {                    Plotly.newPlot(                        "4f9e73c4-d17f-4106-a0a2-b92819714a3b",                        [{"name":"Existing Storage (kWh)","visible":"legendonly","x":["mg0","mg1","mg2","mg3","Summary"],"y":[307,0,100,0,407],"type":"bar","marker":{"color":"#77b4b4"}},{"name":"New Storage (kWh)","x":["mg0","mg1","mg2","mg3","Summary"],"y":[0.0,255.87,421.83,0.0,677.7],"type":"bar","marker":{"color":"#178585"}}],                        {"template":{"data":{"barpolar":[{"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"white","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"#C8D4E3","linecolor":"#C8D4E3","minorgridcolor":"#C8D4E3","startlinecolor":"#2a3f5f"},"type":"carpet"}],"choropleth":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"choropleth"}],"contourcarpet":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"contourcarpet"}],"contour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"contour"}],"heatmap":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"heatmap"}],"histogram2dcontour":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2dcontour"}],"histogram2d":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"histogram2d"}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"mesh3d":[{"colorbar":{"outlinewidth":0,"ticks":""},"type":"mesh3d"}],"parcoords":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"parcoords"}],"pie":[{"automargin":true,"type":"pie"}],"scatter3d":[{"line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatter3d"}],"scattercarpet":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattercarpet"}],"scattergeo":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergeo"}],"scattergl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattergl"}],"scattermap":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scattermap"}],"scatterpolargl":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolargl"}],"scatterpolar":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterpolar"}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"scatterternary":[{"marker":{"colorbar":{"outlinewidth":0,"ticks":""}},"type":"scatterternary"}],"surface":[{"colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"type":"surface"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}]},"layout":{"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"autotypenumbers":"strict","coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]],"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]},"colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"geo":{"bgcolor":"white","lakecolor":"white","landcolor":"white","showlakes":true,"showland":true,"subunitcolor":"#C8D4E3"},"hoverlabel":{"align":"left"},"hovermode":"closest","paper_bgcolor":"white","plot_bgcolor":"white","polar":{"angularaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""},"bgcolor":"white","radialaxis":{"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":""}},"scene":{"xaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"yaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"},"zaxis":{"backgroundcolor":"white","gridcolor":"#DFE8F3","gridwidth":2,"linecolor":"#EBF0F8","showbackground":true,"ticks":"","zerolinecolor":"#EBF0F8"}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"ternary":{"aaxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"baxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""},"bgcolor":"white","caxis":{"gridcolor":"#DFE8F3","linecolor":"#A2B1C6","ticks":""}},"title":{"x":0.05},"xaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2},"yaxis":{"automargin":true,"gridcolor":"#EBF0F8","linecolor":"#EBF0F8","ticks":"","title":{"standoff":15},"zerolinecolor":"#EBF0F8","zerolinewidth":2}}},"xaxis":{"type":"category","automargin":true,"gridcolor":"#ebeeec","zerolinecolor":"#b6bfba"},"legend":{"orientation":"h","xanchor":"left","font":{"size":12}},"yaxis":{"ticksuffix":" kWh","exponentformat":"none","separatethousands":true,"automargin":true,"gridcolor":"#e2e7e4","zerolinecolor":"#a8b4ad"},"title":{"text":"Battery Energy Capacity","font":{"size":17},"x":0.02,"xanchor":"left"},"font":{"family":"Arial, sans-serif","size":13,"color":"#222a25"},"margin":{"l":52,"r":32,"t":62,"b":48},"hoverlabel":{"font":{"family":"Arial, sans-serif"},"namelength":-1},"colorway":["#237344","#3266a1","#b16d1e","#7855a0","#178585","#b34248","#606e82","#997428","#397595","#a8487e"]},                        {"responsive": true}                    )                };            </script>        </div>
+        <section>
+            <h3>Overview of Microgrid Results</h3>
+            <p>Each island uses its assigned meters. Summary peaks use the combined hourly profiles.
+                The renewable share includes grid and on-site renewables, weighted by annual electricity use.
+                Emissions are in metric tonnes of CO₂.
+                Each island has a separate bill in the model.
+                The shared-meter portfolio NPV requires a joint dispatch and is omitted. For each possible outage start, the summary uses the time
+                until the first island loses critical service, then averages over the year.</p>
+            
+            <p><b>mgCentral</b> pools the assigned loads and existing equipment for one outage at the combined critical peak. Each separate island uses its own peak, which may occur at a different hour.
+                It uses one set of resource limits and the first island’s weather. This sizing estimate excludes
+                switching, network feasibility and distribution upgrade costs.</p>
+            
+            <h3>Generation and storage only</h3>
+            <p>Both designs exclude project design, controls and distribution upgrades here.
+                The full island budgets appear in the project results below.</p>
+            <div class="tableDiv" role="region" aria-label="Generation and storage costs" tabindex="0">
+            <table>
+                <thead><tr><th>Metric</th><th>Separate islands</th><th>mgCentral</th></tr></thead>
+                
+                <tr><td>CapEx ($)</td>
+                    <td>5,596,803</td>
+                    <td>15,335,904</td></tr>
+                
+                <tr><td>CapEx after Tax Incentives ($)</td>
+                    <td>4,653,387</td>
+                    <td>11,881,065</td></tr>
+                
+                <tr><td>Net Present Value ($)</td>
+                    <td>—</td>
+                    <td>-5,824,049</td></tr>
+                
+            </table>
+            </div>
+            
+            
+            
+            <h3>Full site without an outage (mgEconomic)</h3>
+            <p>This case uses the project tariff and equipment limits for all meters, including those outside the islands.
+                </p>
+            <div class="tableDiv" role="region" aria-label="Full site economics" tabindex="0">
+            <table>
+                <thead><tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr></thead>
+                
+                <tr><td>Electric bill after export credits</td>
+                    
+                    <td>1,902,346.37</td>
+                    
+                    <td>1,598,753.80</td>
+                    
+                    <td>303,592.57</td>
+                    
+                </tr>
+                
+                <tr><td>Fuel</td>
+                    
+                    <td>0.00</td>
+                    
+                    <td>0.00</td>
+                    
+                    <td>0.00</td>
+                    
+                </tr>
+                
+                <tr><td>Operations and maintenance</td>
+                    
+                    <td>25,155.00</td>
+                    
+                    <td>65,121.21</td>
+                    
+                    <td>-39,966.21</td>
+                    
+                </tr>
+                
+                <tr><td>Total operating cost</td>
+                    
+                    <td>1,927,501.37</td>
+                    
+                    <td>1,663,875.01</td>
+                    
+                    <td>263,626.36</td>
+                    
+                </tr>
+                
+            </table>
+            </div>
+            <p>Generation and storage cost $3,051,522.80 before incentives and
+                $2,318,931.89 after incentives.
+                Net present value over 25 years is $-7,477.94.
+                These figures account for equipment reuse and exclude island design, controls and distribution upgrades.</p>
+            
+            <h3 id="island-results">Island projects including design, controls and distribution upgrades</h3>
+            
+            
+            <div class="tableDiv" role="region" aria-label="Island project results" tabindex="0">
+                <table class="metrics">
+                    <thead><tr><th>Microgrid Name</th>
+                        <th>mg0</th><th>mg1</th><th>mg2</th><th>mg3</th><th>Summary</th>
+                    </tr></thead>
+                    <tbody>
+                    
                     <tr>
-                        
-                            <td>mg0</td>
-                            
+                        <td>Generation Bus</td>
                         
                             <td>634</td>
-                            
-                        
-                            <td>789</td>
-                            
-                        
-                            <td>1,493</td>
-                            
-                        
-                            <td>1,913</td>
-                            
-                        
-                            <td>2,713</td>
-                            
-                        
-                            <td>60</td>
-                            
-                        
-                            <td>178</td>
-                            
-                        
-                            <td>248</td>
-                            
-                        
-                            <td>306</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>306</td>
-                            
-                        
-                            <td>440</td>
-                            
-                        
-                            <td>1,223</td>
-                            
-                        
-                            <td>79</td>
-                            
-                        
-                            <td>307</td>
-                            
-                        
-                            <td>58</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>2,107</td>
-                            
-                        
-                            <td>17</td>
-                            
-                        
-                            <td>5,461</td>
-                            
-                        
-                            <td>13</td>
-                            
-                        
-                            <td>8,760</td>
-                            
-                        
-                            <td>42,523</td>
-                            
-                        
-                            <td>2,538,441</td>
-                            
-                        
-                            <td>2,017,739</td>
-                            
-                        
-                            <td>488,194</td>
-                            
-                        
-                    </tr>
-                
-                    <tr>
-                        
-                            <td>mg1</td>
                             
                         
                             <td>675</td>
                             
                         
-                            <td>789</td>
-                            
-                        
-                            <td>1,493</td>
-                            
-                        
-                            <td>1,913</td>
-                            
-                        
-                            <td>2,713</td>
-                            
-                        
-                            <td>211</td>
-                            
-                        
-                            <td>403</td>
-                            
-                        
-                            <td>498</td>
-                            
-                        
-                            <td>713</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>713</td>
-                            
-                        
-                            <td>800</td>
-                            
-                        
-                            <td>2,169</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>181</td>
-                            
-                        
-                            <td>304</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>3,863</td>
-                            
-                        
-                            <td>30</td>
-                            
-                        
-                            <td>4,787</td>
-                            
-                        
-                            <td>20</td>
-                            
-                        
-                            <td>8,760</td>
-                            
-                        
-                            <td>93,749</td>
-                            
-                        
-                            <td>4,793,529</td>
-                            
-                        
-                            <td>3,895,611</td>
-                            
-                        
-                            <td>552,370</td>
-                            
-                        
-                    </tr>
-                
-                    <tr>
-                        
-                            <td>mg2</td>
-                            
-                        
                             <td>684</td>
-                            
-                        
-                            <td>789</td>
-                            
-                        
-                            <td>1,493</td>
-                            
-                        
-                            <td>1,913</td>
-                            
-                        
-                            <td>2,713</td>
-                            
-                        
-                            <td>317</td>
-                            
-                        
-                            <td>551</td>
-                            
-                        
-                            <td>684</td>
-                            
-                        
-                            <td>909</td>
-                            
-                        
-                            <td>81</td>
-                            
-                        
-                            <td>909</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>2,958</td>
-                            
-                        
-                            <td>20</td>
-                            
-                        
-                            <td>100</td>
-                            
-                        
-                            <td>110</td>
-                            
-                        
-                            <td>72</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>4,078</td>
-                            
-                        
-                            <td>30</td>
-                            
-                        
-                            <td>5,081</td>
-                            
-                        
-                            <td>22</td>
-                            
-                        
-                            <td>8,760</td>
-                            
-                        
-                            <td>120,291</td>
-                            
-                        
-                            <td>6,015,272</td>
-                            
-                        
-                            <td>4,837,166</td>
-                            
-                        
-                            <td>1,074,934</td>
-                            
-                        
-                    </tr>
-                
-                    <tr>
-                        
-                            <td>mg3</td>
                             
                         
                             <td>646</td>
                             
                         
-                            <td>789</td>
-                            
-                        
-                            <td>1,493</td>
-                            
-                        
-                            <td>1,913</td>
-                            
-                        
-                            <td>2,713</td>
-                            
-                        
-                            <td>25</td>
-                            
-                        
-                            <td>139</td>
-                            
-                        
-                            <td>216</td>
-                            
-                        
-                            <td>385</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>385</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>1,538</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>144</td>
-                            
-                        
-                            <td>214</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>0</td>
-                            
-                        
-                            <td>2,068</td>
-                            
-                        
-                            <td>16</td>
-                            
-                        
-                            <td>5,563</td>
-                            
-                        
-                            <td>15</td>
-                            
-                        
-                            <td>8,760</td>
-                            
-                        
-                            <td>44,378</td>
-                            
-                        
-                            <td>3,307,803</td>
-                            
-                        
-                            <td>2,668,047</td>
-                            
-                        
-                            <td>570,263</td>
-                            
-                        
-                    </tr>
-                
-                    <tr>
-                        
-                            <td>Summary</td>
-                            
-                        
                             <td>None</td>
                             
                         
-                            <td>789</td>
+                    </tr>
+                    
+                    <tr>
+                        <td>Minimum 1 hr Load (kW)</td>
+                        
+                            <td>59.7382</td>
                             
                         
-                            <td>1,493</td>
+                            <td>243.4059</td>
                             
                         
-                            <td>1,913</td>
+                            <td>365.2484</td>
                             
                         
-                            <td>2,713</td>
+                            <td>24.652</td>
                             
                         
-                            <td>613</td>
+                            <td>757.8154</td>
                             
                         
-                            <td>1,271</td>
+                    </tr>
+                    
+                    <tr>
+                        <td>Average 1 hr Load (kW)</td>
+                        
+                            <td>178.0678</td>
                             
                         
-                            <td>1,646</td>
+                            <td>452.5313</td>
                             
                         
-                            <td>2,313</td>
+                            <td>645.1788</td>
+                            
+                        
+                            <td>139.0786</td>
+                            
+                        
+                            <td>1,414.8565</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Average Daytime 1 hr Load (kW)</td>
+                        
+                            <td>247.812</td>
+                            
+                        
+                            <td>574.3826</td>
+                            
+                        
+                            <td>780.0582</td>
+                            
+                        
+                            <td>215.5126</td>
+                            
+                        
+                            <td>1,817.7653</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Maximum 1 hr Load (kW)</td>
+                        
+                            <td>305.8364</td>
+                            
+                        
+                            <td>861.2111</td>
+                            
+                        
+                            <td>1,033.2539</td>
+                            
+                        
+                            <td>384.604</td>
+                            
+                        
+                            <td>2,541.4583</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Minimum 1 hr Critical Load (kW)</td>
+                        
+                            <td>59.7382</td>
+                            
+                        
+                            <td>210.5136</td>
+                            
+                        
+                            <td>316.6441</td>
+                            
+                        
+                            <td>24.652</td>
+                            
+                        
+                            <td>675.5121</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Average 1 hr Critical Load (kW)</td>
+                        
+                            <td>178.0678</td>
+                            
+                        
+                            <td>402.5313</td>
+                            
+                        
+                            <td>551.2828</td>
+                            
+                        
+                            <td>139.0786</td>
+                            
+                        
+                            <td>1,270.9606</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Average Daytime 1 hr Critical Load (kW)</td>
+                        
+                            <td>247.812</td>
+                            
+                        
+                            <td>497.5386</td>
+                            
+                        
+                            <td>684.397</td>
+                            
+                        
+                            <td>215.5126</td>
+                            
+                        
+                            <td>1,645.2602</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Maximum 1 hr Critical Load (kW)</td>
+                        
+                            <td>305.8364</td>
+                            
+                        
+                            <td>713.0571</td>
+                            
+                        
+                            <td>909.2174</td>
+                            
+                        
+                            <td>384.604</td>
+                            
+                        
+                            <td>2,262.1683</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Existing Fossil Generation (kW)</td>
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
                             
                         
                             <td>81</td>
                             
                         
-                            <td>2,313</td>
+                            <td>0</td>
+                            
+                        
+                            <td>81</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>New Fossil Generation (kW)</td>
+                        
+                            <td>249.93</td>
+                            
+                        
+                            <td>508.92</td>
+                            
+                        
+                            <td>542.35</td>
+                            
+                        
+                            <td>365.92</td>
+                            
+                        
+                            <td>1,667.12</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Existing Solar (kW)</td>
+                        
+                            <td>440</td>
+                            
+                        
+                            <td>800</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
                             
                         
                             <td>1,240</td>
                             
                         
-                            <td>7,888</td>
+                    </tr>
+                    
+                    <tr>
+                        <td>New Solar (kW)</td>
+                        
+                            <td>0.0</td>
+                            
+                        
+                            <td>208.0345</td>
+                            
+                        
+                            <td>1,341.2069</td>
+                            
+                        
+                            <td>309.32</td>
+                            
+                        
+                            <td>1,858.5614</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Existing Battery Power (kW)</td>
+                        
+                            <td>79</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>20</td>
+                            
+                        
+                            <td>0</td>
                             
                         
                             <td>99</td>
                             
                         
+                    </tr>
+                    
+                    <tr>
+                        <td>Existing Battery Energy Storage (kWh)</td>
+                        
+                            <td>307</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>100</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
                             <td>407</td>
                             
                         
-                            <td>493</td>
+                    </tr>
+                    
+                    <tr>
+                        <td>New Battery Power (kW)</td>
+                        
+                            <td>0.0</td>
                             
                         
-                            <td>590</td>
+                            <td>109.49</td>
                             
                         
-                            <td>0</td>
+                            <td>160.9</td>
                             
                         
-                            <td>0</td>
+                            <td>0.0</td>
                             
                         
-                            <td>12,116</td>
-                            
-                        
-                            <td>23</td>
-                            
-                        
-                            <td>20,892</td>
-                            
-                        
-                            <td>17</td>
-                            
-                        
-                            <td>8,760</td>
-                            
-                        
-                            <td>300,941</td>
-                            
-                        
-                            <td>16,655,045</td>
-                            
-                        
-                            <td>13,418,563</td>
-                            
-                        
-                            <td>2,685,761</td>
+                            <td>270.39</td>
                             
                         
                     </tr>
-                
-            </table>
-        </div>
-        <div id="grid">
-            <div class="over_block">
-                <h3>Report Generated</h3>
-                <div class="chunk">2024-08-30 18:44:08.222953</div>
-                <!-- <pre>2024-08-30 18:44:08.222953</pre> -->
-            </div>
-            <div class="over_block">
-                <h3>User Warnings</h3>
-                <pre>Pre-existing battery battery_634_existing will not be utilized to support loads in microgrid mg0.
-Supporting critical loads across microgrids assumes an AMI metering system. If not currently installed, add budget for the creation of an AMI system.
-Supporting critical loads across microgrids assumes the ability to remotely disconnect 3-phase loads.
-Pre-existing battery battery_684_existing will not be utilized to support loads in microgrid mg2.
-</pre>
-            </div>
-            <div class="over_block">
-                <h3>Distribution Upgrades needed to create Microgrids</h3>
-                <table>
+                    
                     <tr>
+                        <td>New Battery Energy Storage (kWh)</td>
+                        
+                            <td>0.0</td>
+                            
+                        
+                            <td>255.87</td>
+                            
+                        
+                            <td>421.83</td>
+                            
+                        
+                            <td>0.0</td>
+                            
+                        
+                            <td>677.7</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Existing Wind (kW)</td>
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>New Wind (kW)</td>
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                            <td>0</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Total Generation on Microgrid (kW)</td>
+                        
+                            <td>689.93</td>
+                            
+                        
+                            <td>1,626.4445</td>
+                            
+                        
+                            <td>2,125.4569</td>
+                            
+                        
+                            <td>675.24</td>
+                            
+                        
+                            <td>5,117.0714</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Renewable Generation (% of Annual kWh)</td>
+                        
+                            <td>37</td>
+                            
+                        
+                            <td>34</td>
+                            
+                        
+                            <td>31</td>
+                            
+                        
+                            <td>34</td>
+                            
+                        
+                            <td>33</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Emissions (Yr 1 Tons CO2)</td>
+                        
+                            <td>284</td>
+                            
+                        
+                            <td>763</td>
+                            
+                        
+                            <td>1,121</td>
+                            
+                        
+                            <td>237</td>
+                            
+                        
+                            <td>2,405</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Emissions Reduction (Yr 1 % CO2)</td>
+                        
+                            <td>-2</td>
+                            
+                        
+                            <td>8</td>
+                            
+                        
+                            <td>31</td>
+                            
+                        
+                            <td>33</td>
+                            
+                        
+                            <td>22</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Average Outage Survived (h)</td>
+                        
+                            <td>206</td>
+                            
+                        
+                            <td>147</td>
+                            
+                        
+                            <td>99</td>
+                            
+                        
+                            <td>409</td>
+                            
+                        
+                            <td>85</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>O+M Costs (Yr 1 $ before tax)</td>
+                        
+                            <td>16,779</td>
+                            
+                        
+                            <td>46,898</td>
+                            
+                        
+                            <td>59,833</td>
+                            
+                        
+                            <td>18,515</td>
+                            
+                        
+                            <td>142,025</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>CapEx ($)</td>
+                        
+                            <td>500,830</td>
+                            
+                        
+                            <td>1,593,320</td>
+                            
+                        
+                            <td>3,473,625</td>
+                            
+                        
+                            <td>1,111,428</td>
+                            
+                        
+                            <td>6,679,203</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>CapEx after Tax Incentives ($)</td>
+                        
+                            <td>500,830</td>
+                            
+                        
+                            <td>1,412,207</td>
+                            
+                        
+                            <td>2,830,137</td>
+                            
+                        
+                            <td>992,612</td>
+                            
+                        
+                            <td>5,735,786</td>
+                            
+                        
+                    </tr>
+                    
+                    <tr>
+                        <td>Net Present Value ($)</td>
+                        
+                            <td>-599,201</td>
+                            
+                        
+                            <td>-1,307,868</td>
+                            
+                        
+                            <td>-1,167,886</td>
+                            
+                        
+                            <td>-701,900</td>
+                            
+                        
+                            <td>&mdash;</td>
+                            
+                        
+                    </tr>
+                    
+                    </tbody>
+                </table>
+            </div>
+            
+        </section>
+        
+        <section id="upgrades">
+            <h3>Design, controls and distribution upgrades</h3>
+            <div class="tableDiv" role="region" aria-label="Upgrade costs" tabindex="0">
+                <table class="upgrades">
+                    <thead><tr>
                         <th>Microgrid</th>
                         <th>Location</th>
                         <th>Recommended Upgrade</th>
                         <th>Component Count</th>
                         <th>Cost Estimate ($)</th>
-                    </tr>
+                    </tr></thead>
+                    
                     <tr>
                         <td>mg0</td>
                         
@@ -925,10 +1268,29 @@ Pre-existing battery battery_684_existing will not be utilized to support loads 
                     </tr>
                 </table>
             </div>
-            <div class="over_block">
-                <h3>Description</h3>
-                <pre></pre>
-            </div>
-        </div>
+        </section>
+        
+        
+        <h3>Description</h3>
+        <pre>Four islands with 3,000 gal of diesel each. Ten critical meters, 48-hour target. Outage-only diesel at $3/gal. Uses saved Lehigh weather and emissions factors. Renewable share counts on-site generation only.</pre>
+        
+        
+        <details class="footnote">
+            <summary>Study details</summary>
+            <div><b>MicrogridUP</b> 9aaf17dec72e</div><div><b>OMF</b> a3d81f4ce1af</div><div><b>Saved inputs</b> circuit.dss, loads_original.csv, outages.csv</div><div><b>Load year</b> 2017</div><div><b>Analysis years</b> 25</div><div><b>REopt · mg0</b> optimal (26.2 s)</div><div><b>REopt · mg1</b> optimal (20.2 s)</div><div><b>REopt · mg2</b> optimal (31.8 s)</div><div><b>REopt · mg3</b> optimal (27.5 s)</div><div><b>REopt · mgCentral</b> optimal (31.7 s)</div><div><b>REopt · mgEconomic</b> optimal (23.9 s)</div>
+        </details>
+        
+        <script>
+            // Open the existing report tab when embedded. Standalone reports use relative links.
+            document.addEventListener('click', event => {
+                const link = event.target.closest('a[data-report]');
+                if (!link || !window.frameElement || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                const tab = parent.document.querySelector(`#reports button[data-content="${link.dataset.report}"]`);
+                if (!tab) return;
+                event.preventDefault();
+                tab.click();
+                parent.document.querySelector('article > section:not(.hidden) iframe')?.focus();
+            });
+        </script>
     </body>
 </html>

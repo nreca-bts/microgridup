@@ -45,7 +45,9 @@
     iframe {
         border: 0;
         width: 100%;
-        height: calc(99.5vh - var(--topNavHeight));
+        display: block;
+        height: calc(100vh - var(--topNavHeight));
+        height: calc(100dvh - var(--topNavHeight));
         /*height: calc(99vh - var(--topNavHeight) - var(--headingDivHeight));*/
     }
     main {
@@ -64,12 +66,9 @@
     section.hidden {
         display: none;
     }
-    section.loading {
-        visibility: hidden;
-    }
     span.span--sectionTitle {
         font-family: sans-serif;
-        font-size: 2rem;
+        font-size: clamp(1rem, 2.25vw, 1.65rem);
     }
     div > span.span--sectionTitle:nth-child(2) {
         padding-left: .5rem;
@@ -105,12 +104,42 @@
     nav.js-nav--topNav svg {
         fill: white;
     }
+    .js-nav--topNav > button { flex: none; }
+    .js-nav--topNav div, .js-nav--topNav a { min-width: 0; }
+    .js-nav--topNav div:last-child { flex: none; padding-left: 1rem; }
+    .js-nav--topNav div:last-child a {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+    }
+    .js-nav--topNav div:last-child svg { width: 1.55rem; height: 1.55rem; }
+    .js-nav--topNav div:last-child span { font-size: 1.1rem; }
+    .js-nav--topNav .span--sectionTitle {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .js-nav--topNav a:focus-visible, .js-nav--topNav button:focus-visible {
+        outline: 2px solid white;
+        outline-offset: -2px;
+    }
+    @media (max-width: 740px) {
+        .js-nav--topNav div:first-of-type {
+            flex-direction: column;
+            justify-content: center;
+            align-items: stretch;
+        }
+        .js-nav--topNav div:first-of-type > span.span--sectionTitle { padding-left: 0; font-weight: bold; }
+        .js-nav--topNav div:last-child span { display: none; }
+    }
     nav.js-nav--sideNav {
-        /*background-clip: content-box;*/
         background-color: white;
-        box-shadow: inset -1px 0px darkgray;
-        font-family: sans-serif;
-        height: 100%;
+        box-shadow: inset -1px 0 #ccd4cf;
+        top: var(--topNavHeight);
+        bottom: 0;
+        visibility: hidden;
+        max-width: 90vw;
         overflow-y: auto;
         position: fixed;
         transform: translate(calc(var(--sideNavWidth) * -1), 0px);
@@ -119,32 +148,39 @@
         z-index: 1;
     }
     nav.js-nav--sideNav.open {
-        transform: translate(0px, 0px);
+        visibility: visible;
+        transform: translate(0, 0);
     }
-    /* SIDE NAV BUTTONS */
     nav.js-nav--sideNav button {
-        /*background-clip: content-box;*/
         align-items: center;
-        background-color: white;
-        box-shadow: inset -1px 0px darkgray;
+        background: transparent;
         border: 0;
         cursor: pointer;
         display: flex;
-        height: 6em;
-        padding: 10px 0 10px 10px;
+        gap: 1rem;
+        font: 1.1rem/1.35 Arial, sans-serif;
+        min-height: 3.25rem;
+        text-align: left;
+        overflow-wrap: anywhere;
+        padding: .5rem 1rem;
         width: 100%;
     }
-    nav.js-nav--sideNav button:hover {
-        background-color: lightgray;
+    nav.js-nav--sideNav button:hover { background: #f1f4f2; }
+    nav.js-nav--sideNav button:focus-visible {
+        outline: 2px solid #1763a3;
+        outline-offset: -3px;
     }
-    /* Safari workaround for missing :focus implementation */
-    nav.js-nav--sideNav button.focused {
-        /*background-clip: content-box;*/
-        box-shadow: inset 0 0 0 1px darkgray;
-    }
-    nav.js-nav--sideNav button.focused > span {
+    nav.js-nav--sideNav [aria-current="page"] {
+        background: #eaf5ee;
+        box-shadow: inset 4px 0 seagreen;
+        color: #185933;
         font-weight: bold;
     }
+    nav.js-nav--sideNav button[aria-expanded]::after {
+        content: "+";
+        margin-left: auto;
+    }
+    nav.js-nav--sideNav button[aria-expanded=true]::after { content: "−"; }
     /* SIDE NAV COVER */
     div.js-div--sideNavCover {
         display: none;
@@ -167,41 +203,16 @@
             width: 100%;
         }
     }
-    /* SIDE NAV BUTTON DIVS */
-    div.js-div--dropdownContainer {
-        max-height: 0;
-        overflow: hidden;
-        transition: max-height 0.25s;
-    }
-    div.js-div--dropdownContainer.expanded {
-        max-height: 500px;
-        /* TODO: fix box shadow with scroll bar */
-        overflow: auto;
-    }
-    /* SIDE NAV BUTTON SPANS */
-    nav.js-nav--sideNav * span {
-        color: black;
-        margin: auto 0 auto 1rem;
-        font-size: 1.6rem;
-    }
-    div.js-div--dropdownContainer > * > span {
-        font-size: 1.35rem;
-        margin: auto 0 auto 2rem;
-    }
-    div.js-div--dropdownContainer > div.js-div--dropdownContainer > * > span {
+    .js-div--dropdownContainer:not(.expanded) { display: none; }
+    nav.js-nav--sideNav .js-div--dropdownContainer button {
         font-size: 1rem;
-        margin: auto 0 auto 3rem;
+        padding-left: 3.5rem;
+        min-height: 2.75rem;
     }
-    /* SIDE NAV SVGS */
-    nav.js-nav--sideNav svg {
-        transform: rotate(0deg);
-        transition: transform 0.25s;
-        transform-box: fill-box;
-        transform-origin: center;
-        width: 20%;
-    }
-    nav.js-nav--sideNav svg.rotated {
-        transform: rotate(90deg);
+    nav.js-nav--sideNav svg { width: 1.5rem; height: 1.5rem; flex: none; }
+    @media (prefers-reduced-motion: reduce) {
+        :root { --sideNavTransitionTime: 0s; }
+        body #loading_indicator { animation: none; }
     }
     /* Loading Indicator */
     #loading_indicator   {
@@ -221,7 +232,7 @@
   <body class="loading">
     <header>
         <nav class="js-nav--topNav">
-            <button>
+            <button aria-label="Reports" aria-expanded="false" aria-controls="reports">
                 <svg width="100%" height="100%" viewBox="-2.5 -2.5 15 15"><path d="M0,1L10,1v1h-10v-1M0,5.5L10,5.5v-1h-10v1M0,9L10,9v-1h-10v1"/></svg> 
             </button>
             <div>
@@ -231,7 +242,7 @@
                 <span class="span--sectionTitle">Overview</span>
             </div>
             <div style="padding-right: 1rem; margin-left: auto;">
-                <a href="/edit/lehigh1mg" style="margin-right: 2rem">
+                <a aria-label="Edit" href="/edit/lehigh1mg" style="margin-right: 2rem">
                     <svg width="32px" height="32px" viewBox="0 0 24 21">
                         <path fill-rule="evenodd" clip-rule="evenodd" d="M21.1213 2.70705C19.9497 1.53548 18.0503 1.53547 16.8787 2.70705L15.1989
                         4.38685L7.29289 12.2928C7.16473 12.421 7.07382 12.5816 7.02986 12.7574L6.02986 16.7574C5.94466 17.0982 6.04451 17.4587 6.29289
@@ -246,7 +257,7 @@
                     </svg>
                     <span class="span--sectionTitle">Edit</span>
                 </a>
-                <a href="/doc" target="_blank">
+                <a aria-label="Help" href="/doc" target="_blank">
                     <svg width="32px" height="32px" viewBox="1 5 22 10">
                         <path fill-rule="evenodd" clip-rule="evenodd" d="M12 19.5C16.1421 19.5 19.5 16.1421 19.5 12C19.5 7.85786 16.1421 4.5 12
                         4.5C7.85786 4.5 4.5 7.85786 4.5 12C4.5 16.1421 7.85786 19.5 12 19.5ZM12 21C16.9706 21 21 16.9706 21 12C21 7.02944 16.9706 3 12
@@ -261,8 +272,8 @@
         </nav>
     </header>
     <main class="loading">
-        <nav class="js-nav--sideNav">
-            <button data-content="Overview">
+        <nav class="js-nav--sideNav" id="reports" aria-label="Reports">
+            <button data-content="Overview" aria-current="page">
                 <svg width="100%" height="100%" viewBox="0 0 24 24" fill="none">
                     <path d="M13 5a1 1 0 1 0-2 0v1a1 1 0 1 0 2 0V5z" fill="#0D0D0D"/>
                     <path fill-rule="evenodd" clip-rule="evenodd" d="M9.028 19H3a1 1 0 1 1 0-2h3.803a6 6 0 1 1 10.394 0H21a1 1 0 1 1 0 2H9.028zM12 10a4 4 0 0 0-2.646 7h5.292A4 4 0 0 0 12 10z" fill="#0D0D0D"/>
@@ -382,7 +393,7 @@
                 </svg>
                 <span>Control</span>
             </button>
-            <button>
+            <button aria-expanded="false" aria-controls="microgrid-reports">
                 <svg width="60px" height="100%" viewBox="0 0 330.001 330.001">
                     <path id="XMLID_453_" d="M298.601,118.673C296.139,113.383,290.834,110,285,110h-82.675l55.33-86.947
                         c2.939-4.619,3.128-10.472,0.494-15.271C255.515,2.983,250.475,0,245,0h-90c-5.353,0-10.3,2.852-12.981,7.484l-110,190
@@ -394,14 +405,14 @@
                 </svg>
                 <span>Microgrids</span>
             </button>
-            <div class="js-div--dropdownContainer">
+            <div class="js-div--dropdownContainer" id="microgrid-reports">
                 
-                <button data-content="mg0">
+                <button data-content="island-1" data-title="mg0">
                     <span>mg0</span>
                 </button>
                 
-                <button data-content="mgEconomic">
-                    <span>mgEconomic</span>
+                <button data-content="island-2" data-title="mgEconomic">
+                    <span>mgEconomic (no outage)</span>
                 </button>
                 
             </div>
@@ -450,221 +461,228 @@
             <section data-content="Overview">
                 <iframe src="overview.html"></iframe>
             </section>
-            <!--
-            <section class="loading" data-content="Oneline">
-                <iframe src="circuit_oneline.html"></iframe>
-            </section>
-            -->
-            <section class="loading" data-content="Map">
-                <iframe src="circuit_map/geoJson_offline.html"></iframe>
+            <section class="hidden" data-content="Map">
+                <iframe data-src="circuit_map/geoJson_offline.html"></iframe>
             </section>
             
-            <section class="loading" data-content="Resilience">
-                <iframe src="output_resilience.html"></iframe>
+            <section class="hidden" data-content="Resilience">
+                <iframe data-src="output_resilience.html"></iframe>
             </section>
             
-            <section class="loading" data-content="Interconnection">
+            <section class="hidden" data-content="Interconnection">
                 <div>
-                    <iframe src="timeseries_gen.csv.plot.html"></iframe>
-                    <iframe src="timeseries_load.csv.plot.html"></iframe>
-                    <iframe src="timeseries_source.csv.plot.html"></iframe>
                     
-                    <iframe src="timeseries_control.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_gen.csv.plot.html"></iframe>
                     
-                    <iframe src="hosting_capacity/traditionalGraphData.html"></iframe>
-                    <iframe src="hosting_capacity/traditionalGraphTable.html"></iframe>
+                    <iframe data-src="timeseries_load.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_source.csv.plot.html"></iframe>
+                    
+                    <iframe data-src="timeseries_control.csv.plot.html"></iframe>
+                    
+                    <iframe data-src="hosting_capacity/traditionalGraphData.html"></iframe>
+                    <iframe data-src="hosting_capacity/traditionalGraphTable.html"></iframe>
                 </div>
             </section>
-            <section class="loading" data-content="Control">
-                <iframe src="output_control.html"></iframe>
+            <section class="hidden" data-content="Control">
+                <iframe data-src="output_control.html"></iframe>
             </section>
             
-            <section class="loading" data-content="mg0">
-                <iframe src="reopt_mg0/cleanMicrogridDesign.html"></iframe>
+            <section class="hidden" data-content="island-1">
+                <iframe data-src="reopt_mg0/cleanMicrogridDesign.html"></iframe>
             </section>
             
-            <section class="loading" data-content="mgEconomic">
-                <iframe src="reopt_mgEconomic/cleanMicrogridDesign.html"></iframe>
+            <section class="hidden" data-content="island-2">
+                <iframe data-src="reopt_mgEconomic/cleanMicrogridDesign.html"></iframe>
             </section>
             
-            <section class="loading" data-content="Files">
+            <section class="hidden" data-content="Files">
                 <ul style="font-family:sans-serif; column-width: 400px; margin-right: 12px;">
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source_and_gen.csv_fossil_loading.plot.html' target="_blank">./timezcontrol_source_and_gen.csv_fossil_loading.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/allInputData.json' target="_blank">allInputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_control.csv.plot.html' target="_blank">./timeseries_control.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit.dss' target="_blank">circuit.dss</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_source.csv' target="_blank">./timeseries_source.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit.dss.omd' target="_blank">circuit.dss.omd</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_inrush_plot.html' target="_blank">./timezcontrol_inrush_plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_control.dss' target="_blank">circuit_control.dss</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./output_control.html' target="_blank">./output_control.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_map/geoJson_offline.html' target="_blank">circuit_map/geoJson_offline.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./logs.log' target="_blank">./logs.log</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_map/protractor-colored.png' target="_blank">circuit_map/protractor-colored.png</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source_and_gen.csv_battery_cycles.plot.html' target="_blank">./timezcontrol_source_and_gen.csv_battery_cycles.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_map/protractor.png' target="_blank">circuit_map/protractor.png</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./loads.csv' target="_blank">./loads.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_map/spinner.gif' target="_blank">circuit_map/spinner.gif</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./outages.csv' target="_blank">./outages.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_oneline.html' target="_blank">circuit_oneline.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./generation.csv' target="_blank">./generation.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/circuit_plus_mgAll.dss' target="_blank">circuit_plus_mgAll.dss</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./allInputData.json' target="_blank">./allInputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/color_test.omd' target="_blank">color_test.omd</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_load.csv.plot.html' target="_blank">./timezcontrol_load.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/dss_run_file.dss' target="_blank">dss_run_file.dss</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./logs.txt' target="_blank">./logs.txt</a></li>
+                    <li><a href='/rfile/lehigh1mg/generation.csv' target="_blank">generation.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./color_test.omd' target="_blank">./color_test.omd</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/allInputData.json' target="_blank">hosting_capacity/allInputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_source.csv.plot.html' target="_blank">./timeseries_source.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/allOutputData.json' target="_blank">hosting_capacity/allOutputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_oneline.html' target="_blank">./circuit_oneline.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/circuit.dss' target="_blank">hosting_capacity/circuit.dss</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source.csv' target="_blank">./timezcontrol_source.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/circuit.dss.omd' target="_blank">hosting_capacity/circuit.dss.omd</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_control.csv' target="_blank">./timeseries_control.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/color.omd' target="_blank">hosting_capacity/color.omd</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source_and_gen.csv.plot.html' target="_blank">./timezcontrol_source_and_gen.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/colorByModelBased.csv' target="_blank">hosting_capacity/colorByModelBased.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./view_inputs.html' target="_blank">./view_inputs.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/geoJson_offline.html' target="_blank">hosting_capacity/geoJson_offline.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit.dss.omd' target="_blank">./circuit.dss.omd</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/input_busCoords.csv' target="_blank">hosting_capacity/input_busCoords.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./dss_run_file.dss' target="_blank">./dss_run_file.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/input_completed_xfmrCust.csv' target="_blank">hosting_capacity/input_completed_xfmrCust.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./ultimate_rep_circuit_plus_mgAll.dss.csv' target="_blank">./ultimate_rep_circuit_plus_mgAll.dss.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/input_xfLookup.csv' target="_blank">hosting_capacity/input_xfLookup.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_gen.csv' target="_blank">./timezcontrol_gen.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/output_tradHC.csv' target="_blank">hosting_capacity/output_tradHC.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./overview.html' target="_blank">./overview.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/overloads.csv' target="_blank">hosting_capacity/overloads.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_load.csv' target="_blank">./timezcontrol_load.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/protractor-colored.png' target="_blank">hosting_capacity/protractor-colored.png</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_load.csv.plot.html' target="_blank">./timeseries_load.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/protractor.png' target="_blank">hosting_capacity/protractor.png</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_gen.csv.plot.html' target="_blank">./timeseries_gen.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/spinner.gif' target="_blank">hosting_capacity/spinner.gif</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source_and_gen.csv' target="_blank">./timezcontrol_source_and_gen.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/traditionalGraphData.html' target="_blank">hosting_capacity/traditionalGraphData.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_gen.csv' target="_blank">./timeseries_gen.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/hosting_capacity/traditionalGraphTable.html' target="_blank">hosting_capacity/traditionalGraphTable.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit.dss' target="_blank">./circuit.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/loads.csv' target="_blank">loads.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_control.csv.plot.html' target="_blank">./timezcontrol_control.csv.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/loads_original.csv' target="_blank">loads_original.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./outages_ADJUSTED.csv' target="_blank">./outages_ADJUSTED.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/logs.log' target="_blank">logs.log</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_control.dss' target="_blank">./circuit_control.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/mg_add_cost_mg0.csv' target="_blank">mg_add_cost_mg0.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./production_factor_series.csv' target="_blank">./production_factor_series.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/missed_starts.csv' target="_blank">missed_starts.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_plus_mgAll.dss' target="_blank">./circuit_plus_mgAll.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/outages.csv' target="_blank">outages.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./0running.txt' target="_blank">./0running.txt</a></li>
+                    <li><a href='/rfile/lehigh1mg/output_control.html' target="_blank">output_control.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./mg_add_cost_mg0.csv' target="_blank">./mg_add_cost_mg0.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/output_resilience.html' target="_blank">output_resilience.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timeseries_load.csv' target="_blank">./timeseries_load.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/overview.html' target="_blank">overview.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./output_final.html' target="_blank">./output_final.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/plotly-3b6e15d45dbb7fca5bd2.min.js' target="_blank">plotly-3b6e15d45dbb7fca5bd2.min.js</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_source_and_gen.csv_fuel_consumption.plot.html' target="_blank">./timezcontrol_source_and_gen.csv_fuel_consumption.plot.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/production_factor_series.csv' target="_blank">production_factor_series.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./volts.csv' target="_blank">./volts.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/ProForma.xlsx' target="_blank">reopt_mg0/ProForma.xlsx</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./user_warnings.txt' target="_blank">./user_warnings.txt</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/REoptInputs.json' target="_blank">reopt_mg0/REoptInputs.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./output_resilience.html' target="_blank">./output_resilience.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/Scenario_test_POST.json' target="_blank">reopt_mg0/Scenario_test_POST.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./timezcontrol_control.csv' target="_blank">./timezcontrol_control.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/allInputData.json' target="_blank">reopt_mg0/allInputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/protractor.png' target="_blank">./hosting_capacity/protractor.png</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/allOutputData.json' target="_blank">reopt_mg0/allOutputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/allOutputData.json' target="_blank">./hosting_capacity/allOutputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/cleanMicrogridDesign.html' target="_blank">reopt_mg0/cleanMicrogridDesign.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/color_by_traditional.csv' target="_blank">./hosting_capacity/color_by_traditional.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/criticalLoadShape.csv' target="_blank">reopt_mg0/criticalLoadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/HOSTCAP.dss' target="_blank">./hosting_capacity/HOSTCAP.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/input_criticalLoadShape.csv' target="_blank">reopt_mg0/input_criticalLoadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/allInputData.json' target="_blank">./hosting_capacity/allInputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/input_loadShape.csv' target="_blank">reopt_mg0/input_loadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/color_test.omd' target="_blank">./hosting_capacity/color_test.omd</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/loadShape.csv' target="_blank">reopt_mg0/loadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/circuit.dss.omd' target="_blank">./hosting_capacity/circuit.dss.omd</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/results.json' target="_blank">reopt_mg0/results.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/mohcaInputCustom.csv' target="_blank">./hosting_capacity/mohcaInputCustom.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mg0/resultsResilience.json' target="_blank">reopt_mg0/resultsResilience.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/overloads.csv' target="_blank">./hosting_capacity/overloads.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/ProForma.xlsx' target="_blank">reopt_mgEconomic/ProForma.xlsx</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/circuit.dss' target="_blank">./hosting_capacity/circuit.dss</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/REoptInputs.json' target="_blank">reopt_mgEconomic/REoptInputs.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/input_mohcaCustom.csv' target="_blank">./hosting_capacity/input_mohcaCustom.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/Scenario_test_POST.json' target="_blank">reopt_mgEconomic/Scenario_test_POST.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/traditionalGraphTable.html' target="_blank">./hosting_capacity/traditionalGraphTable.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/allInputData.json' target="_blank">reopt_mgEconomic/allInputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/output_tradHC.csv' target="_blank">./hosting_capacity/output_tradHC.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/allOutputData.json' target="_blank">reopt_mgEconomic/allOutputData.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/volts.csv' target="_blank">./hosting_capacity/volts.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/cleanMicrogridDesign.html' target="_blank">reopt_mgEconomic/cleanMicrogridDesign.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/color_by.csv' target="_blank">./hosting_capacity/color_by.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/criticalLoadShape.csv' target="_blank">reopt_mgEconomic/criticalLoadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/protractor-colored.png' target="_blank">./hosting_capacity/protractor-colored.png</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/input_criticalLoadShape.csv' target="_blank">reopt_mgEconomic/input_criticalLoadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/traditionalGraphData.html' target="_blank">./hosting_capacity/traditionalGraphData.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/input_loadShape.csv' target="_blank">reopt_mgEconomic/input_loadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./hosting_capacity/geoJson_offline.html' target="_blank">./hosting_capacity/geoJson_offline.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/loadShape.csv' target="_blank">reopt_mgEconomic/loadShape.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_map/protractor.png' target="_blank">./circuit_map/protractor.png</a></li>
+                    <li><a href='/rfile/lehigh1mg/reopt_mgEconomic/results.json' target="_blank">reopt_mgEconomic/results.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_map/protractor-colored.png' target="_blank">./circuit_map/protractor-colored.png</a></li>
+                    <li><a href='/rfile/lehigh1mg/study_run.json' target="_blank">study_run.json</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./circuit_map/geoJson_offline.html' target="_blank">./circuit_map/geoJson_offline.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_control.csv' target="_blank">timeseries_control.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/cleanMicrogridDesign.html' target="_blank">./reopt_mg0/cleanMicrogridDesign.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_control.csv.plot.html' target="_blank">timeseries_control.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/resultsResilience.json' target="_blank">./reopt_mg0/resultsResilience.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_gen.csv' target="_blank">timeseries_gen.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/allOutputData.json' target="_blank">./reopt_mg0/allOutputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_gen.csv.plot.html' target="_blank">timeseries_gen.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/ProForma.xlsx' target="_blank">./reopt_mg0/ProForma.xlsx</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_load.csv' target="_blank">timeseries_load.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/results.json' target="_blank">./reopt_mg0/results.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_load.csv.plot.html' target="_blank">timeseries_load.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/allInputData.json' target="_blank">./reopt_mg0/allInputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_source.csv' target="_blank">timeseries_source.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/Scenario_test_POST.json' target="_blank">./reopt_mg0/Scenario_test_POST.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timeseries_source.csv.plot.html' target="_blank">timeseries_source.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/loadShape.csv' target="_blank">./reopt_mg0/loadShape.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_control.csv' target="_blank">timezcontrol_control.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/criticalLoadShape.csv' target="_blank">./reopt_mg0/criticalLoadShape.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_control.csv.plot.html' target="_blank">timezcontrol_control.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mg0/REoptInputs.json' target="_blank">./reopt_mg0/REoptInputs.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_gen.csv' target="_blank">timezcontrol_gen.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/cleanMicrogridDesign.html' target="_blank">./reopt_mgEconomic/cleanMicrogridDesign.html</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_inrush_plot.html' target="_blank">timezcontrol_inrush_plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/allOutputData.json' target="_blank">./reopt_mgEconomic/allOutputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_land_use_chart.html' target="_blank">timezcontrol_land_use_chart.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/ProForma.xlsx' target="_blank">./reopt_mgEconomic/ProForma.xlsx</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_load.csv' target="_blank">timezcontrol_load.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/results.json' target="_blank">./reopt_mgEconomic/results.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_load.csv.plot.html' target="_blank">timezcontrol_load.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/allInputData.json' target="_blank">./reopt_mgEconomic/allInputData.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_sizing_chart.html' target="_blank">timezcontrol_sizing_chart.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/Scenario_test_POST.json' target="_blank">./reopt_mgEconomic/Scenario_test_POST.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source.csv' target="_blank">timezcontrol_source.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/loadShape.csv' target="_blank">./reopt_mgEconomic/loadShape.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source_and_gen.csv' target="_blank">timezcontrol_source_and_gen.csv</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/criticalLoadShape.csv' target="_blank">./reopt_mgEconomic/criticalLoadShape.csv</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source_and_gen.csv.plot.html' target="_blank">timezcontrol_source_and_gen.csv.plot.html</a></li>
                     
-                    <li><a href='/rfile/lehigh1mg/./reopt_mgEconomic/REoptInputs.json' target="_blank">./reopt_mgEconomic/REoptInputs.json</a></li>
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source_and_gen.csv_battery_cycles.plot.html' target="_blank">timezcontrol_source_and_gen.csv_battery_cycles.plot.html</a></li>
+                    
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source_and_gen.csv_fossil_loading.plot.html' target="_blank">timezcontrol_source_and_gen.csv_fossil_loading.plot.html</a></li>
+                    
+                    <li><a href='/rfile/lehigh1mg/timezcontrol_source_and_gen.csv_fuel_consumption.plot.html' target="_blank">timezcontrol_source_and_gen.csv_fuel_consumption.plot.html</a></li>
+                    
+                    <li><a href='/rfile/lehigh1mg/ultimate_rep_circuit_plus_mgAll.dss.csv' target="_blank">ultimate_rep_circuit_plus_mgAll.dss.csv</a></li>
+                    
+                    <li><a href='/rfile/lehigh1mg/user_warnings.txt' target="_blank">user_warnings.txt</a></li>
+                    
+                    <li><a href='/rfile/lehigh1mg/view_inputs.html' target="_blank">view_inputs.html</a></li>
                     
                 </ul>
             </section>
-            <section class="loading" data-content="Inputs">
+            <section class="hidden" data-content="Inputs">
                 <div>
-                    <iframe src="view_inputs.html"></iframe>
+                    <iframe data-src="view_inputs.html"></iframe>
                 </div>
             </section>
         </article>
@@ -679,38 +697,21 @@
     }
 
     function setupSideNav() {
-        // - Set up the side nav
-        // - Add side nav expansion 
         for (const div of document.getElementsByClassName('js-div--dropdownContainer')) {
             const button = div.previousElementSibling;
-            const svg = button.getElementsByTagName('svg')[0];
-            button.addEventListener('click', function() {
-                div.classList.toggle('expanded');
-                svg.classList.toggle('rotated');
-                if (!div.classList.contains('expanded')) {
-                    for (const innerDiv of div.getElementsByClassName('js-div--dropdownContainer')) {
-                        innerDiv.classList.remove('expanded');
-                    }
-                    for (const innerSvg of div.getElementsByTagName('svg')) {
-                        innerSvg.classList.remove('rotated');
-                    }
-                }
+            button.addEventListener('click', () => {
+                button.setAttribute('aria-expanded', div.classList.toggle('expanded'));
             });
         }
-        const sections = document.getElementsByTagName('section');
         const buttons = document.getElementsByClassName('js-nav--sideNav')[0].getElementsByTagName('button');
         for (const btn of buttons) {
             btn.addEventListener('click', function() {
-                // - Add a class to buttons when clicked. Required for Safari because it doesn't implement the CSS :focus pseudo-class correctly
-                for (const b of buttons) {
-                    if (b !== btn) {
-                        b.classList.remove('focused');
-                    } else if (!b.classList.contains('focused')) {
-                        b.classList.add('focused'); 
-                    }
+                if (btn.dataset.content) {
+                    for (const b of buttons) b.removeAttribute('aria-current');
+                    btn.setAttribute('aria-current', 'page');
                 }
                 // - Change page title
-                const buttonText = btn.dataset.content;
+                const buttonText = btn.dataset.title ?? btn.dataset.content;
                 if (buttonText !== undefined) {
                     document.getElementsByClassName('js-nav--topNav')[0].getElementsByClassName('span--sectionTitle')[1].textContent = buttonText;
                 }
@@ -718,14 +719,7 @@
             // - Connect side nav buttons to sections
             const section = document.querySelector(`section[data-content='${btn.dataset.content}']`)
             if (section !== null) {
-                btn.addEventListener('click', function() {
-                    for (const sec of sections) {
-                        if (sec !== section && !sec.classList.contains('hidden')) {
-                            sec.classList.add('hidden');
-                        }
-                        section.classList.remove('hidden');
-                    }
-                });
+                btn.addEventListener('click', () => showReport(section));
             }
         }
     }
@@ -736,96 +730,76 @@
         const sideNav = document.getElementsByClassName('js-nav--sideNav')[0];
         const sideNavCover = document.getElementsByClassName('js-div--sideNavCover')[0];
         const article = document.getElementsByTagName('article')[0];
-        hamburger.addEventListener('click', function () {
-            sideNav.classList.toggle('open');
-            sideNavCover.classList.toggle('open');
-            if (sideNav.classList.contains('open') && !article.classList.contains('compressed')) {
-                article.classList.add('compressed');
+        function toggleReports(open) {
+            sideNav.classList.toggle('open', open);
+            sideNavCover.classList.toggle('open', open);
+            article.classList.toggle('compressed', open);
+            hamburger.setAttribute('aria-expanded', open);
+            if (open) {
+                const current = sideNav.querySelector('[aria-current="page"]');
+                const collapsed = current.closest('.js-div--dropdownContainer:not(.expanded)');
+                (collapsed ? collapsed.previousElementSibling : current).focus();
             } else {
-                article.classList.remove('compressed');
+                hamburger.focus();
+            }
+        }
+        hamburger.addEventListener('click', () => toggleReports(!sideNav.classList.contains('open')));
+        sideNavCover.addEventListener('click', () => toggleReports(false));
+        sideNav.addEventListener('click', event => {
+            if (event.target.closest('button[data-content]') && matchMedia('(max-width: 976px)').matches) {
+                toggleReports(false);
             }
         });
-        sideNavCover.addEventListener('click', function() {
-            sideNav.classList.remove('open');
-            sideNavCover.classList.remove('open');
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && sideNav.classList.contains('open')) toggleReports(false);
         });
     }
 
-    function loadPage() {
-        // - Load the page
-        window.onload = function() {
-            const sideNavCover = document.getElementsByClassName('js-div--sideNavCover')[0];
-            sideNavCover.getElementsByTagName('span')[0].remove();
-            sideNavCover.classList.remove('loading');
-            document.getElementsByTagName('body')[0].classList.remove('loading');
-            document.getElementsByTagName('main')[0].classList.remove('loading');
-            // - Section start with visibility: hidden; to load, then switch to display: none; to only show one section at a time
-            const overviewSection = document.querySelector('section[data-content=Overview]');
-            for (const sec of document.getElementsByTagName('section')) {
-                if (sec !== overviewSection) {
-                    sec.classList.add('hidden');
-                    sec.classList.remove('loading');
-                }
-            }
+    function showReport(section) {
+        for (const other of document.querySelectorAll('article > section')) {
+            other.classList.toggle('hidden', other !== section);
+        }
+        // Start Plotly and the map at their visible width. Keep each frame alive
+        // between visits so a zoom or a selected trace survives a tab change.
+        for (const frame of section.querySelectorAll('iframe[data-src]')) {
+            frame.src = frame.dataset.src;
+            delete frame.dataset.src;
         }
     }
 
-    function disableLinks() {
-        const links = document.querySelectorAll('ul li a');
-        links.forEach(link => {
-            link.classList.add('disabled-link');
-        });
-        const spans = document.querySelectorAll('.span--sectionTitle');
-        spans.forEach(span => {
-            span.classList.add('disabled-span');
-            const parentLink = span.closest('a');
-            if (parentLink) {
-                parentLink.classList.add('disabled-parent');
-            }
-        });
-    }
-
-    function enableLinks() {
-        const links = document.querySelectorAll('ul li a');
-        links.forEach(link => {
-            link.classList.remove('disabled-link');
-        });
-        const spans = document.querySelectorAll('.span--sectionTitle');
-        spans.forEach(span => {
-            span.classList.remove('disabled-span');
-            const parentLink = span.closest('a');
-            if (parentLink) {
-                parentLink.classList.remove('disabled-parent');
-            }
-        });
+    function loadPage() {
+        // Only Overview loads at startup. The map and large reports wait for a selection.
+        window.addEventListener('load', () => {
+            document.getElementById('loading_indicator').remove();
+            document.querySelector('.js-div--sideNavCover').classList.remove('loading');
+            document.body.classList.remove('loading');
+            document.querySelector('main').classList.remove('loading');
+        }, {once: true});
     }
 
     async function checkServerStatus() {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        let online = false;
         try {
-            const response = await fetch('/healthcheck');
-            if (response.ok) {
-                const data = await response.json();
-                if (data.status === 'running') {
-                    enableLinks();
-                } else {
-                    console.log('Unexpected condition: data.status !== "running".');
-                    disableLinks();
-                }
-            } else {
-                console.log('Unexpected condition: !(response.ok).');
-                disableLinks();
-            }
-        } catch (error) {
-            if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-                disableLinks();
-            } else {
-                console.error('Unexpected error:', error);
-            }
+            const response = await fetch('/healthcheck', {cache: 'no-store', signal: controller.signal});
+            online = response.ok && (await response.json()).status === 'running';
+        } catch {
+            // Saved reports can still be browsed while the application is offline.
+        } finally {
+            clearTimeout(timeout);
+            setTimeout(checkServerStatus, 5000);
+        }
+        for (const link of document.querySelectorAll('ul li a')) {
+            link.classList.toggle('disabled-link', !online);
+        }
+        for (const span of document.querySelectorAll('.span--sectionTitle')) {
+            span.classList.toggle('disabled-span', !online);
+            span.closest('a')?.classList.toggle('disabled-parent', !online);
         }
     }
 
     main();
-    var checkServerStatusId = setInterval(checkServerStatus, 5000); // Stop check from frontend using `clearInterval(checkServerStatusId);`.
     checkServerStatus();
     </script>
   </body>

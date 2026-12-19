@@ -1,7 +1,9 @@
 {
     "MODEL_DIR": "lehigh4mgs",
-    "BASE_DSS": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs/circuit.dss",
-    "LOAD_CSV": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs/loads.csv",
+    "BASE_DSS": "circuit.dss",
+    "LOAD_CSV": "loads_original.csv",
+    "ADDITIONAL_LOADSHAPE_CSV": null,
+    "ADDITIONAL_LOADSHAPE_METER": "",
     "QSTS_STEPS": 480,
     "REOPT_INPUTS": {
         "energyCost": 0.12,
@@ -9,6 +11,7 @@
         "demandCost": 20.0,
         "solarCanCurtail": true,
         "solarCanExport": true,
+        "urdbResponse": "",
         "year": 2017,
         "analysisYears": 25,
         "outageDuration": 48,
@@ -39,13 +42,13 @@
         "dieselGenCost": 1000.0,
         "dieselMax": 1000000.0,
         "dieselMin": 0.0,
-        "fuelAvailable": 1000000.0,
+        "fuelAvailable": 3000.0,
         "minGenLoading": 0.0,
-        "dieselFuelCostGal": 1.5,
+        "dieselFuelCostGal": 3.0,
         "dieselCO2Factor": 24.1,
         "dieselOMCostKw": 35.0,
         "dieselOMCostKwh": 0.02,
-        "dieselOnlyRunsDuringOutage": false,
+        "dieselOnlyRunsDuringOutage": true,
         "dieselMacrsOptionYears": 0,
         "windCost": 4989.0,
         "windMax": 100000.0,
@@ -119,7 +122,7 @@
     "FAULTED_LINES": [
         "650632"
     ],
-    "OUTAGE_CSV": "/home/austin/programming/repositories/microgridup/microgridup/data/projects/lehigh4mgs/outages.csv",
+    "OUTAGE_CSV": "outages.csv",
     "CRITICAL_LOADS": [
         "684_command_center",
         "634a_data_center",
@@ -132,8 +135,11 @@
         "675c_residential1",
         "652_residential"
     ],
-    "CREATION_DATE": "2024-08-30 18:36:10",
-    "DESCRIPTION": "",
+    "CREATION_DATE": "2026-12-19 10:39:29",
+    "DESCRIPTION": "Four islands with 3,000 gal of diesel each. Ten critical meters, 48-hour target. Outage-only diesel at $3/gal. Uses saved Lehigh weather and emissions factors. Renewable share counts on-site generation only.",
     "singlePhaseRelayCost": 300.0,
-    "threePhaseRelayCost": 20000.0
+    "threePhaseRelayCost": 20000.0,
+    "LOAD_GROWTH_PERCENT": 0.0,
+    "LOAD_GROWTH_SPECIFIC": {},
+    "circuitSource": "uploaded"
 }

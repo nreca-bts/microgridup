@@ -1,0 +1,8 @@
+{
+  "microgridup": "9aaf17dec72e869dfeefa3dfa64f2eec18c471c6",
+  "omf": "a3d81f4ce1af1cc7a4b32ddde056be76f9a47c38",
+  "julia": "1.10.10",
+  "reopt": "0.59.2",
+  "weather": "Fixed Lehigh PV and wind production factors",
+  "grid": "Saved hourly emissions factors, zero grid renewable credit"
+}
