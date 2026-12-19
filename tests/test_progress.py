@@ -91,6 +91,15 @@ class ProgressTests(unittest.TestCase):
 		progress.clear_markers(self.folder)
 		self.assertIsNone(progress.status(self.folder))
 
+	def test_report_does_not_link_temporary_run_markers(self):
+		import microgridup as mgu
+		self.addCleanup(os.chdir, Path.cwd())
+		os.chdir(self.folder)
+		for name in ('.mgu-run', '.cancel-' + 'a' * 32, '0running.txt', 'logs.log'):
+			Path(name).touch()
+		data = dict(MICROGRIDS={}, OUTAGE_CSV=None, ADDITIONAL_LOADSHAPE_CSV=None)
+		self.assertEqual(mgu._report_files(data, {}, False), ['logs.log'])
+
 	def test_log_cursor_tracks_bytes_and_not_characters(self):
 		path = self.folder / 'logs.log'
 		self.assertEqual(progress.log_page(self.folder, {})['logs'], [])

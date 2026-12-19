@@ -378,8 +378,6 @@ def rnested_file(project, subfolder, filename):
 
 def _starting_run(directory):
 	"""The GUI handed off this project, but main has not published its run marker."""
-	if (directory / '0running.txt').is_file():
-		return False
 	try:
 		with (Path(microgridup.MGU_DIR) / 'uploads' / f'.project-{directory.name}').open('rb') as lock:
 			if lock.read() != b'run':

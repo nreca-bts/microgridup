@@ -67,6 +67,15 @@ class WindCalendarTests(unittest.TestCase):
 				self.assertEqual(self.inject(year), values)
 				self.assertEqual(len(self.dates), 365)
 
+	def test_staged_rerun_reuses_shared_cache_outside_projects(self):
+		values = self.inject(2017)
+		self.dates.clear()
+		projects = Path(design.microgridup.PROJ_DIR)
+		with patch.object(design.microgridup, 'PROJ_DIR', str(projects / '.runs')):
+			self.assertEqual(self.inject(2017), values)
+		self.assertEqual(len(self.dates), 0)
+		self.assertFalse((projects / 'pirate_wind_cache').exists())
+
 	def test_north_bearing_and_reopt_units(self):
 		values = self.inject(2017)
 		self.assertEqual(set(values['windDirectionDegrees']), {0.})

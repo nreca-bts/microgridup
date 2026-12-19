@@ -419,7 +419,7 @@ def _report_files(data, folders, control_completed):
 			# A skipped or failed comparison may still have an old results folder.
 			subdirs[:] = [d for d in subdirs if not d.startswith('reopt_') or d in folders.values()]
 			for name in filenames:
-				if name in excluded or (not control_completed and name.startswith('timezcontrol_')):
+				if name.startswith('.') or name in excluded or (not control_completed and name.startswith('timezcontrol_')):
 					continue
 				if name.startswith(('circuit_plus_', 'ultimate_rep_circuit_plus_', 'mg_add_cost_')) or name.endswith('_gen_load_storage.plot.html'):
 					if name not in current:

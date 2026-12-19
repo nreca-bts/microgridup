@@ -94,7 +94,10 @@ def _fetch_pirate_wind_10m(lat, lon, year=2012, load_year=None):
 	from pandas import date_range as _date_range
 	calendar = _date_range(f'{int(load_year or year)}-01-01', periods=365)
 	dates = [day.replace(year=int(year)) for day in calendar]
-	cache_path = Path(microgridup.PROJ_DIR).parent / 'pirate_wind_cache'
+	projects = Path(microgridup.PROJ_DIR)
+	if projects.name == '.runs':  # Staged replacements share the published projects' weather cache.
+		projects = projects.parent
+	cache_path = projects.parent / 'pirate_wind_cache'
 	cache_path.mkdir(parents=True, exist_ok=True)
 	calendar_type = 'leap' if calendar[0].is_leap_year else 'common'
 	cache_file = cache_path / f'{lat:.4f}_{lon:.4f}_{year}_{calendar_type}_v2.json'

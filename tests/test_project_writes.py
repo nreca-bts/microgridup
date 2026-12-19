@@ -111,6 +111,12 @@ class ProjectWriteTests(unittest.TestCase):
 		(self.project / '0crashed.txt').touch()
 		with self.subTest(previous='crashed'):
 			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+		(self.project / '0crashed.txt').unlink()
+		(self.project / '.mgu-run').write_text('a' * 32)
+		(self.project / '0running.txt').touch()
+		with self.subTest(previous='interrupted'):
+			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+			self.assertEqual(self.client.get('/get_logs/west').get_json(), {'logs': []})
 		self.project.rename(self.root / 'saved')
 		with self.subTest(previous='new'):
 			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
