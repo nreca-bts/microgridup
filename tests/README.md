@@ -13,7 +13,7 @@ node --test tests/js/*.test.js
 
 Python discovers every `tests/test_*.py` module and runs up to four worker processes. Each worker reuses imports and has its own OpenDSS state. Use `-j 1` to run serially or `-j 4` to match CI. The time for each module includes any imports in that worker.
 
-For just the six backend scenarios, run `python3 -m unittest tests.test_backend_inputs`. The tests pass the real Lehigh and Mackelroy cases through MicrogridUP and OMF, intercepting the request before Julia launches. They check island switches, meter assignments, all 8,760 hours of load and critical load per island, and the 48-hour outage windows. They cannot verify optimizer feasibility or cost.
+For just the six backend input fixtures, run `python3 -m unittest tests.test_backend_inputs`. The tests pass the real Lehigh and Mackelroy cases through MicrogridUP and OMF, intercepting the request before Julia launches. They check island switches, meter assignments, all 8,760 hours of load and critical load per island, and the 48-hour outage windows. They cannot verify optimizer feasibility or cost.
 
 The same suite runs partitioning, wizard, resilience, control and hosting capacity checks. Each writable example gets its own temporary copy. Both bundled Lehigh studies are checked against their assigned meters for all 8,760 hours, including the 48-hour sizing outage. These checks also reconcile OpenDSS voltage minima, equipment purchases, cash flows and outage coverage without running another optimization. Keep the saved `lehigh1mg` and `lehigh4mgs` projects and the inputs in `tests/fixtures/` available.
 
@@ -23,9 +23,9 @@ The saved runs used Julia 1.10.10 and REopt.jl 0.59.2 with the same saved Lehigh
 
 ## Integration checks
 
-For changes to optimization, solver integration or engineering calculations, include `[full-ci]` in the PR title when opening it or pushing an update. Changing the title alone does not start a run. Manual **build-and-test** runs also run both scenario groups. Every upstream push to `main` starts the full suite on the exact image before publication, including live REopt, all six backend runs and the container health check. A newer push cancels the previous build. See [release instructions](../docs/deployment.md) for the two manual release options.
+For changes to optimization, solver integration or engineering calculations, include `[full-ci]` in the PR title when opening it or pushing an update. Changing the title alone does not start a run. Manual **build-and-test** runs also run both scenario groups. Every upstream push to `main` starts the full suite on the exact image before publication, including live REopt, five backend scenarios and one end-to-end Lehigh demo in Chrome. A newer push cancels the previous build. See [release instructions](../docs/deployment.md) for the two manual release options.
 
-The main release job runs Lehigh and Mackelroy in separate containers from the same image ID. The job waits for both groups and reports their individual and combined times. To reproduce this step on a Linux Docker host, build `mguim` and run `bash .github/scripts/test-backend.sh`. Hosts with less than 8 GiB of RAM run all six cases serially. Full PR and manual jobs still use separate runners.
+The main release job runs Lehigh and Mackelroy in separate containers from the same image ID. The job waits for both groups and reports their individual and combined times. To reproduce this step on a Linux Docker host, build `mguim` and run `bash .github/scripts/test-backend.sh`. Hosts with less than 8 GiB of RAM run the five backend cases serially. Full PR and manual jobs still use separate runners.
 
 Use a fresh container for each command below. These tests write project outputs, and some use the same sample projects. The design and full backend checks run Julia and REopt and may require external data services.
 
@@ -36,7 +36,22 @@ docker run --rm mguim -m tests.smoke design
 docker run --rm mguim -m tests.backend_full
 ```
 
-The backend command runs all six scenarios. Each must produce a complete control report for the coincident peak window. The checks reconcile voltage readings with the Control table, dispatch with meter demand, capacities and costs with the island CSVs, and individual and joint survival counts with the Overview. A time-limited but feasible design may pass. An incomplete simulation or missing result fails the checks even if the final page was written. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Full PR and manual runs require both parallel groups to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+The backend command runs five scenarios. Each must produce a complete control report for the coincident peak window. The checks reconcile voltage readings with the Control table, dispatch with meter demand, capacities and costs with the island CSVs, and individual and joint survival counts with the Overview. A time-limited but feasible design may pass. An incomplete simulation or missing result fails the checks even if the final page was written. To run just the four Lehigh backend cases (two to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Full PR and manual runs require both parallel groups to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+
+The sixth case runs in a fresh application container on the Lehigh or combined job. Chrome opens **New Project**, clicks **Load Lehigh test files** and **Run Project** without editing the form, and waits up to 20 minutes for the progress page to open the new Overview. The container checks the uploaded files, submitted defaults, hourly dispatch, purchases, costs and outage coverage. With no fault selected, the Control report must say the simulation was skipped. The input and saved-study tests still cover the tutorial with ten critical meters.
+
+To run only the demo, install Chrome and Playwright as described below. Use a disposable container with no project volume mounted.
+
+```sh
+(
+  set -e
+  docker run --rm --init -d -p 127.0.0.1:5000:5000 --name mgu-demo mguim
+  trap 'docker stop mgu-demo' EXIT
+  curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:5000/healthcheck
+  demo=$(python3 -m tests.browser_smoke --lehigh-demo)
+  docker exec mgu-demo python3 -m tests.backend_results "$demo"
+)
+```
 
 Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. The Docker jobs read the layer cache populated on `main`.
 

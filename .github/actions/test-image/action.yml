@@ -57,21 +57,29 @@ runs:
       run: |
         set -o pipefail
         docker run --rm mguim -m tests.backend_full "$GROUP" 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
-    - name: Check the release image's actual New Project controls in Chrome
+    - name: Check the editor and run the default Lehigh demo through the final report in Chrome
       if: inputs.group != 'mackelroy'
       shell: bash
       env:
         EXPECTED_MGU_VERSION: ${{ inputs.version }}
       run: |
+        set -euo pipefail
         python3 -m venv "$RUNNER_TEMP/browser"
         python="$RUNNER_TEMP/browser/bin/python"
         "$python" -m pip install playwright==1.55.0
-        docker run --rm -d -p 127.0.0.1:5000:5000 --name mgucont mguim
+        docker run --rm --init -d -p 127.0.0.1:5000:5000 --name mgucont mguim
         trap 'docker stop mgucont' EXIT
         for i in {1..40}; do
           if curl -fsS --max-time 3 http://127.0.0.1:5000/ -o /dev/null; then
             if curl -fsS --max-time 3 http://127.0.0.1:5000/healthcheck | jq -e '.status == "running"'; then
               "$python" -m tests.editor_check
+              # This replaces the single-island backend case. The host drives
+              # Chrome and the container verifies that same project's files.
+              if ! demo=$("$python" -m tests.browser_smoke --lehigh-demo); then
+                docker logs --tail 100 mgucont 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
+                exit 1
+              fi
+              docker exec mgucont python3 -m tests.backend_results "$demo"
               exit 0
             fi
           fi
