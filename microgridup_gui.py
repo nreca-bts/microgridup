@@ -277,7 +277,7 @@ def _reserve_projects():
 		names = [request.form['MODEL_DIR']]
 	elif request.endpoint in ('delete', 'refresh_report'):
 		names = [request.view_args['project']]
-	elif request.endpoint == 'duplicate':
+	elif request.endpoint in ('duplicate', 'rename'):
 		names = [request.json.get('project'), request.json.get('new_name')]
 	else:
 		return
@@ -421,7 +421,9 @@ def _select_editor_version():
 	revision = request.args.get('retry', request.args.get('edit'))
 	if revision is None:
 		return
-	if request.endpoint == 'rfile':
+	if request.endpoint == 'rename':
+		name = request.json['project']
+	elif request.endpoint == 'rfile':
 		name = request.view_args['project']
 	elif request.endpoint in ('run', 'uploadDss', 'wizard_to_dss'):
 		name = request.form['MODEL_DIR']
@@ -624,48 +626,98 @@ def test_file(filename):
 	return send_from_directory(Path(app.root_path) / 'tests' / 'fixtures', filename, as_attachment=True)
 
 
-@app.route('/duplicate', methods=["POST"])
+def _stage_named_project(source, staged, target, rename):
+	"""Build the new project and links without writing to the original report."""
+	from microgridup_reports import _stage_file
+	model_name, new_name = source.name, target.name
+	# Link large, unchanged results during a rename. Write the three documents
+	# containing the project name separately, so a failed edit is harmless.
+	def skip_metadata(folder, files):
+		return {'allInputData.json', 'output_final.html', 'view_inputs.html'} if Path(folder) == source else set()
+
+	inputs, form = _saved_form(source, target)
+	if not inputs:
+		return jsonify(message='The saved project inputs are incomplete or unreadable.'), 409
+	if rename:
+		shutil.copytree(source, staged, ignore=skip_metadata, copy_function=_stage_file, symlinks=True)
+	else:
+		shutil.copytree(source, staged)
+	if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
+		return jsonify(message='The project started running. Try again later.'), 409
+	(staged / 'allInputData.json').write_text(json.dumps(inputs, indent=4))
+	# A failed run may have saved inputs but no reports yet.
+	report = staged / 'output_final.html'
+	if (source / 'output_final.html').is_file():
+		html = (source / 'output_final.html').read_text(encoding='utf-8')
+		for template in ('<title>MicrogridUP &raquo; {}</title>',
+			'<span class="span--sectionTitle">MicrogridUp &raquo; {} &raquo;</span>',
+			'href="/edit/{}"', '/rfile/{}/'):
+			html = html.replace(template.format(model_name), template.format(new_name))
+		report.write_text(html, encoding='utf-8')
+		# The project name may also be a meter, a technology or an island.
+		# Re-render the inputs instead of renaming every matching string.
+		view = render_template('template_new.html', in_data=form, iframe_mode=True)
+		(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
+
+
+@app.post('/rename')
+def rename():
+	return _name_project(rename=True)
+
+
+@app.post('/duplicate')
 def duplicate():
+	return _name_project(rename=False)
+
+
+def _name_project(*, rename):
 	model_name = request.json.get('project')
 	new_name = request.json.get('new_name')
 	root = Path(microgridup.PROJ_DIR)
 	if not isinstance(new_name, str) or not re.fullmatch('[a-z0-9-]+', new_name):
 		raise ValueError('Project names can only contain lowercase letters, digits and hyphens.')
-	if model_name not in os.listdir(root) or not (root / model_name / 'allInputData.json').is_file():
-		return jsonify(message='No saved project inputs were found.'), 404
 	source, target = root / model_name, root / new_name
-	if target.exists():
+	if not (source / 'allInputData.json').is_file():
+		return jsonify(message='No saved project inputs were found.'), 404
+	if rename and (not request.args.get('edit') or 'retry' in request.args):
+		return jsonify(message='Reopen Edit before renaming this project.'), 409
+	if os.path.lexists(target) or os.path.lexists(_pending(target)):
 		return jsonify(message=f'A project named "{new_name}" already exists.'), 409
-	if (source / '0running.txt').exists():
-		return jsonify(message='Wait until the project finishes before duplicating it.'), 409
-	# Publish the copy only when all its inputs and links are ready. In particular
-	# a failed copy must leave the destination name available for a retry.
+	if (source / '0running.txt').exists() or (rename and (_pending(source) / '0running.txt').exists()):
+		return jsonify(message='Wait until the project finishes before changing its name or duplicating it.'), 409
+	if not rename and not any((source / f).is_file() for f in ('output_final.html', '0crashed.txt')):
+		return jsonify(message='The project has no completed run to duplicate.'), 409
 	with TemporaryDirectory(dir=root, prefix='.copy-') as temp:
 		staged = Path(temp, new_name)
-		shutil.copytree(source, staged)
-		if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
-			return jsonify(message='The project started running during duplication. Try again later.'), 409
-		input_file = staged / 'allInputData.json'
-		inputs, form = _saved_form(staged, target)
-		if not inputs:
-			return jsonify(message='The saved project inputs are incomplete or unreadable.'), 409
-		input_file.write_text(json.dumps(inputs, indent=4))
-		# A failed run may have saved inputs but no reports yet.
-		report = staged / 'output_final.html'
-		if report.is_file():
-			html = report.read_text(encoding='utf-8')
-			for template in ('<title>MicrogridUP &raquo; {}</title>',
-				'<span class="span--sectionTitle">MicrogridUp &raquo; {} &raquo;</span>',
-				'href="/edit/{}"', '/rfile/{}/'):
-				html = html.replace(template.format(model_name), template.format(new_name))
-			report.write_text(html, encoding='utf-8')
-			# The project name may also be a meter, a technology or an island.
-			# Re-render the inputs instead of renaming every matching string.
-			view = render_template('template_new.html', in_data=form, iframe_mode=True)
-			(staged / 'view_inputs.html').write_text(view, encoding='utf-8')
-		elif not (staged / '0crashed.txt').exists():
-			return jsonify(message='The project has no completed run to duplicate.'), 409
-		staged.rename(target)
+		error = _stage_named_project(source, staged, target, rename)
+		if error:
+			return error
+		# A previous failed replacement has its own files and retry inputs.
+		attempt = _pending(source)
+		moves = []
+		if rename and attempt.is_dir():
+			retry = Path(temp, '.attempt')
+			error = _stage_named_project(attempt, retry, _pending(target), True)
+			if error:
+				return error
+			moves.append((retry, _pending(target)))
+		moves.append((staged, target))
+		if rename:
+			if attempt.is_dir():
+				moves.append((attempt, Path(temp, '.old-attempt')))
+			moves.append((source, Path(temp, '.old')))
+		# Both project locks are held until all moves succeed or roll back.
+		done = []
+		try:
+			for old, new in moves:
+				old.rename(new)
+				done.append((old, new))
+		except BaseException:
+			for old, new in reversed(done):
+				new.rename(old)
+			raise
+	if rename:
+		return jsonify(project=new_name, edit_revision=_input_revision(target), url=url_for('edit', project=new_name))
 	return jsonify(f'Successfully duplicated {model_name} as {new_name}.')
 
 

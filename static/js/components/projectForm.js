@@ -14,7 +14,7 @@ export function acceptCircuit(data, saved = false) {
     window.circuitIsSpecified = true;
     window.loadsList = data.loads;
     window.outageLocationInputView.setOptions(data.outage_locations);
-    document.getElementById('MODEL_DIR').readOnly = true;
+    document.getElementById('MODEL_DIR').readOnly = !document.getElementById('modelInfoForm').dataset.editRevision;
 
     const manual = document.getElementById('manualPartitioningContainer');
     manual.style.display = 'none';
@@ -120,11 +120,70 @@ export function hasInvalidInput() {
 
 const projectNamePattern = /^[a-z0-9-]+$/;
 
-export function validProjectName() {
+export function validProjectName(renaming = false) {
     const field = document.getElementById('MODEL_DIR');
-    if (projectNamePattern.test(field.value)) return true;
-    showProblem('Enter a project name using lowercase letters, digits and hyphens.', field);
-    return false;
+    if (!projectNamePattern.test(field.value)) {
+        showProblem('Enter a project name using lowercase letters, digits and hyphens.', field);
+        return false;
+    }
+    if (!renaming && field.dataset.savedName && field.value !== field.dataset.savedName) {
+        showProblem('Click Rename to apply this name or restore “' + field.dataset.savedName + '” before continuing.', field);
+        return false;
+    }
+    return true;
+}
+
+// Keep preview requests on the saved project while its proposed name is being typed.
+export function projectName() {
+    const field = document.getElementById('MODEL_DIR');
+    return field.dataset.savedName ?? field.value;
+}
+
+export function enableRename(inputs, forgetSubmittedCircuit) {
+    const form = document.getElementById('modelInfoForm');
+    if (!form.dataset.editRevision) return;
+    const field = document.getElementById('MODEL_DIR');
+    field.dataset.savedName = inputs.MODEL_DIR;
+    field.readOnly = false;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Rename';
+    button.disabled = true;
+    const note = document.createElement('small');
+    note.setAttribute('role', 'status');
+    field.after(button, note);
+    field.addEventListener('input', () => {
+        button.disabled = field.value === field.dataset.savedName;
+        note.textContent = button.disabled ? '' : 'Rename saves only the name. Other edits stay in this tab.';
+    });
+    button.addEventListener('click', async () => {
+        if (!validProjectName(true)) return;
+        button.disabled = field.readOnly = true;
+        try {
+            const response = await fetchProject('/rename', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({project: field.dataset.savedName, new_name: field.value})
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(result.message);
+            inputs.MODEL_DIR = field.dataset.savedName = result.project;
+            inputs.edit_revision = form.dataset.editRevision = result.edit_revision;
+            history.replaceState(null, '', result.url);
+            note.textContent = 'Renamed to ' + result.project + '.';
+            // A staged upload belongs to the old project name. Keep its form
+            // fields and selected file, but never reuse another tab's upload.
+            if (window.filename && window.filename !== document.getElementById('circuitPostCreation')?.value) {
+                forgetSubmittedCircuit();
+                note.textContent += ' Submit or upload the edited circuit again before running.';
+            }
+        } catch (error) {
+            note.textContent = '';
+            showProblem(error, field);
+        } finally {
+            field.readOnly = false;
+            button.disabled = field.value === field.dataset.savedName;
+        }
+    });
 }
 
 export function validateProject(parser) {

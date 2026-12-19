@@ -40,8 +40,7 @@ class ProjectCopyTests(unittest.TestCase):
 	def duplicate(self, name='copy'):
 		return self.client.post('/duplicate', json={'project': self.source.name, 'new_name': name})
 
-	def test_copy_keeps_original_meter_technology_and_override_names(self):
-		self.assertEqual(self.duplicate().status_code, 200)
+	def assert_target_inputs_and_links(self):
 		html = (self.target / 'view_inputs.html').read_text()
 		line = next(line for line in html.splitlines() if 'const in_data = ' in line)
 		displayed = json.loads(line.split(' = ', 1)[1].rstrip(';'))
@@ -51,10 +50,88 @@ class ProjectCopyTests(unittest.TestCase):
 			self.assertEqual(displayed[field], self.inputs[field])
 		self.assertEqual(displayed['REOPT_INPUTS']['solar'], self.inputs['REOPT_INPUTS']['solar'])
 		self.assertEqual(displayed['LOAD_CSV'], saved['LOAD_CSV'])
+		for field in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV'):
+			self.assertEqual(Path(saved[field]), self.target / Path(self.inputs[field]).name)
 		report = (self.target / 'output_final.html').read_text()
+		self.assertIn('<title>MicrogridUP &raquo; copy</title>', report)
 		self.assertIn('/edit/copy"', report)
 		self.assertIn('/rfile/copy/reopt_solar/results.json', report)
+
+	def test_copy_keeps_original_meter_technology_and_override_names(self):
+		self.assertEqual(self.duplicate().status_code, 200)
+		self.assert_target_inputs_and_links()
 		self.assertEqual(json.loads((self.source / 'allInputData.json').read_text()), self.inputs)
+
+	def rename(self, name='copy', **query):
+		return self.client.post('/rename', query_string=query, json={'project': 'solar', 'new_name': name})
+
+	def test_rename_moves_report_and_stopped_attempt_without_solving(self):
+		result = Path('reopt_solar', 'results.json')
+		(self.source / result.parent).mkdir()
+		(self.source / result).write_text('{"solar": 123}')
+		pending = gui._pending(self.source)
+		pending.mkdir(parents=True)
+		(pending / '0cancelled.txt').touch()
+		(pending / 'allInputData.json').write_text(json.dumps(dict(self.inputs, DESCRIPTION='cancelled solar')))
+		with patch.object(gui.multiprocessing, 'Process') as worker:
+			response = self.rename(edit=gui._input_revision(self.source))
+			self.assertEqual(response.status_code, 200, response.data)
+			worker.assert_not_called()
+		self.assertFalse(self.source.exists())
+		self.assertFalse(pending.exists())
+		self.assert_target_inputs_and_links()
+		self.assertEqual((self.target / result).read_text(), '{"solar": 123}')
+		revision = gui._input_revision(self.target)
+		self.assertEqual(response.json['edit_revision'], revision)
+		self.assertIn(f'data-edit-revision="{revision}"', self.client.get('/edit/copy').get_data(as_text=True))
+		attempt = gui._pending(self.target)
+		saved = json.loads((attempt / 'allInputData.json').read_text())
+		self.assertEqual(saved['MODEL_DIR'], 'copy')
+		self.assertEqual(saved['DESCRIPTION'], 'cancelled solar')
+		self.assertEqual(Path(saved['BASE_DSS']), attempt / 'circuit.dss')
+		self.assertEqual(self.client.get('/check_status/copy').json['status'], 'cancelled')
+
+	def test_rename_requires_current_inputs_and_an_available_destination(self):
+		old = gui._input_revision(self.source)
+		(self.source / 'circuit.dss').write_text('clear\n')
+		revision = gui._input_revision(self.source)
+		self.assertIn(self.rename().status_code, (400, 409))
+		self.assertEqual(self.rename(edit=old).status_code, 409)
+		self.assertEqual(self.rename('bad_name', edit=revision).status_code, 400)
+		self.target.mkdir()
+		self.assertEqual(self.rename(edit=revision).status_code, 409)
+		self.target.rmdir()
+		(self.source / '0running.txt').touch()
+		self.assertEqual(self.rename(edit=revision).status_code, 409)
+		(self.source / '0running.txt').unlink()
+		gui._pending(self.target).mkdir(parents=True)
+		self.assertEqual(self.rename(edit=revision).status_code, 409)
+		self.assertEqual(gui._input_revision(self.source), revision)
+		self.assertFalse(self.target.exists())
+
+	def test_failed_rename_keeps_original_files(self):
+		def snapshot():
+			return {p.name: p.read_bytes() for p in self.source.iterdir()}
+		before = snapshot()
+		with patch.object(gui, 'render_template', side_effect=ValueError('failed to render')):
+			self.assertEqual(self.rename(edit=gui._input_revision(self.source)).status_code, 400)
+		self.assertEqual(snapshot(), before)
+		self.assertFalse(self.target.exists())
+
+	def test_rename_rolls_back_publication_if_retiring_old_name_fails(self):
+		rename = Path.rename
+		def fail_last_move(source, target):
+			if source == self.source:
+				self.assertTrue(self.target.is_dir())
+				raise ValueError('cannot retire old name')
+			return rename(source, target)
+
+		revision = gui._input_revision(self.source)
+		with patch.object(Path, 'rename', fail_last_move):
+			self.assertEqual(self.rename(edit=revision).status_code, 400)
+		self.assertEqual(gui._input_revision(self.source), revision)
+		self.assertFalse(self.target.exists())
+		self.assertEqual(self.rename(edit=revision).status_code, 200)
 
 	def test_running_project_cannot_become_a_permanently_running_copy(self):
 		(self.source / '0running.txt').touch()

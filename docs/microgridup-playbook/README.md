@@ -455,6 +455,11 @@ From the Home screen you can:
 
 - Duplicate, edit, or delete an existing project.
 
+To rename a project, open **Edit**, change **Project Name** and click
+**Rename**. The saved report moves to the new name without rerunning the
+study. Other changes remain in the editor. If you already submitted a
+replacement circuit, submit or upload it again under the new name.
+
 ### Creating a New Project
 
 #### Step 1: Input project information
