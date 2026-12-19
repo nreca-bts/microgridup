@@ -168,6 +168,28 @@ class FeederAuditTests(unittest.TestCase):
 		asset.update(bus1='site.2.3', phases='2')
 		check(samples, False)  # The third phase now needs readings.
 
+	def test_dispatch_check_requires_a_complete_requested_year_even_for_short_studies(self):
+		asset = {'!CMD': 'new', 'object': 'storage.battery_a', 'yearly': 'battery_a_dispatch_1_shape',
+			'dispmode': 'follow', '%idlingkw': '0', 'kwrated': '20'}
+		profile = {'!CMD': 'new', 'object': 'loadshape.' + asset['yearly'], 'interval': '1',
+			'useactual': 'no', 'npts': '8760', 'mult': [0.5] * 8760}
+		pd.DataFrame({'Name': ['mongenerator-battery_a'], 'hour': [1], 'P1(kW)': [-10]}).to_csv(
+			'timeseries_gen.csv', index=False)
+		for case, overrides in (
+				('missing loadshape', None), ('unreadable', {'mult': '[bad]'}), ('missing', {'mult': None}),
+				('short', {'mult': [0.5]}), ('truncated by npts', {'npts': '1'}),
+				('NaN', {'mult': [np.nan] + [0.5] * 8759}),
+				('infinite outside study', {'mult': [0.5] * 8759 + [np.inf]})):
+			with self.subTest(case=case), patch.object(hosting.microgridup, '_warn_user') as warn:
+				tree = [asset] if overrides is None else [asset, {**profile, **overrides}]
+				hosting._warn_dispatch_tracking(tree, self.logger, 1)
+				warn.assert_called_once()
+				self.assertIn('battery_a is unverified', warn.call_args.args[0])
+				self.assertIn('8760 finite', warn.call_args.args[0])
+		with patch.object(hosting.microgridup, '_warn_user') as warn:
+			hosting._warn_dispatch_tracking([asset, profile], self.logger, 1)
+			warn.assert_not_called()
+
 	def test_optimization_uses_the_final_coordinates_of_the_selected_bus(self):
 		self.circuit('new load.clinic bus1=site kv=4.16 kw=50 pf=1')
 		with Path('circuit.dss').open('a') as dss_file:

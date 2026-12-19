@@ -891,9 +891,12 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 The replay assumes noncritical meters are shed. For an external fault it
 credits each assigned critical meter with the island's simulated survival
-at the fault's starting month, day and hour. Overlapping external faults
-affecting different meters in the same island share the first fault’s
-backup window. A nonleap load year maps February 29 to February 28.
+at the fault's starting month, day and hour. External faults on the same
+island share the first fault's backup window if they overlap or one starts
+when another ends, even across different critical meters. Any positive
+gap starts a new window. The replay does not simulate recharge or refueling
+during that gap. Adjacent fault records still count separately for customer
+interruptions. A nonleap load year maps February 29 to February 28.
 A leap load year includes February 29 and ends on December 30, so a
 December 31 start receives no credit. A fault inside an island or a fault
 with an unknown or blank component ID receives no local generation credit.

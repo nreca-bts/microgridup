@@ -12,7 +12,7 @@ class IslandReplayTests(unittest.TestCase):
 
 	def test_overlapping_faults_share_one_island_window_across_meters(self):
 		# Two different critical meters bridge three external faults. Only
-		# the fourth fault, starting at the restoration time, gets a new window.
+		# the fourth fault, after a gap in service interruptions, gets a new window.
 		self.data['CRITICAL_LOADS'].append('004')
 		hours = [9] * 8760
 		hours[1] = 1
@@ -21,12 +21,28 @@ class IslandReplayTests(unittest.TestCase):
 			'01,2020-01-01 01:00,2020-01-01 02:01,61,clinic',
 			'1,2020-01-01 01:59,2020-01-01 02:30,31,004',
 			'01,2020-01-01 02:15,2020-01-01 03:30,75,clinic',
-			'1,2020-01-01 03:30,2020-01-01 04:30,60,004']
+			'1,2020-01-01 03:31,2020-01-01 04:31,60,004']
 		for order in (1, -1):
 			table = self.replay(*faults[::order])
 			self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [1, 30, 75, 0][::order])
 			self.assertEqual(self.charts['Microgrid Customer Outage Minutes']['2020-01'], 106)
 			self.assertEqual(self.charts['Microgrid (2020)']['CAIDI'], 52.5)
+
+	def test_touching_faults_share_backup_but_remain_distinct_customer_events(self):
+		# One hour of backup. The second fault starts as soon as the first clears.
+		table = self.replay(
+			'01,2020-01-01 01:00,2020-01-01 02:00,60,clinic',
+			'1,2020-01-01 02:00,2020-01-01 03:00,60,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [0, 60])
+		self.assertEqual(self.charts['Without Microgrid (2020)']['SAIFI'], 0.667)
+		self.assertEqual(self.charts['Microgrid (2020)']['SAIFI'], 0.333)
+
+	def test_adjacent_island_faults_can_use_only_the_remaining_backup(self):
+		self.data['CRITICAL_LOADS'].append('004')
+		table = self.replay(
+			'1,2020-01-01 01:45,2020-01-01 02:30,45,004',
+			'01,2020-01-01 01:00,2020-01-01 01:45,45,clinic')
+		self.assertEqual(table['Microgrid Customer Outage Minutes'].tolist(), [30, 0])
 
 	def test_internal_faults_and_other_islands_do_not_consume_the_window(self):
 		path = Path('circuit.dss')

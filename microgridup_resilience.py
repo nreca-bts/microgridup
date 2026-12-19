@@ -95,16 +95,20 @@ def _start_hour(timestamp, load_year=None):
 
 
 def _interruption_groups(events, key='Meter'):
-	"""Group overlapping intervals by meter for service loss or island for backup use."""
+	"""Group service interruptions by meter or continuous backup demand by island."""
 	ordered = events.sort_values([key, 'Start', 'Finish'], ascending=[True, True, False])
-	# The immediately preceding fault may have ended while an earlier fault is still active.
-	ends = ordered.groupby(key)['Finish'].cummax()
-	adjacent = ordered['Start'].eq(ends.shift())
-	if 'Backup expired' in ordered:
-		# If a previous fault clears just as backup expires, service never resumed.
-		# Another record may also start at this instant and sort before the clipped interval.
-		adjacent &= ~ordered.groupby([key, 'Start'])['Backup expired'].transform('any')
-	first = ordered[key].ne(ordered[key].shift()) | ordered['Start'].gt(ends.shift()) | adjacent
+	# A nested fault may have ended while an earlier fault is still active.
+	previous_end = ordered.groupby(key)['Finish'].cummax().shift()
+	first = ordered[key].ne(ordered[key].shift()) | ordered['Start'].gt(previous_end)
+	if key == 'Meter':
+		# Touching records count as separate customer events, but leave no
+		# time for the island to recharge or refuel between external faults.
+		adjacent = ordered['Start'].eq(previous_end)
+		if 'Backup expired' in ordered:
+			# If a previous fault clears just as backup expires, service never resumed.
+			# Another record may start at this instant and sort before the clipped interval.
+			adjacent &= ~ordered.groupby([key, 'Start'])['Backup expired'].transform('any')
+		first |= adjacent
 	return ordered.groupby(first.fillna(True).cumsum(), sort=False)
 
 
@@ -391,8 +395,9 @@ Coverage begins at the recorded minute and second. Nonleap or unspecified load y
 Leap load years include February 29 and end on December 30.</p>
 <p>The history retains each fault record. Where records overlap, use the charts for totals.
 The charts count overlapping intervals for the same meter once.
-Overlapping external faults affecting critical meters on the same island share the survival estimate at their first start.
-Adjacent fault records remain separate.
+External faults affecting critical meters on the same island share the first fault's backup window
+if they overlap or one starts when another ends. Any positive gap starts a new window.
+Customer interruption counts still treat adjacent fault records separately.
 If an internal fault clears just as external backup expires, the interruption continues.
 The reliability indices use elapsed time from the timestamps. Sustained interruptions exceed 200 seconds.
 Customer-minute totals retain fractional durations that agree with the timestamps to within one second.
