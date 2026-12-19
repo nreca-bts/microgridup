@@ -23,7 +23,9 @@ runs:
         labels: |
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-        build-args: OMF_REV=${{ inputs.omf-revision }}
+        build-args: |
+          OMF_REV=${{ inputs.omf-revision }}
+          MGU_REV=${{ github.sha }}
         # Only the main release build writes the cache. Test containers are always fresh.
         cache-from: type=gha,scope=microgridup-ci
         cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.group == 'all' && 'type=gha,scope=microgridup-ci,mode=min,ignore-error=true' || '' }}

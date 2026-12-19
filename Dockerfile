@@ -42,6 +42,10 @@ ENV PYTHONIOENCODING=UTF-8
 ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
 
+# Record build revisions after the expensive cached layers.
+ARG MGU_REV
+ARG OMF_REV
+ENV MGU_REV=${MGU_REV} OMF_REV=${OMF_REV}
 COPY . .
 
 # Run the MGU gui.

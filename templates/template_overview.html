@@ -11,21 +11,28 @@
             <span>{% if refreshed %}Report refreshed from saved results{% if inputs.get("CREATION_DATE") %} for the study created {{ inputs["CREATION_DATE"] | e }}{% endif %} · {% else %}Report generated {% endif %}{{ (now | string).split('.')[0] | e }}</span>
             <button type="button" onclick="window.print()">Print overview</button>
         </div>
+        {% if headline %}<p>{{ headline | e }}</p>{% endif %}
         {% if service and not control_completed %}
         <section class="notes critical" aria-label="Electrical verification">
             <strong>Electrical performance unverified.</strong> There is no completed electrical control simulation for this run.
-            See the Control tab for details.
+            See the <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a> tab for details.
         </section>
         {% endif %}
         {% if warnings and warnings | trim not in ('', 'None') %}
-        {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list %}
+        {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list if warnings is string else warnings %}
         <section class="notes" aria-label="Design warnings">
-            <h3>Design warnings ({{ messages | length }})</h3>
-            <ul tabindex="0">{% for message in messages %}<li>{{ message | e }}</li>{% endfor %}</ul>
+            <h3>Design warnings{% if warnings is mapping and 'Note' in warnings.values() | map(attribute=0) %} and notes{% endif %} ({{ messages | length }})</h3>
+            <ul tabindex="0">
+            {% for message in messages %}
+                {% if warnings is mapping %}{% set kind, label, target = warnings[message] %}{% endif %}
+                <li>{% if kind == 'Note' %}<strong>Note.</strong> {% endif %}{{ message | e }}{% if target %}
+                    <a href="{{ target | e }}"{% if not target.startswith('#') %} data-report="{{ label | e }}" target="_blank" rel="noopener"{% endif %}>{{ label | e }}</a>{% endif %}</li>
+            {% endfor %}
+            </ul>
         </section>
         {% endif %}
         {% if service %}
-        <section>
+        <section id="coverage">
             <h3>Critical load coverage</h3>
             <p>REopt sizes equipment for one outage per island. This replay tests 8,760 hourly starts.
                 The joint count requires every island to meet its own target for the same start hour.
@@ -130,7 +137,7 @@
             {% endfor %}
         </section>
         {% if add_cost_rows %}
-        <section>
+        <section id="upgrades">
             <h3>Design, controls and distribution upgrades</h3>
             <div class="tableDiv" role="region" aria-label="Upgrade costs" tabindex="0">
                 <table class="upgrades">
@@ -155,5 +162,23 @@
         <h3>Description</h3>
         <pre>{{ inputs.DESCRIPTION | e }}</pre>
         {% endif %}
+        {% if study %}
+        <details class="footnote">
+            <summary>Study details</summary>
+            {% for label, value in study %}<div><b>{{ label | e }}</b> {{ value | e }}</div>{% endfor %}
+        </details>
+        {% endif %}
+        <script>
+            // Open the existing report tab when embedded. Standalone reports use relative links.
+            document.addEventListener('click', event => {
+                const link = event.target.closest('a[data-report]');
+                if (!link || !window.frameElement || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                const tab = parent.document.querySelector(`#reports button[data-content="${link.dataset.report}"]`);
+                if (!tab) return;
+                event.preventDefault();
+                tab.click();
+                parent.document.querySelector('article > section:not(.hidden) iframe')?.focus();
+            });
+        </script>
     </body>
 </html>
