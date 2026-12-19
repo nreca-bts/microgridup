@@ -523,11 +523,55 @@ def _dispatch_screen(results, start, duration):
 		gallons=generator.get('annual_fuel_consumption_gal', 0))
 
 
+def _save_missed_starts(profiles):
+	"""Export each design's actual misses. A refreshed report can share files with the live study."""
+	path = Path('missed_starts.csv')
+	if not profiles:
+		path.unlink(missing_ok=True)
+		return
+	# Replace rather than truncate a hard-linked copy during report refresh.
+	with TemporaryDirectory(dir='.') as temp:
+		staged = Path(temp, path.name)
+		with staged.open('w', newline='', encoding='utf-8') as file:
+			writer = csv.writer(file)
+			writer.writerow(['Design', 'Start hour (1-8760)', 'Modeled start', 'Target (h)', 'Service (h)'])
+			for row, year, values in profiles:
+				name = row['name']
+				if name.lstrip().startswith(('=', '+', '-', '@')):
+					name = "'" + name
+				origin = datetime.datetime(int(year), 1, 1) if year.is_integer() and 1 <= year <= 9999 else None
+				for i, hours in enumerate(values):
+					if hours >= row['target']:
+						continue
+					date = (origin + datetime.timedelta(hours=i)).isoformat(' ', 'minutes') if origin else ''
+					writer.writerow([name, i + 1, date, row['target'], hours])
+					if hours == row['minimum'] and 'worst' not in row:
+						row['worst'] = f'{date} (hour {i+1:,})' if date else f'hour {i+1:,}'
+		staged.replace(path)
+
+
+def _fuel_allowance(folder, inputs, kw):
+	"""Compare the allowance with running the selected generator at full power for the entire year."""
+	gallons = microgridup_validation._input_number(inputs.get('fuelAvailable'))
+	try:
+		gen = json.loads((folder / 'REoptInputs.json').read_text())['s']['generator']
+		gallons = float(gen['fuel_avail_gal'])
+		yield_kwh = float(gen['electric_efficiency_full_load']) * float(gen['fuel_higher_heating_value_kwh_per_gal'])
+	except (OSError, KeyError, ValueError, TypeError):
+		# A legacy study may have the input but no efficiency or saved REopt request.
+		yield_kwh = 0
+	if np.isfinite(gallons) and gallons >= 0:
+		return _report_power(gallons), gallons * yield_kwh > 8760 * kw
+	return None, False
+
+
 def _service_screen(names, central_available, logger):
 	"""Count synchronized starts meeting every island's own target. Keep the pooled estimate separate."""
 	rows = []
 	passes = []
 	targets = []
+	misses = []
+	large_allowances = []
 	designs = list(names)
 	if central_available:
 		designs.append('mgCentral')
@@ -536,7 +580,9 @@ def _service_screen(names, central_available, logger):
 		inputs = json.loads((folder / 'allInputData.json').read_text())
 		duration = int(inputs['outageDuration'])
 		start = int(inputs['outage_start_hour']) - 1
-		values = microgridup_resilience.hourly_survival(folder)
+		report = folder / 'allOutputData.json'
+		output = json.loads(report.read_text()) if report.is_file() else {}
+		values = microgridup_resilience.hourly_survival(folder, output)
 		hits = None if values is None else np.asarray(values) >= duration
 		if name in names:
 			targets.append(duration)
@@ -546,13 +592,31 @@ def _service_screen(names, central_available, logger):
 		row = _dispatch_screen(results, start, duration)
 		row.update(name=name, target=duration, count=None if hits is None else int(hits.sum()),
 			minimum=None if values is None else min(values))
+		if values is not None and row['minimum'] == int(row['minimum']):
+			row['minimum'] = int(row['minimum'])
+		kw = results.get('Generator', {}).get('size_kw', 0)
+		if kw > 0:
+			allowance, oversized = _fuel_allowance(folder, inputs, kw)
+			if allowance is not None:
+				row['allowance'] = allowance
+			if oversized:
+				large_allowances.append(name)
+		free = [label for label, (quantity, key) in _equipment_purchases(str(folder), output).items()
+			if quantity > 0 and microgridup_validation._input_number(output.get(key + '1', inputs.get(key))) == 0]
+		if free:
+			_warn_user(f"Zero unit cost for new equipment in {name} ({', '.join(free)}). Confirm installed costs in Inputs.", logger)
 		rows.append(row)
 		if hits is None:
 			_warn_user(f'{name} has no hourly survival results. Coverage of the {duration}-hour target is unknown.', logger)
 		elif not hits.all():
+			misses.append((row, microgridup_validation._input_number(inputs.get('year')), values))
 			missed = int((~hits).sum())
 			_warn_user(f"{name} falls short of {duration} hours for {missed:,} of 8,760 outage starts. "
 				"Review the hourly replay before accepting this design.", logger)
+	_save_missed_starts(misses)
+	if large_allowances:
+		_warn_user(f"Diesel allowance exceeds a year at rated output in {', '.join(large_allowances)}. "
+			"Check fuel supply and deliveries in Inputs.", logger)
 	on_grid = [row['name'] for row in rows if row['grid_hours']]
 	if on_grid:
 		_warn_user(f"Diesel runs while grid-connected in {', '.join(on_grid)}. Check modeled hours, fuel price, "
@@ -658,6 +722,21 @@ def _upgrade_costs(mg_name):
 	return items
 
 
+def _equipment_purchases(folder, output):
+	"""Use the same new quantities and cost fields for the chart and the zero-cost warning."""
+	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
+	new_kw, new_kwh, _, _ = microgridup_hosting_cap._battery_installation(
+		sizes['battery_pow_total'], sizes['battery_cap_total'],
+		sizes['battery_pow_existing'], sizes['battery_cap_existing'])
+	return {
+		'Solar PV': (sizes['solar_size_new'], 'solarCost'),
+		'Wind': (sizes['wind_size_new'], 'windCost'),
+		'Battery Power': (new_kw, 'batteryPowerCost'),
+		'Battery Energy': (new_kwh, 'batteryCapacityCost'),
+		'Genset': (sizes['fossil_size_new'], 'dieselGenCost'),
+	}
+
+
 def _capital_breakdown(mg_name, reported_capital):
 	"""Reconcile equipment costs at REopt precision to the gross project total."""
 	folder = f'reopt_{mg_name}'
@@ -669,18 +748,8 @@ def _capital_breakdown(mg_name, reported_capital):
 	def rate(key):
 		return float(output.get(f'{key}1', inputs.get(key, 0)))
 
-	sizes = microgridup_hosting_cap._get_gen_ob_from_reopt(folder, output)
-	new_kw, new_kwh, _, _ = microgridup_hosting_cap._battery_installation(
-		sizes['battery_pow_total'], sizes['battery_cap_total'],
-		sizes['battery_pow_existing'], sizes['battery_cap_existing'])
-	items = {
-		'Solar PV': sizes['solar_size_new'] * rate('solarCost'),
-		'Wind': sizes['wind_size_new'] * rate('windCost'),
-		'Battery Power': new_kw * rate('batteryPowerCost'),
-		'Battery Energy': new_kwh * rate('batteryCapacityCost'),
-		'Genset': sizes['fossil_size_new'] * rate('dieselGenCost'),
-		**_upgrade_costs(mg_name),
-	}
+	items = {label: amount * rate(key) for label, (amount, key) in _equipment_purchases(folder, output).items()}
+	items.update(_upgrade_costs(mg_name))
 	# REopt can include fixed costs such as storage installation. Unit
 	# rates also cannot exactly recover the model's unrounded quantities.
 	items['Other capital costs and rounding'] = reported_capital - sum(items.values())

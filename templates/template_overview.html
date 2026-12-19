@@ -41,7 +41,7 @@
                 <tr{% if row.name == 'All islands together' %} class="total"{% endif %}><td>{{row.name | e}}</td><td>{{row.target | e}}</td>
                     <td{% if row.count is none or row.count < 8760 %} class="shortfall"{% endif %}>{% if row.count is none %}Unavailable{% else %}{{'{:,}'.format(row.count)}} / 8,760
                         ({{'{:.2%}'.format(row.count / 8760)}}){% endif %}</td>
-                    <td>{{'{:,}'.format(row.minimum) if row.minimum is defined and row.minimum is not none else '—'}}</td>
+                    <td>{% if row.minimum == 8760 %}≥8,760{% elif row.minimum is defined and row.minimum is not none %}{{'{:,}'.format(row.minimum)}}{% else %}—{% endif %}</td>
                     <td>{{'{:,.3f}'.format(row.gap) if row.gap is defined else '—'}}</td>
                     <td>{{'{:,}'.format(row.grid_hours) if row.grid_hours is defined else '—'}}</td>
                     <td>{{'{:,.1f}'.format(row.gallons) if row.gallons is defined else '—'}}</td></tr>
@@ -49,9 +49,28 @@
                 </tbody>
             </table>
             </div>
+            {% set misses = service | selectattr('worst', 'defined') | list %}
+            {% if misses %}
+            <details class="footnote" id="missed-starts">
+                <summary>Missed starts</summary>
+                <ul>
+                {% for row in misses %}
+                    <li><strong>{{ row.name | e }}</strong> provided {{ row.minimum }} of {{ row.target }} h for the outage starting at {{ row.worst | e }}.
+                        {% if row.gap > 0.01 %}At peak net load, critical demand exceeds generator and battery ratings by {{ '{:,.2f}'.format(row.gap) }} kW.
+                        {% else %}No clear power deficit. Check fuel and stored energy at these starts.{% endif %}</li>
+                {% endfor %}
+                </ul>
+                <a href="missed_starts.csv" download>Download all missed starts (CSV)</a>
+                · The list shows the first start with the shortest service per design. Hour 1 starts at midnight on January 1.
+            </details>
+            {% endif %}
             <p class="footnote">Peak shortfall compares critical demand after solar and wind with generator and battery discharge ratings.
                 It excludes losses, fuel and state of charge. Small deficits can reflect rounding.
-                Annual fuel includes the sizing outage. Grid-connected hours exclude it.</p>
+                Annual fuel includes the sizing outage. Grid-connected hours exclude it.
+                {% for gallons, designs in service | selectattr('allowance', 'defined') | groupby('allowance') %}
+                Diesel allowance is {{ '{:,}'.format(gallons) }} gal {% if designs | length > 1 %}each {% endif %}for {{ designs | map(attribute='name') | join(', ') | e }}.
+                {% endfor %}
+                {% if service | selectattr('minimum', 'defined') | selectattr('minimum', 'eq', 8760) | list %}The replay stops at 8,760 h.{% endif %}</p>
         </section>
         {% endif %}
         {{chart_html}}
