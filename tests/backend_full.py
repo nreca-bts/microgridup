@@ -936,7 +936,8 @@ def test_mackelroy():
 
 def main():
 	groups = {
-		'lehigh': (test_1mg, test_2mg, test_3mg, test_4mg, test_auto3mg),
+		# Chrome runs the single-island demo. Keep test_1mg for the bundled study's input checks.
+		'lehigh': (test_2mg, test_3mg, test_4mg, test_auto3mg),
 		'mackelroy': (test_mackelroy,),
 	}
 	parser = argparse.ArgumentParser(description=__doc__)

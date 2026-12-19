@@ -1,5 +1,6 @@
 """Cross-check solved examples against the original meters and the reports a planner sees."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -266,14 +267,17 @@ def check_coverage(project, passes):
 			raise AssertionError(f'{name}: expected {hits.sum()} successful starts, got {shown}')
 
 
-def check_project(project, data):
+def check_project(project, data, *, expect_control=True):
 	"""Check the six real scenarios after the solver returns, including cached runs."""
 	if (project / '0crashed.txt').exists():
 		raise AssertionError(f'{project.name} crashed. Check logs.log')
 	meters = pd.read_csv(data['LOAD_CSV'])
 	# All six scenarios request 48 hours and have zero load growth.
-	peak = meters[data['CRITICAL_LOADS']].sum(axis=1).argmax()
-	check_control(project, data, max(0, min(peak - 24, 8760 - 48)), 48)
+	if expect_control:
+		peak = meters[data['CRITICAL_LOADS']].sum(axis=1).argmax()
+		check_control(project, data, max(0, min(peak - 24, 8760 - 48)), 48)
+	elif 'Control simulation skipped' not in (project / 'output_control.html').read_text():
+		raise AssertionError(f'{project.name}: expected the no-fault control report')
 	check_coverage(project, check_design(project, data, meters))
 	final = (project / 'output_final.html').read_text()
 	reports = ['overview.html', 'view_inputs.html', 'output_control.html']
@@ -283,3 +287,32 @@ def check_project(project, data):
 	for report in reports:
 		if report not in final or not (project / report).stat().st_size:
 			raise AssertionError(f'{project.name}: missing or empty {report}')
+
+
+def check_lehigh_demo(project):
+	"""Verify the project Chrome just created, including the original uploads and editor defaults."""
+	root = Path(__file__).resolve().parents[1]
+	data = json.loads((project / 'allInputData.json').read_text())
+	defaults = json.loads((root / 'static/project_defaults.json').read_text())
+	lehigh = json.loads((root / 'static/lehigh_3mg_inputs.json').read_text())
+	np.testing.assert_equal(data['MODEL_DIR'], project.name)
+	np.testing.assert_equal(data['REOPT_INPUTS'], dict(defaults['REOPT_INPUTS'], year=2017))
+	np.testing.assert_equal(sorted(data['CRITICAL_LOADS']), sorted(lehigh['CRITICAL_LOADS']))
+	np.testing.assert_equal(data['FAULTED_LINES'], [])
+	np.testing.assert_equal(data['OUTAGE_CSV'], None)
+	np.testing.assert_equal(list(data['MICROGRIDS']), ['mg0'])
+	island = data['MICROGRIDS']['mg0']
+	np.testing.assert_equal((island['switch'], island['gen_bus']), ('sub', '650'))
+	for saved, original in [('circuit_original.dss', 'lehigh_base_phased.dss'), ('loads_original.csv', 'lehigh_load.csv')]:
+		if (project / saved).read_bytes() != (root / 'tests/fixtures' / original).read_bytes():
+			raise AssertionError(f'{project.name}: {saved} differs from {original}')
+	meters = pd.read_csv(project / 'loads_original.csv', nrows=0).columns.drop('hour')
+	np.testing.assert_equal(sorted(island['loads']), sorted(meters))
+	check_project(project, data, expect_control=False)
+
+
+if __name__ == '__main__':
+	import sys
+	from microgridup import PROJ_DIR
+	check_lehigh_demo(Path(PROJ_DIR, sys.argv[1]))
+	print('Lehigh demo report, dispatch, costs and outage coverage passed.')

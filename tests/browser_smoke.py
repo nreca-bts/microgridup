@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import multiprocessing
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -72,6 +73,23 @@ def editor_startup(page):
 	expect(page.locator('#project-error')).to_contain_text('project name')
 
 
+def load_lehigh(page):
+	with page.expect_response('**/previewPartitions', timeout=30000) as preview:
+		page.get_by_role('button', name='Load Lehigh test files').click()
+	assert set(preview.value.json()['MICROGRIDS']) == {'mg0'}
+	expect(page.locator('#previewIframe')).to_be_visible()
+	name = page.locator('#MODEL_DIR').input_value()
+	assert re.fullmatch(r'lehigh-test-[a-z0-9]+', name), name
+	for field, filename in [('LOAD_CSV', 'lehigh_load.csv'), ('BASE_DSS_NAME', 'lehigh_base_phased.dss')]:
+		assert page.locator(f'[name={field}]').evaluate('input => input.files[0].name') == filename
+	expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(8)
+	expect(page.locator('#partitionCount')).to_have_value('1')
+	expect(page.locator('#year')).to_have_value('2017')
+	expect(page.locator('#load-summary')).to_contain_text('15 of 15')
+	expect(page.locator('#project-next')).to_have_text('Ready to run')
+	return name
+
+
 def test_files(page):
 	from tests.browser_ami import interval_import
 	interval_import(page)
@@ -87,17 +105,7 @@ def test_files(page):
 	expect(page.locator('#wholesaleCost')).to_be_hidden()
 	page.locator('#solarCanExport').select_option('true')
 	expect(page.locator('#wholesaleCost')).to_be_visible()
-	with page.expect_response('**/previewPartitions', timeout=30000) as preview:
-		page.get_by_role('button', name='Load Lehigh test files').click()
-	assert set(preview.value.json()['MICROGRIDS']) == {'mg0'}
-	expect(page.locator('#previewIframe')).to_be_visible()
-	assert page.locator('[name=MODEL_DIR]').input_value().startswith('lehigh-test-')
-	for field, name in [('LOAD_CSV', 'lehigh_load.csv'), ('BASE_DSS_NAME', 'lehigh_base_phased.dss')]:
-		assert page.locator(f'[name={field}]').evaluate('input => input.files[0].name') == name
-	expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(8)
-	expect(page.locator('#partitionCount')).to_have_value('1')
-	expect(page.locator('#year')).to_have_value('2017')
-	expect(page.locator('#load-summary')).to_contain_text('15 of 15')
+	load_lehigh(page)
 	expect(page.locator('#load-summary')).to_contain_text('2,713.1 kW coincident peak')
 	expect(page.locator('#load-summary')).to_contain_text('2,837 kW sum of meter peaks')
 	expect(page.locator('#electrical-check')).to_contain_text('OpenDSS snapshot at circuit settings')
@@ -293,12 +301,16 @@ def upload_partition_cancel(page):
 	expect(page.locator('#discountRate')).to_have_value('8.3')
 
 
-def start_and_cancel(page, name):
+def start_project(page, name):
 	expect(page.locator('#submitEverything')).to_be_enabled()
 	with page.expect_response('**/run') as response:
 		page.locator('#submitEverything').click()
 	assert response.value.status == 202
 	page.wait_for_url('**/load/' + name)
+
+
+def start_and_cancel(page, name):
+	start_project(page, name)
 	page.once('dialog', lambda dialog: dialog.accept())
 	with page.expect_response('**/cancel/' + name) as response:
 		page.locator('#cancel-run').click()
@@ -406,13 +418,33 @@ def duplicate_edit_results(page):
 	print('Duplicated, renamed and reopened the saved Lehigh report without a new run.')
 
 
-def smoke(base):
+def lehigh_demo(page):
+	"""Run the unmodified demo against a disposable release container with live solvers."""
+	page.goto('/')
+	page.get_by_role('link', name='New Project').click()
+	name = load_lehigh(page)
+	start_project(page, name)
+	# Let the progress page do its own polling and redirect. A stopped worker
+	# hides the spinner and must fail immediately, not after the solver timeout.
+	page.locator('.spinner-container[hidden], section[data-content=Overview] iframe').wait_for(
+		state='attached', timeout=20 * 60_000)
+	if not page.url.endswith(f'/data/projects/{name}/output_final.html'):
+		raise AssertionError(f'{name}: {page.title()}')
+	overview = page.frame_locator('section[data-content=Overview] iframe')
+	expect(overview.get_by_text('Overview of Microgrid Results')).to_be_visible(timeout=30000)
+	expect(overview.locator('#coverage tbody tr')).to_contain_text(' / 8,760')
+	print(name)  # The container checks the files for this exact project.
+
+
+def smoke(base, *, demo=False):
 	chrome = os.environ.get('CHROME_BIN') or shutil.which('google-chrome') or shutil.which('chromium')
 	if not chrome:
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (editor_check, editor_startup, help_page, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
+		checks = (lehigh_demo,) if demo else (editor_check, editor_startup, help_page, saved_drafts,
+			manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel)
+		for check in checks:
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())
@@ -423,13 +455,16 @@ def smoke(base):
 				check(page)
 				assert not errors, errors
 			except Exception:
-				print(f'{check.__name__} failed at {page.url}. Browser errors: {errors}', flush=True)
+				print(f'{check.__name__} failed at {page.url}. Browser errors: {errors}', file=sys.stderr, flush=True)
 				raise
 			page.close()
 		browser.close()
 
 
 if __name__ == '__main__':
+	if '--lehigh-demo' in sys.argv:
+		smoke('http://127.0.0.1:5000', demo=True)
+		sys.exit(0)
 	start = time.monotonic()
 	if '--docker' in sys.argv:
 		smoke('http://127.0.0.1:5001')
