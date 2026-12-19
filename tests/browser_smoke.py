@@ -133,7 +133,17 @@ def duplicate_edit_results(page):
 		return [screen, paper, width()];
 	}""")
 	assert 0 < widths[1] <= 688 < widths[0] == widths[2], widths
-	page.get_by_role('button', name='Reports').click()
+	# Interconnection is a stack of six frames. Test both the first visit
+	# (deferred frames) and a return visit to a different chart.
+	for target in ('timeseries_load.csv.plot.html', 'hosting_capacity/traditionalGraphTable.html'):
+		frame.locator(f'a[href="{target}"]').click()
+		chart = page.locator(f'section[data-content=Interconnection] iframe[src="{target}"]')
+		expect(chart).to_be_focused()
+		expect(chart).to_be_in_viewport(ratio=0.99)
+		assert chart.bounding_box()['y'] >= page.locator('header').bounding_box()['height']
+		if not page.get_by_role('button', name='Overview').is_visible():
+			page.get_by_role('button', name='Reports').click()
+		page.get_by_role('button', name='Overview').click()
 	page.get_by_role('button', name='Inputs').click()
 	expect(page.frame_locator('section[data-content=Inputs] iframe').locator('[name=MODEL_DIR]')).to_have_value('copy')
 	page.get_by_role('link', name='Edit').click()

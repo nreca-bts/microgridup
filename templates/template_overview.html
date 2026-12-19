@@ -215,7 +215,14 @@
                 if (!tab) return;
                 event.preventDefault();
                 tab.click();
-                parent.document.querySelector('article > section:not(.hidden) iframe')?.focus();
+                // Opening the tab assigns src to its deferred frames. Match the linked chart
+                // and align its bottom edge so the fixed header stays above the plot.
+                const frames = parent.document.querySelectorAll('article > section:not(.hidden) iframe');
+                const chart = Array.from(frames).find(frame => frame.src === link.href);
+                if (chart) {
+                    chart.focus({preventScroll: true});
+                    chart.scrollIntoView({block: 'end'});
+                }
             });
         </script>
     </body>

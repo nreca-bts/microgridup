@@ -40,7 +40,7 @@ describe('Project draft', () => {
 });
 
 describe('Run handoff', () => {
-    it('keeps the retry revision on saved file and form requests only in the retry editor', t => {
+    it('pins saved files and runs to the selected edit or retry, leaving New unversioned', t => {
         const note = {dataset: {revision: 'abcd'}};
         const send = t.mock.method(globalThis, 'fetch', () => {});
         globalThis.document = {getElementById: id => id === 'retry-note' ? note : null};
@@ -48,11 +48,17 @@ describe('Run handoff', () => {
         const options = {method: 'POST'};
         fetchProject('/rfile/west/loads_original.csv');
         fetchProject('/run', options);
-        globalThis.document.getElementById = () => null;
+        const form = {dataset: {editRevision: 'ef12'}};
+        globalThis.document.getElementById = id => id === 'modelInfoForm' ? form : null;
+        fetchProject('/rfile/west/loads.csv');
+        fetchProject('/run', options);
+        delete form.dataset.editRevision;
         fetchProject('/run', options);
         assert.deepEqual(send.mock.calls.map(call => call.arguments), [
             ['/rfile/west/loads_original.csv?retry=abcd', undefined],
             ['/run?retry=abcd', options],
+            ['/rfile/west/loads.csv?edit=ef12', undefined],
+            ['/run?edit=ef12', options],
             ['/run', options],
         ]);
     });

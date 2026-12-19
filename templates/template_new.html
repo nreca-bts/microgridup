@@ -42,7 +42,7 @@
         <div id='introInfo' class='step'>
             {% if in_data.retry_revision %}<p id="retry-note" data-revision="{{ in_data.retry_revision }}">Review the latest attempt’s saved settings and files before running again.</p>{% endif %}
             <h3>Step 1: Input project information</h3>
-            <form id="modelInfoForm" enctype="multipart/form-data">
+            <form id="modelInfoForm" enctype="multipart/form-data"{% if in_data.edit_revision %} data-edit-revision="{{ in_data.edit_revision }}"{% endif %}>
                 <h5>Site and Energy Provider</h5>
                 <div id='MODEL_DIR'></div>
                 <div id='QSTS_STEPS'></div>
@@ -861,18 +861,19 @@
 			// Get allDataInputs.json params from Jinja as variables in the script.
 			const {CRITICAL_LOADS, MICROGRIDS} = in_data;
 			loadSavedCircuit(in_data);
-			// Load the existing loads.csv into the wizard's CSV parser so the "add load" dropdown is populated,
+			// Load the displayed meter file into the wizard's CSV parser so the "add load" dropdown is populated,
 			// whether the circuit was originally built with the wizard or uploaded (e.g. if the user later
 			// removes an uploaded circuit and switches to "Build circuit manually").
-			const loadFile = in_data.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
-			fetchProject(`/rfile/${MODEL_DIR}/${loadFile}`)
-				.then(response => {
+			const loadFile = document.querySelector('[name="LOAD_CSV_NAME"]')?.value;
+			if (loadFile) fetchProject(`/rfile/${MODEL_DIR}/${encodeURIComponent(loadFile)}`)
+				.then(async response => {
+					if (response.status === 409) throw Error((await response.json()).message);
 					if (!response.ok) throw Error('Could not load the saved meter file. Retry or replace the CSV.');
 					return response.blob();
 				})
 				.then(blob => {
 					if (document.querySelector('[name="LOAD_CSV_NAME"]')) {
-						return window.csvLoadParser.parseCsv(new File([blob], 'loads.csv', { type: 'text/csv' }));
+						return window.csvLoadParser.parseCsv(new File([blob], loadFile, { type: 'text/csv' }));
 					}
 				})
 				.catch(error => showProblem(error, '[name=LOAD_CSV_NAME]'));
@@ -933,7 +934,7 @@
 
 		{% if not iframe_mode %}
 		watchSteps();
-		finishDraft = watchDraft(in_data.retry_revision ?? in_data.CREATION_DATE);
+		finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
 		const run = document.getElementById('submitEverything');
 		function enableRun() {
 			run.disabled = false;

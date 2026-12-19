@@ -60,7 +60,14 @@ class StudyDetailsTests(unittest.TestCase):
 		self.assertEqual(study.warning_hint('Pre-existing battery x will not be utilized.')[2], '#island-results')
 		for warning in ('Control simulates one 48-hour outage.', 'mg2 critical service voltage was outside'):
 			self.assertEqual(study.warning_hint(warning)[1], 'Control')
-		self.assertEqual(study.warning_hint('Grid-connected load voltage outside')[1], 'Interconnection')
+		self.assertEqual(study.warning_hint('Grid-connected load voltage outside')[2], 'timeseries_load.csv.plot.html')
+		self.assertEqual(study.warning_hint('Hosting capacity results are unavailable for a.')[2],
+			'hosting_capacity/traditionalGraphTable.html')
+		dispatch = 'Grid-connected dispatch for battery_684 is unverified.'
+		self.assertFalse(study.warning_hint(dispatch)[2])
+		Path('timeseries_gen.csv.plot.html').touch()
+		for warning in (dispatch, 'Grid-connected OpenDSS power for solar_684 differed from its schedule.'):
+			self.assertEqual(study.warning_hint(warning)[1:], ('Interconnection', 'timeseries_gen.csv.plot.html'))
 
 	def test_warnings_come_first_and_links_use_existing_sections(self):
 		note = 'Supporting critical loads across microgrids assumes an AMI metering system.'

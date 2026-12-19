@@ -88,9 +88,12 @@ def warning_hint(message):
 		return 'Warning', 'Equipment', '#island-results'
 	if message.startswith('Outages CSV:'):
 		return 'Warning', 'Resilience', 'output_resilience.html'
-	if 'hosting capacity snapshot' in message:
+	if 'hosting capacity snapshot' in message or message.startswith('Hosting capacity'):
 		return 'Warning', 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'
-	if message.startswith(('Grid-connected', 'Hosting capacity')):
+	if message.startswith(('Grid-connected OpenDSS power', 'Grid-connected dispatch')):
+		chart = 'timeseries_gen.csv.plot.html'
+		return ('Warning', 'Interconnection', chart) if Path(chart).is_file() else ('Warning', '', '')
+	if message.startswith('Grid-connected'):
 		return 'Warning', 'Interconnection', 'timeseries_load.csv.plot.html'
 	if message.startswith(('Control simulation', 'Control simulates', 'Islanded')) or any(phrase in message for phrase in (
 		'simulated outage dispatch', 'critical service voltage', 'outage power readings',
