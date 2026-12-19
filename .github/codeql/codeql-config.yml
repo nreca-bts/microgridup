@@ -1,0 +1,5 @@
+# Exclude saved MicrogridUP reports with embedded plots. Keep the source
+# templates, JavaScript, Python, tests and Actions workflows in scope.
+paths-ignore:
+  - 'data/projects/**/*.html'
+  - 'scratch/iowa240/**/*.html'
