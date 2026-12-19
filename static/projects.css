@@ -33,8 +33,10 @@ nav.js-nav--topNav a {
     text-decoration: none;
 }
 nav.js-nav--topNav a:hover { text-decoration: underline; }
-nav.js-nav--topNav span.span--sectionTitle { font-size: clamp(1.05rem, 3.1vw, 1.65rem); }
-nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: 1.1rem; }
+nav.js-nav--topNav > a,
+nav.js-nav--topNav span.span--sectionTitle {
+    font: normal clamp(1.05rem, 3.1vw, 1.65rem)/1.2 Arial, sans-serif;
+}
 .js-nav--topNav svg { width: 1.55rem; height: 1.55rem; }
 header + main { padding-top: var(--topNavHeight); }
 :focus-visible {
@@ -43,7 +45,6 @@ header + main { padding-top: var(--topNavHeight); }
 }
 header :focus-visible { outline-color: white; }
 @media (max-width: 400px) {
-    nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: .95rem; }
     nav.js-nav--topNav svg { display: none; }
 }
 

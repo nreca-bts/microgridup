@@ -12,6 +12,7 @@ import time
 from playwright.sync_api import expect, sync_playwright
 
 from tests.browser_drafts import saved_drafts
+from tests.browser_help import help_page
 from tests.editor_check import editor_check
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -381,7 +382,7 @@ def smoke(base):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (editor_check, editor_startup, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
+		for check in (editor_check, editor_startup, help_page, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())

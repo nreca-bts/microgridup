@@ -94,19 +94,17 @@ def handle_unexpected_error(error):
 data_dir_blueprint = Blueprint('data_dir_blueprint', __name__, static_folder='data')
 app.register_blueprint(data_dir_blueprint)
 
-# - doc_blueprint is is needed to serve images that are in the microgridup playbook documentation
+# The playbook's relative image links resolve to /media/ beside /doc.
 doc_blueprint = Blueprint('doc_blueprint', __name__, static_folder='docs/microgridup-playbook/media')
 @doc_blueprint.route('/doc', methods=['GET'])
 def doc():
-	with (Path(microgridup.MGU_DIR) / 'docs' / 'microgridup-playbook' / 'README.md').open() as f:
-		readme = f.read()
-	regex = re.compile(r'(?<=^## Table of Contents\n\n).*(?=\n\n^## Overview)', re.MULTILINE | re.DOTALL)
-	md_with_html_toc = regex.sub('[TOC]', readme)
-	md = markdown.Markdown(extensions=['toc'])
-	html = ('<!DOCTYPE html><html lang="en"><head><style>body { width: 55em; margin: auto; }img { max-width: 55em; }'
-		'table, td { border: 1px solid black; border-collapse: collapse; }</style><meta charset="utf-8">'
-		f'<title>MicrogridUp documentation</title></head><body>{md.convert(md_with_html_toc)}</body></html>')
-	return html
+	readme = (Path(doc_blueprint.static_folder).parent / 'README.md').read_text(encoding='utf-8')
+	# The README has a hand-written contents list for GitHub. Let Markdown build
+	# the sidebar and article together so repeated headings get matching IDs.
+	readme = re.sub(r'^## Table of Contents\n.*?(?=^## )', '', readme, count=1, flags=re.M | re.S)
+	md = markdown.Markdown(extensions=['toc', 'sane_lists'], extension_configs={'toc': {'toc_depth': '2-4'}})
+	article = md.convert(readme)
+	return render_template('template_help.html', article=article, contents=md.toc)
 app.register_blueprint(doc_blueprint)
 
 users = {} # if blank then no authentication.
@@ -323,7 +321,7 @@ def get_logs(model_name):
 		return jsonify(progress.log_page(directory, request.args))
 	try:
 		with (directory / 'logs.log').open(errors='replace') as log:
-			return jsonify(logs=log.readlines())
+			return jsonify(logs=[progress.log_line(line) for line in log])
 	except FileNotFoundError:
 		return jsonify(logs=[])
 
@@ -547,9 +545,11 @@ def load(project):
 		return 'Project not found.', 404
 	if status == 'complete':
 		return redirect(f'/data/projects/{project}/output_final.html')
-	page = render_template('template_in_progress.html', model_name=project,
-		in_data={} if status == 'starting' else _saved_inputs(_attempt(directory)),
-		can_retry=bool(_retry_form(_attempt(directory), status)),
+	attempt = _attempt(directory)
+	inputs = {} if status == 'starting' else _saved_inputs(attempt)
+	page = render_template('template_in_progress.html', model_name=project, in_data=inputs,
+		hints=progress.failure_hints(attempt, inputs) if status == 'crashed' else [],
+		can_retry=bool(_retry_form(attempt, status)),
 		status=status, crashed=status == 'crashed', has_previous=(directory / 'output_final.html').is_file() and (status == 'starting' or _pending(directory).is_dir()))
 	return (page, 409) if status == 'incomplete' else page
 
@@ -566,7 +566,7 @@ def check_status(project):
 		attempt = _attempt(Path(microgridup.PROJ_DIR, project))
 		run_id = progress.run_id(attempt)
 		if run_id:
-			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt))
+			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt), **progress.activity(attempt))
 	return jsonify(payload)
 
 

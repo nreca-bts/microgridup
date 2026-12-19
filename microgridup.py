@@ -14,6 +14,7 @@ import jinja2 as j2
 from omf.solvers.opendss import dssConvert
 from omf import distNetViz, geo
 import microgridup_control
+from microgridup_progress import record_stage
 import microgridup_design
 import microgridup_hosting_cap
 import microgridup_resilience
@@ -150,6 +151,7 @@ def main(data, invalidate_cache=True, open_results=False):
 	logger.warning(f'Logging status updates for {absolute_model_directory}.')
 	# Track file preparation too. A missing upload must not leave an old run marked complete.
 	try:
+		record_stage('inputs')
 		Path('0running.txt').touch()
 		for marker in ('0crashed.txt', '0interrupted.txt', '0cancelled.txt'):
 			Path(marker).unlink(missing_ok=True)
@@ -166,11 +168,13 @@ def main(data, invalidate_cache=True, open_results=False):
 		# Apply load growth to the loads.csv file
 		microgridup_design.apply_load_growth(immutable_data, logger)
 		# - Calculate hosting capacity for the initial circuit uploaded by the user or created via the GUI
+		record_stage('hosting')
 		microgridup_hosting_cap.run_hosting_capacity()
 		# - For each microgrid, use REOPT to calculate the optimal amount of new generation assets and to calculate generation power output
 		microgridup_design.run_reopt(data, logger, invalidate_cache)
 		# - Go through the REOPT results and iteratively add each microgrid's new generation to the original circuit until all of the new generation
 		#   has been added
+		record_stage('circuit')
 		mg_names_sorted = sorted(immutable_data['MICROGRIDS'].keys())
 		input_dss_filename = 'circuit.dss'
 		for mg_name, output_dss_filename in _island_circuits(mg_names_sorted):
@@ -181,8 +185,10 @@ def main(data, invalidate_cache=True, open_results=False):
 		# Draw the circuit oneline.
 		distNetViz.viz('circuit.dss.omd', forceLayout=False, outputPath='.', outputName='circuit_oneline.html', open_file=False)
 		# Powerflow outputs.
+		record_stage('powerflow')
 		microgridup_hosting_cap.gen_powerflow_results(immutable_data['REOPT_INPUTS']['year'], immutable_data['QSTS_STEPS'], logger)
 		# Draw the map.
+		record_stage('map')
 		out = colorby_mgs('circuit.dss.omd', immutable_data['MICROGRIDS'], immutable_data['CRITICAL_LOADS'])
 		new_path = './color_test.omd'
 		omd = json.load(open('circuit.dss.omd'))
@@ -206,6 +212,7 @@ def main(data, invalidate_cache=True, open_results=False):
 				file.write(f"<html><body><h1>Control simulation skipped</h1><p>{skipped_message}</p></body></html>")
 		else:
 			try:
+				record_stage('control')
 				outage_start, outage_length = _control_window(mg_names_sorted)
 				microgridup_control.play(immutable_data, outage_start, outage_length, logger)
 				control_completed = True
@@ -216,10 +223,13 @@ def main(data, invalidate_cache=True, open_results=False):
 					file.write(f"<html><body><h1>Error</h1><p>{escape(error_message)}</p></body></html>")
 		# Resilience simulation with outages. Optional. Skipped if no OUTAGE_CSV
 		if immutable_data['OUTAGE_CSV']:
+			record_stage('outages')
 			microgridup_resilience.main('outages.csv', immutable_data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
 		# Build Final report
 		stats, add_cost_rows = _project_summary(mg_names_sorted)
+		record_stage('comparisons')
 		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
+		record_stage('report')
 		microgridup_study.record_run(time.monotonic() - started)
 		_write_reports(inputs, stats, add_cost_rows, names_and_folders, central_available, economic_available, control_completed, logger)
 		if open_results:

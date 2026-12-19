@@ -430,6 +430,16 @@ MicrogridUP:
 
 - Run complex scenarios overnight.
 
+Open the project to see the current stage, elapsed time and time since
+the last log entry. During sizing, the counter includes finished REopt
+jobs even if a job failed. A quiet log can be normal during a long solve.
+On a rerun, **Last successful report** opens the previous results in a
+separate tab. The new report replaces those results only on success.
+
+After a failed solve, look above the log for checks specific to the
+affected microgrid. Choose **Retry latest attempt** when available to
+review the saved inputs and correct the settings before submitting.
+
 ### Working with Projects
 
 When opening MicrogridUP, you should see the Home screen below.

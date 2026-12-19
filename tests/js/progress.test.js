@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { monitorRun } from '../../static/js/progress.js';
+import { monitorRun, runTiming } from '../../static/js/progress.js';
 
 async function scenario(states) {
     const events = [];
@@ -24,6 +24,13 @@ async function scenario(states) {
 }
 
 describe('Run monitoring', () => {
+    it('shows elapsed time and the last log entry without treating a quiet solver as stalled', () => {
+        assert.equal(runTiming({}), '');
+        assert.equal(runTiming({elapsed_seconds: 0}), '0s elapsed');
+        assert.equal(runTiming({elapsed_seconds: 75, log_age_seconds: 0}), '1m 15s elapsed · Last log entry just now');
+        assert.equal(runTiming({elapsed_seconds: 3780, log_age_seconds: 1204}), '1h 3m elapsed · Last log entry 20m 4s ago');
+    });
+
     it('retries a transient failure and opens the report without another scheduled poll', async () => {
         const run = await scenario([null, {status: 'in_progress'}, {status: 'complete', url: '/report'}]);
         assert.equal(run.timers[0].ms, 2000);
