@@ -59,6 +59,21 @@ class SiteInputTests(unittest.TestCase):
 				self.assertTrue(any('unused' in w for w in warnings))
 				self.assertEqual(len(validation.read_meter_loads(self.loads).columns), 4)
 
+	def test_one_validation_pass_reads_the_year_and_circuit_once(self):
+		Path('extra.csv').write_text('1\n' * 8760)
+		self.data.update(ADDITIONAL_LOADSHAPE_CSV='extra.csv', ADDITIONAL_LOADSHAPE_METER='Clinic',
+			LOAD_GROWTH_SPECIFIC={'Clinic': 3})
+		expected = validation.get_input_warnings(self.data)
+		with patch.object(validation.dssConvert, 'dssToOmd', wraps=validation.dssConvert.dssToOmd) as circuit, \
+				patch.object(validation, 'read_meter_loads', wraps=validation.read_meter_loads) as meters:
+			self.assertEqual(validation.raise_for_invalid_inputs(self.data, include_warnings=True), expected)
+			circuit.assert_called_once()
+			meters.assert_called_once()
+		# A later edit under the same filename must be rechecked.
+		self.loads.write_text('Clinic,spare,004,unused\n30,50,5,1000\n')
+		with self.assertRaisesRegex(ValueError, '8760'):
+			validation.raise_for_invalid_inputs(self.data, include_warnings=True)
+
 	def test_blank_rows_cannot_shift_hourly_values(self):
 		self.loads.write_text('Clinic,004\n' + '5,2\n' * 5 + '\n' + '5,2\n' * 8755)
 		with self.assertRaisesRegex(ValueError, 'line 7'):

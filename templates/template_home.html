@@ -417,20 +417,19 @@
         }
 
         async function checkStatus(projects) {
-            for (let i = 0; i < projects.length; i++) {
-                const model_name = projects[i];
-                const projectLink = document.querySelector(`.clickable-container a[href='load/${model_name}']`);
-                const statusElement = projectLink ? projectLink.closest('.box').querySelector('.status') : null;
-                const checkStatusUrl = `/check_status/${model_name}`;
-                try {
-                    const response = await fetch(checkStatusUrl);
-                    if (response.status === 404) {
-                        statusElement.textContent = "Project no longer available";
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            try {
+                const response = await fetch('/project_statuses', {cache: 'no-store', signal: controller.signal});
+                if (!response.ok) {
+                    throw new Error('Could not refresh project status.');
+                }
+                const statuses = await response.json();
+                for (const [name, statusElement] of projects) {
+                    const responseJson = statuses[name];
+                    if (!Object.hasOwn(statuses, name) || !responseJson.status) {
+                        statusElement.textContent = 'Project no longer available';
                         continue;
-                    }
-                    const responseJson = await response.json();
-                    if (!response.ok) {
-                        throw new Error(responseJson.message);
                     }
                     if (responseJson.status === 'complete') {
                         statusElement.textContent = "Status: Finished";
@@ -443,10 +442,18 @@
                     } else {
                         statusElement.textContent = "Status: In Progress";
                     }
-                } catch (error) { alert(error); }
+                }
+            } catch {
+                for (const statusElement of projects.values()) {
+                    statusElement.textContent = 'Status unavailable. Retrying…';
+                }
+            } finally {
+                clearTimeout(timeout);
+                // Never let a slow response overwrite a newer status.
+                setTimeout(() => checkStatus(projects), 8000);
             }
         }
-        
+
         window.onload = function () {
             // Sort by previously selected method if page reloads.
             var storedValue = localStorage.getItem('selectedProject');
@@ -472,9 +479,12 @@
                 }
             });
 
-            const projects = {{ projects | tojson }};
-            checkStatus(projects);
-            setInterval(() => checkStatus(projects), 8000); // Check status each 8 seconds.
+            const statusElements = new Map();
+            for (const link of document.querySelectorAll('.project-name')) {
+                const name = link.getAttribute('href').slice('load/'.length);
+                statusElements.set(name, link.closest('.box').querySelector('.status'));
+            }
+            if (statusElements.size) checkStatus(statusElements);
         }
     </script>
 </body>

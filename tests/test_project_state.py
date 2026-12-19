@@ -46,6 +46,19 @@ class ProjectStateTests(unittest.TestCase):
 		self.assertEqual(Path.cwd(), before)
 		self.assertEqual(list(self.project.iterdir()), [self.saved])
 
+	def test_home_status_batch_skips_staging_and_never_rereads_inputs(self):
+		root = self.project.parent
+		(root / '.copy-partial').mkdir()
+		(root / '.internal').mkdir()
+		(root / 'readme.txt').touch()
+		(root / 'east' / 'output_final.html').touch()
+		with patch.object(gui, '_saved_inputs', side_effect=AssertionError('unexpected read')):
+			self.assertEqual(self.client.get('/project_statuses').get_json(), {
+				'east': {'status': 'complete'}, 'west': {'status': 'incomplete'}})
+			(self.project / '0crashed.txt').touch()
+			(root / 'east').rename(root / '.old')
+			self.assertEqual(self.client.get('/project_statuses').get_json(), {'west': {'status': 'crashed'}})
+
 	def test_one_incomplete_save_cannot_block_all_projects(self):
 		for text in ('', '{"MODEL_DIR":', 'null', '[]', '{"CREATION_DATE":"unknown","DESCRIPTION":"West feeder"}'):
 			with self.subTest(text=text):

@@ -64,9 +64,6 @@
     section.hidden {
         display: none;
     }
-    section.loading {
-        visibility: hidden;
-    }
     span.span--sectionTitle {
         font-family: sans-serif;
         font-size: 2rem;
@@ -446,51 +443,46 @@
             <section data-content="Overview">
                 <iframe src="overview.html"></iframe>
             </section>
-            <!--
-            <section class="loading" data-content="Oneline">
-                <iframe src="circuit_oneline.html"></iframe>
-            </section>
-            -->
-            <section class="loading" data-content="Map">
-                <iframe src="circuit_map/geoJson_offline.html"></iframe>
+            <section class="hidden" data-content="Map">
+                <iframe data-src="circuit_map/geoJson_offline.html"></iframe>
             </section>
             {% if resilience_show %}
-            <section class="loading" data-content="Resilience">
-                <iframe src="output_resilience.html"></iframe>
+            <section class="hidden" data-content="Resilience">
+                <iframe data-src="output_resilience.html"></iframe>
             </section>
             {% endif %}
-            <section class="loading" data-content="Interconnection">
+            <section class="hidden" data-content="Interconnection">
                 <div>
                     {% if timeseries_gen_csv_plot_html_show %}
-                    <iframe src="timeseries_gen.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_gen.csv.plot.html"></iframe>
                     {% endif %}
-                    <iframe src="timeseries_load.csv.plot.html"></iframe>
-                    <iframe src="timeseries_source.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_load.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_source.csv.plot.html"></iframe>
                     {% if timeseries_control_csv_plot_html_show %}
-                    <iframe src="timeseries_control.csv.plot.html"></iframe>
+                    <iframe data-src="timeseries_control.csv.plot.html"></iframe>
                     {% endif %}
-                    <iframe src="hosting_capacity/traditionalGraphData.html"></iframe>
-                    <iframe src="hosting_capacity/traditionalGraphTable.html"></iframe>
+                    <iframe data-src="hosting_capacity/traditionalGraphData.html"></iframe>
+                    <iframe data-src="hosting_capacity/traditionalGraphTable.html"></iframe>
                 </div>
             </section>
-            <section class="loading" data-content="Control">
-                <iframe src="output_control.html"></iframe>
+            <section class="hidden" data-content="Control">
+                <iframe data-src="output_control.html"></iframe>
             </section>
             {% for name, folder in mg_names_and_reopt_folders.items() %}
-            <section class="loading" data-content="island-{{loop.index}}">
-                <iframe src="{{folder|urlencode}}/cleanMicrogridDesign.html"></iframe>
+            <section class="hidden" data-content="island-{{loop.index}}">
+                <iframe data-src="{{folder|urlencode}}/cleanMicrogridDesign.html"></iframe>
             </section>
             {% endfor %}
-            <section class="loading" data-content="Files">
+            <section class="hidden" data-content="Files">
                 <ul style="font-family:sans-serif; column-width: 400px; margin-right: 12px;">
                     {% for file_name in raw_files %}
                     <li><a href='/rfile/{{model_name}}/{{file_name|urlencode}}' target="_blank">{{file_name|e}}</a></li>
                     {% endfor %}
                 </ul>
             </section>
-            <section class="loading" data-content="Inputs">
+            <section class="hidden" data-content="Inputs">
                 <div>
-                    <iframe src="view_inputs.html"></iframe>
+                    <iframe data-src="view_inputs.html"></iframe>
                 </div>
             </section>
         </article>
@@ -523,7 +515,6 @@
                 }
             });
         }
-        const sections = document.getElementsByTagName('section');
         const buttons = document.getElementsByClassName('js-nav--sideNav')[0].getElementsByTagName('button');
         for (const btn of buttons) {
             btn.addEventListener('click', function() {
@@ -544,14 +535,7 @@
             // - Connect side nav buttons to sections
             const section = document.querySelector(`section[data-content='${btn.dataset.content}']`)
             if (section !== null) {
-                btn.addEventListener('click', function() {
-                    for (const sec of sections) {
-                        if (sec !== section && !sec.classList.contains('hidden')) {
-                            sec.classList.add('hidden');
-                        }
-                        section.classList.remove('hidden');
-                    }
-                });
+                btn.addEventListener('click', () => showReport(section));
             }
         }
     }
@@ -577,81 +561,51 @@
         });
     }
 
-    function loadPage() {
-        // - Load the page
-        window.onload = function() {
-            const sideNavCover = document.getElementsByClassName('js-div--sideNavCover')[0];
-            sideNavCover.getElementsByTagName('span')[0].remove();
-            sideNavCover.classList.remove('loading');
-            document.getElementsByTagName('body')[0].classList.remove('loading');
-            document.getElementsByTagName('main')[0].classList.remove('loading');
-            // - Section start with visibility: hidden; to load, then switch to display: none; to only show one section at a time
-            const overviewSection = document.querySelector('section[data-content=Overview]');
-            for (const sec of document.getElementsByTagName('section')) {
-                if (sec !== overviewSection) {
-                    sec.classList.add('hidden');
-                    sec.classList.remove('loading');
-                }
-            }
+    function showReport(section) {
+        for (const other of document.querySelectorAll('article > section')) {
+            other.classList.toggle('hidden', other !== section);
+        }
+        // Start Plotly and the map at their visible width. Keep each frame alive
+        // between visits so a zoom or a selected trace survives a tab change.
+        for (const frame of section.querySelectorAll('iframe[data-src]')) {
+            frame.src = frame.dataset.src;
+            delete frame.dataset.src;
         }
     }
 
-    function disableLinks() {
-        const links = document.querySelectorAll('ul li a');
-        links.forEach(link => {
-            link.classList.add('disabled-link');
-        });
-        const spans = document.querySelectorAll('.span--sectionTitle');
-        spans.forEach(span => {
-            span.classList.add('disabled-span');
-            const parentLink = span.closest('a');
-            if (parentLink) {
-                parentLink.classList.add('disabled-parent');
-            }
-        });
-    }
-
-    function enableLinks() {
-        const links = document.querySelectorAll('ul li a');
-        links.forEach(link => {
-            link.classList.remove('disabled-link');
-        });
-        const spans = document.querySelectorAll('.span--sectionTitle');
-        spans.forEach(span => {
-            span.classList.remove('disabled-span');
-            const parentLink = span.closest('a');
-            if (parentLink) {
-                parentLink.classList.remove('disabled-parent');
-            }
-        });
+    function loadPage() {
+        // Only Overview loads at startup. The map and large reports wait for a selection.
+        window.addEventListener('load', () => {
+            document.getElementById('loading_indicator').remove();
+            document.querySelector('.js-div--sideNavCover').classList.remove('loading');
+            document.body.classList.remove('loading');
+            document.querySelector('main').classList.remove('loading');
+        }, {once: true});
     }
 
     async function checkServerStatus() {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        let online = false;
         try {
-            const response = await fetch('/healthcheck');
-            if (response.ok) {
-                const data = await response.json();
-                if (data.status === 'running') {
-                    enableLinks();
-                } else {
-                    console.log('Unexpected condition: data.status !== "running".');
-                    disableLinks();
-                }
-            } else {
-                console.log('Unexpected condition: !(response.ok).');
-                disableLinks();
-            }
-        } catch (error) {
-            if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-                disableLinks();
-            } else {
-                console.error('Unexpected error:', error);
-            }
+            const response = await fetch('/healthcheck', {cache: 'no-store', signal: controller.signal});
+            online = response.ok && (await response.json()).status === 'running';
+        } catch {
+            // Saved reports can still be browsed while the application is offline.
+        } finally {
+            clearTimeout(timeout);
+            setTimeout(checkServerStatus, 5000);
+        }
+        for (const link of document.querySelectorAll('ul li a')) {
+            link.classList.toggle('disabled-link', !online);
+        }
+        for (const span of document.querySelectorAll('.span--sectionTitle')) {
+            span.classList.toggle('disabled-span', !online);
+            span.closest('a')?.classList.toggle('disabled-parent', !online);
         }
     }
 
     main();
-    var checkServerStatusId = setInterval(checkServerStatus, 5000); // Stop check from frontend using `clearInterval(checkServerStatusId);`.
     checkServerStatus();
     </script>
   </body>
