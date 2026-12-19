@@ -1,0 +1,48 @@
+#building-estimator .building {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1.2fr) minmax(9rem, 1.5fr) minmax(7rem, 1fr) minmax(5rem, 1fr) auto;
+    gap: .4rem .6rem;
+    align-items: end;
+    border-top: 1px solid var(--rule);
+    padding: .6rem 0;
+}
+#building-estimator .building label {
+    display: grid;
+    gap: .25rem;
+    min-width: 0;
+    font-size: .875rem;
+}
+#building-estimator .building :is(select, input) {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+}
+#building-estimator .building small { grid-column: 1 / -1; color: var(--muted); }
+#building-estimator .building button {
+    font-size: .875rem;
+    background: none;
+    color: var(--green);
+    padding: .35rem;
+    margin: 0;
+}
+#building-estimator .building button:hover { text-decoration: underline; }
+#building-estimator .building button:disabled { visibility: hidden; }
+#building-estimator .estimate-preview {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin: .5rem 0;
+    font-variant-numeric: tabular-nums;
+}
+#building-estimator .estimate-totals { flex: 1 1 12rem; }
+#building-estimator .estimate-preview svg { width: 17rem; max-width: 100%; font-size: 11px; }
+#building-estimator [role=status] { overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+    #building-estimator .building { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    #building-estimator .building button { justify-self: start; }
+    #building-estimator .building button:disabled { display: none; }
+}
+@media (max-width: 440px) {
+    #building-estimator .building { grid-template-columns: minmax(0,1fr); }
+}

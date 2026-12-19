@@ -476,6 +476,26 @@ the fuel inventory of the single-island design.
 
 #### Step 1. Site and data
 
+**Estimate loads by building** creates a load CSV when you lack interval
+data. Choose a reference climate, name a meter and select a building type.
+Enter its floor area in ft², annual consumption in kWh or peak demand in kW.
+Use **Add building** for more meters. After submitting a circuit you can
+choose **Use circuit meter names** to start with its load names.
+
+Review the average weekday and weekend curves, annual kWh and coincident
+peak. Click **Use these loads** to fill the CSV field or **Download CSV**
+to save it. Use matching meter names in the circuit wizard or uploaded
+DSS. Regenerate the file after changing the load year or estimates.
+Growth and additional load profiles still apply to these values.
+
+These estimates use [REopt's EnergyPlus profiles](https://github.com/NatLabRockies/REopt.jl/tree/9dafc721f85ea7a383183faa2f5d9a30bc8e4b0a/data/load_profiles)
+and [DOE commercial reference buildings](https://www.energy.gov/cmei/buildings/commercial-reference-buildings).
+Area scaling multiplies the reference annual kWh by the ratio of actual
+to reference area. The year sets the starting weekday. The model does
+not recreate actual site weather, holidays or occupancy. Buildings of
+the same type in one climate share an hourly pattern. Check estimated
+loads against bills or meter data before relying on a result.
+
 1. Enter a unique project name using lowercase letters, digits and hyphens.
 2. Choose a load CSV with one column per meter and 8,760 hourly kW
    readings per column. Check the load year. New projects suggest the

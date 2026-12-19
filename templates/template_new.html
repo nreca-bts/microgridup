@@ -15,6 +15,7 @@
     {% endif %}
     <link rel="stylesheet" href="/static/projectEditor.css">
     <link rel="stylesheet" href="/static/projects.css">
+    {% if not iframe_mode %}<link rel="stylesheet" href="/static/buildingProfiles.css">{% endif %}
 </head>
 <body>
     {% if not iframe_mode %}
@@ -85,6 +86,57 @@
                         <div id='csvLoadParserInsert'></div>
                     {% endif %}
                 </div>
+                {% if not iframe_mode %}
+                <details id="building-estimator">
+                    <summary>Estimate loads by building</summary>
+                    <p class="hint">Choose a similar climate and one building per meter. Use floor area for a first estimate, or enter annual kWh or peak kW from a bill.</p>
+                    <div class="estimate-controls" hidden>
+                        <div class="sample-row">
+                            <label>Reference climate <select class="climate"></select></label>
+                            <button type="button" class="circuit-meters" hidden>Use circuit meter names</button>
+                        </div>
+                        <template>
+                            <div class="building">
+                                <label>Meter name<input class="meter" type="text" autocomplete="off" spellcheck="false"></label>
+                                <label>Building type<select class="kind"></select></label>
+                                <label>Scale by<select class="unit">
+                                    <option value="area">Floor area (ft²)</option>
+                                    <option value="energy">Annual kWh</option>
+                                    <option value="peak">Peak kW</option>
+                                </select></label>
+                                <label>Value<input class="size" type="text" inputmode="decimal" autocomplete="off"></label>
+                                <button type="button">Remove</button>
+                                <small></small>
+                            </div>
+                        </template>
+                        <div class="buildings"></div>
+                        <div class="sample-row"><button type="button" class="add-building">Add building</button></div>
+                        <div class="estimate-preview" hidden>
+                            <svg viewBox="0 0 272 83" role="img" aria-label="Average hourly demand on weekdays and weekends">
+                                <path d="M44 6H264 M44 49H264" fill="none" stroke="var(--rule)"/>
+                                <polyline stroke="var(--green)" stroke-width="2" fill="none"/>
+                                <polyline stroke="#986022" stroke-dasharray="4 2" stroke-width="2" fill="none"/>
+                                <g text-anchor="end"><text x="40" y="10"></text><text x="40" y="50">0</text></g>
+                                <g text-anchor="middle"><text x="45" y="62">0h</text><text x="102" y="62">6h</text>
+                                    <text x="159" y="62">12h</text><text x="216" y="62">18h</text><text x="264" y="62">23h</text></g>
+                                <path d="M16 77h18" stroke="var(--green)" stroke-width="2"/><text x="39" y="81">Weekday</text>
+                                <path d="M111 77h18" stroke="#986022" stroke-dasharray="4 2" stroke-width="2"/><text x="134" y="81">Weekend</text>
+                                <text x="269" y="81" text-anchor="end">Avg. kW</text>
+                            </svg>
+                            <strong class="estimate-totals"></strong>
+                        </div>
+                        <div class="sample-row">
+                            <button type="button" class="apply-loads" disabled>Use these loads</button>
+                            <button type="button" class="download-loads" disabled>Download CSV</button>
+                        </div>
+                    </div>
+                    <p role="status" class="hint">Loading reference buildings…</p>
+                    <p class="hint">Synthetic 8,760-hour profiles from
+                        <a href="https://github.com/NatLabRockies/REopt.jl/tree/9dafc721f85ea7a383183faa2f5d9a30bc8e4b0a/data/load_profiles" target="_blank" rel="noopener">REopt</a>
+                        and <a href="https://www.energy.gov/cmei/buildings/commercial-reference-buildings" target="_blank" rel="noopener">DOE reference buildings</a>.
+                        Buildings of the same type share a schedule. Verify against metered usage before design.</p>
+                </details>
+                {% endif %}
                 <div id="year"></div>
                 <p class="hint">Use lowercase letters, digits and hyphens for the name. Supply 8,760 hourly kW readings per meter and check the load year.</p>
                 <div id="load-summary" class="study-summary" role="status"></div>
@@ -1128,6 +1180,20 @@
 	// Module scripts run after parsing. Initialize in order, even if the
 	// browser has already fired DOMContentLoaded.
 	initializeEditor();
+
+	// An unavailable reference library must never block the regular CSV editor.
+	const estimator = document.getElementById('building-estimator');
+	estimator?.addEventListener('toggle', async () => {
+		if (!estimator.open || estimator.dataset.started) return;
+		estimator.dataset.started = 'yes';
+		try {
+			const module = await import('/static/js/components/buildingProfiles.js');
+			await module.initializeEstimator(estimator);
+		} catch {
+			delete estimator.dataset.started;
+			estimator.querySelector('[role=status]').textContent = 'Building library unavailable. Reopen to retry or use a CSV.';
+		}
+	});
 
 	{% if iframe_mode %}
 	window.disableInputs = function() {

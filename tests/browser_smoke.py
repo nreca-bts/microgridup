@@ -69,6 +69,8 @@ def editor_startup(page):
 
 
 def test_files(page):
+	from tests.browser_estimator import building_estimates
+	building_estimates(page)
 	page.goto('/new')
 	expect(page.locator('#MODEL_DIR')).to_have_value('')
 	expect(page.locator('#fuelScope')).to_have_value('site')
