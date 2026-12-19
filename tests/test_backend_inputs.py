@@ -60,7 +60,14 @@ class BackendInputTests(unittest.TestCase):
 			design._run(data, name, logging.getLogger(__name__), invalidate_cache=True)
 		self.assertTrue(julia.call_args.kwargs['outages'])
 		directory, filename = julia.call_args.args
-		return json.loads(Path(directory, filename).read_text())
+		request = json.loads(Path(directory, filename).read_text())
+		# Verify what reaches Julia, including every island in the parallel run.
+		mackelroy = data['MODEL_DIR'] == 'mackelroy'
+		self.assertEqual(julia.call_args.kwargs['max_runtime_s'], 360 if mackelroy else 240)
+		self.assertEqual(julia.call_args.kwargs['tolerance'], 0.05)
+		if mackelroy:
+			self.assertFalse(request['Generator']['only_runs_during_grid_outage'])
+		return request
 
 	def test_lehigh_one(self):
 		self.check_project(backend_full.test_1mg, ['650632'])
