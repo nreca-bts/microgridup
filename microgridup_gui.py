@@ -21,6 +21,20 @@ app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB
 app.config['MAX_FORM_MEMORY_SIZE'] = 16 * 1024 * 1024  # 16 MB
 
+def _editor_imports():
+	# A deployment can change the exports used by an already cached module.
+	# Cover relative imports as well as the modules imported by the page.
+	root = Path(app.static_folder)
+	imports = {}
+	for path in sorted((root / 'js/components').rglob('*.js')):
+		url = '/static/' + path.relative_to(root).as_posix()
+		imports[url] = url + '?v=' + sha256(path.read_bytes()).hexdigest()[:16]
+	return imports
+
+
+app.jinja_env.globals['editor_imports'] = _editor_imports()
+
+
 '''Set error handlers.'''
 @app.errorhandler(ValueError) # Helpful for unexpected Python function errors.
 def handle_value_error(error):
@@ -600,6 +614,14 @@ def new_gui():
 	with open(f'{microgridup.MGU_DIR}/static/lehigh_3mg_inputs.json') as default_in_file:
 		default_in = json.load(default_in_file)
 	return render_template('template_new.html', in_data=default_in, iframe_mode=False, editing=False)
+
+@app.get('/test-files/<filename>')
+def test_file(filename):
+	# The production projects directory is a volume and may have no examples.
+	if filename not in ('lehigh_load.csv', 'lehigh_base_phased.dss'):
+		return jsonify(message='Unknown test file.'), 404
+	return send_from_directory(Path(app.root_path) / 'tests' / 'fixtures', filename, as_attachment=True)
+
 
 @app.route('/duplicate', methods=["POST"])
 def duplicate():

@@ -10,6 +10,9 @@
 	<script src="/static/js/libraries/graphology-library.js"></script>
 	<script src="/static/js/libraries/graphology.js"></script>
 	<script src="/static/js/libraries/papaparse.js"></script>
+    {% if not iframe_mode %}
+    <script type="importmap">{{ {'imports': editor_imports} | tojson }}</script>
+    {% endif %}
     <link rel="stylesheet" href="/static/projectEditor.css">
     <link rel="stylesheet" href="/static/projects.css">
 </head>
@@ -40,6 +43,23 @@
     {% endif %}
     <main>
         <div id='introInfo' class='step'>
+            {% if not iframe_mode %}
+            <p id="project-starting" role="status">Loading project controls…</p>
+            <script>
+                // Keep recovery independent of the modules it needs to reload.
+                window.addEventListener('load', () => {
+                    const message = document.getElementById('project-starting');
+                    if (!message) return;
+                    message.className = 'caution';
+                    message.textContent = 'Project controls failed to load. Reload before entering data. ';
+                    const retry = document.createElement('button');
+                    retry.type = 'button';
+                    retry.textContent = 'Reload controls';
+                    retry.addEventListener('click', () => location.reload());
+                    message.append(retry);
+                });
+            </script>
+            {% endif %}
             {% if in_data.retry_revision %}<p id="retry-note" data-revision="{{ in_data.retry_revision }}">Review the latest attempt’s saved settings and files before running again.</p>{% endif %}
             <h3>Step 1: Input project information</h3>
             <form id="modelInfoForm" enctype="multipart/form-data"{% if in_data.edit_revision %} data-edit-revision="{{ in_data.edit_revision }}"{% endif %}>
@@ -88,6 +108,12 @@
                     {% endif %}
                 </div>
                 <div id="analysisYears"></div>
+                {% if not iframe_mode and not editing %}
+                <div class="chunk">
+                    <button type="button" id="load-test-files" disabled>Load Lehigh test files</button>
+                    <small id="test-files-status" role="status">CSV and DSS for one microgrid</small>
+                </div>
+                {% endif %}
                 <div>
                     <i class="fa fa-plus-square"></i>
                     <a href="javascript:void(0)" class="toggle show">Advanced inputs</a>
@@ -322,15 +348,6 @@
                 <br>
             </form>
             <button id="submitEverything" type="button" disabled>Run Project</button>
-            {% if not iframe_mode %}
-            <p id="project-starting" role="status">Loading project controls…</p>
-            <script>
-                window.addEventListener('load', () => {
-                    const message = document.getElementById('project-starting');
-                    if (message) message.textContent = 'Project controls failed to load. Check the connection and reload this page.';
-                });
-            </script>
-            {% endif %}
         </div>
         <div id="loading-background"></div>
         <div id="loading-indicator">
@@ -513,8 +530,8 @@
 
 
 	/** Grab partitioning preview. */
-	async function attachPartitionButtonEventHandler() {
-		document.getElementById('previewPartitionsButton').addEventListener('click', async function() {
+	function attachPartitionButtonEventHandler() {
+		async function previewPartitions() {
 			if (window.circuitIsSpecified === false) {
 				showProblem('Submit the circuit in Step 2 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
 				return;
@@ -602,9 +619,11 @@
 				document.body.style.cursor = 'default';
 				showProblem(error, '#previewPartitionsButton');
 			}
-		});
+		}
+		document.getElementById('previewPartitionsButton').addEventListener('click', previewPartitions);
 		// - A preview shows the microgrids of one count of microgrids, so it is forgotten when another count is picked
 		document.getElementById('partitionCount').addEventListener('change', forgetPreviewedMicrogrids);
+		return previewPartitions;
 	}
 
 
@@ -702,6 +721,7 @@
 				+ 'seconds on this circuit. For some counts, Preview may show an error instead of the microgrids.' : '';
 			document.getElementById('partitionCountMessage').textContent = [unchecked, describeMissingCounts(responseJson.missing),
 				describeDroppedCounts(responseJson.dropped)].filter(text => text !== '').join(' ');
+			return offered;
 		} catch (error) {
 			if (request === partitionCountRequest) {
 				const message = document.getElementById('partitionCountMessage');
@@ -722,7 +742,7 @@
 		const response = await fetchProject('/run', {method: 'POST', body: form1, headers: {Accept: 'application/json'}});
 		const destination = await runDestination(response, form1.get('MODEL_DIR'));
 		window.location.assign(destination);
-		finishDraft();
+		finishDraft?.();
 		return true;
 	}
 
@@ -769,12 +789,13 @@
 	}
 
 
-	document.addEventListener('DOMContentLoaded', function() {
+	function initializeEditor() {
 		// Clone partitioning div for resetting.
 		const stepThreeClone = document.getElementById('stepThree').cloneNode(true);
 		// Attach event handlers for partitioning, dropdown creation, and partition button behavior.
-		initializePartitionControls(has_cycle, refreshPartitionCounts, forgetPreviewedMicrogrids);
-		attachPartitionButtonEventHandler();
+		let countsReady;
+		initializePartitionControls(has_cycle, () => { countsReady = refreshPartitionCounts(); }, forgetPreviewedMicrogrids);
+		const previewPartitions = attachPartitionButtonEventHandler();
 
 		// Add Remove File buttons for previously uploaded inputs.
 		const chunks = document.querySelectorAll('.chunk');
@@ -898,7 +919,8 @@
 		});
 
 		// Upload DSS circuit. Get loads.
-		document.getElementById('upload-file-btn').addEventListener('click', async function() {
+		document.getElementById('upload-file-btn').addEventListener('click', () => uploadCircuit());
+		async function uploadCircuit(criticalLoads) {
 			const modelDir = document.querySelector('input[name="MODEL_DIR"]').value;
 			if (!validProjectName()) return;
 			if (!document.querySelector('[name=BASE_DSS_NAME]')?.files?.length) {
@@ -923,27 +945,76 @@
 				if (!response.ok) {
 					throw new Error(responseJson.message);
 				}
+				if (criticalLoads) responseJson.critical_loads = criticalLoads;
 				acceptCircuit(responseJson);
 				showImportNotes(responseJson.import_notes);
+				return true;
 			} catch (error) {
 				showProblem(error, '[name=BASE_DSS_NAME]');
 			}
+		}
+
+		{% if not iframe_mode and not editing %}
+		const sample = document.getElementById('load-test-files');
+		sample.disabled = false;
+		sample.addEventListener('click', async () => {
+			const status = document.getElementById('test-files-status');
+			const csv = document.querySelector('[name=LOAD_CSV]');
+			const dss = document.querySelector('[name=BASE_DSS_NAME]');
+			if ((csv.value || dss.value || document.getElementById('wizard').checked) &&
+					!confirm('Replace the current load file, circuit and partitions with the Lehigh test files?')) return;
+			const previous = csv.files[0];
+			const circuit = window.circuitRevision;
+			const revision = previewRevision;
+			const hint = status.textContent;
+			sample.disabled = true;
+			status.textContent = 'Loading Lehigh files…';
+			try {
+				const files = await Promise.all(['lehigh_load.csv', 'lehigh_base_phased.dss'].map(async name => {
+					const response = await fetch('/test-files/' + name);
+					if (!response.ok) throw Error('Could not load ' + name + '. Try again.');
+					const transfer = new DataTransfer();
+					transfer.items.add(new File([await response.blob()], name));
+					return transfer.files;
+				}));
+				// Install the pair together, and never overwrite edits made while fetching it.
+				if (previous !== csv.files[0] || circuit !== window.circuitRevision || revision !== previewRevision) return;
+				const name = document.getElementById('MODEL_DIR');
+				if (!name.readOnly && (!name.value || name.value === in_data.MODEL_DIR)) {
+					name.value = 'lehigh-test-' + Date.now().toString(36);
+					name.dispatchEvent(new Event('change', {bubbles: true}));
+				}
+				if (!validProjectName()) return;
+				document.getElementById('upload').click();
+				const method = document.getElementById('partitionMethod');
+				method.value = '';
+				for (const [index, input] of [csv, dss].entries()) {
+					input.files = files[index];
+					input.dispatchEvent(new Event('change', {bubbles: true}));
+				}
+				const selected = csv.files[0];
+				if (!await uploadCircuit(in_data.CRITICAL_LOADS) || csv.files[0] !== selected) return;
+				method.value = 'criticalLoads';
+				method.dispatchEvent(new Event('change', {bubbles: true}));
+				if (!(await countsReady)?.includes('1') || csv.files[0] !== selected) return;
+				document.getElementById('partitionCount').value = '1';
+				await previewPartitions();
+			} catch (error) {
+				showProblem(error, sample);
+			} finally {
+				sample.disabled = false;
+				status.textContent = hint;
+			}
 		});
-
-
+		{% endif %}
 
 		{% if not iframe_mode %}
-		watchSteps();
-		finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
 		const run = document.getElementById('submitEverything');
 		function enableRun() {
 			run.disabled = false;
 			document.getElementById('loading-background').style.display = 'none';
 			document.getElementById('loading-indicator').style.display = 'none';
 		}
-		enableRun();
-		window.addEventListener('pageshow', enableRun);
-		document.getElementById('project-starting').remove();
 		run.addEventListener('click', async () => {
 			run.disabled = true;
 			try {
@@ -954,12 +1025,29 @@
 				showProblem(error, run);
 			}
 		});
+		enableRun();
+		window.addEventListener('pageshow', enableRun);
+		const status = document.getElementById('project-starting');
+		// A damaged draft or a missing progress badge must not disable Run.
+		try {
+			watchSteps();
+			finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
+			status.remove();
+		} catch (error) {
+			console.warn('Could not initialize project helpers', error);
+			status.textContent = 'Could not restore all editor settings. Review the inputs and reselect your files before running.';
+			status.removeAttribute('id');
+			status.setAttribute('role', 'alert');
+		}
 		{% endif %}
-	});
+	}
 
 	const in_data = {{ in_data | tojson }};
 	initializeCircuit(in_data, forgetSubmittedCircuit);
 	initializeProjectInputs(in_data);
+	// Module scripts run after parsing. Initialize in order, even if the
+	// browser has already fired DOMContentLoaded.
+	initializeEditor();
 
 	{% if iframe_mode %}
 	window.disableInputs = function() {
