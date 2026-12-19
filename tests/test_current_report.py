@@ -43,6 +43,21 @@ class CurrentReportTests(unittest.TestCase):
 			self.assertNotIn("'", target)
 			self.assertIn(f'<button data-content="{target}"', html)
 
+	def test_overview_is_the_only_initial_report_request(self):
+		template = Path(__file__).resolve().parents[1] / 'templates' / 'template_output.html'
+		folders = {name: f'reopt_{name}' for name in ('west', 'east wing', 'mgCentral', 'mgEconomic')}
+		html = mgu.j2.Template(template.read_text()).render(mg_names_and_reopt_folders=folders,
+			resilience_show=True, timeseries_control_csv_plot_html_show=True, timeseries_gen_csv_plot_html_show=True)
+		self.assertEqual(re.findall(r'<iframe[^>]*\ssrc="([^"]+)"', html), ['overview.html'])
+		deferred = re.findall(r'<iframe[^>]*\sdata-src="([^"]+)"', html)
+		self.assertCountEqual(deferred, [
+			'circuit_map/geoJson_offline.html', 'output_resilience.html', 'timeseries_gen.csv.plot.html',
+			'timeseries_load.csv.plot.html', 'timeseries_source.csv.plot.html', 'timeseries_control.csv.plot.html',
+			'hosting_capacity/traditionalGraphData.html', 'hosting_capacity/traditionalGraphTable.html',
+			'output_control.html', 'view_inputs.html', 'reopt_west/cleanMicrogridDesign.html',
+			'reopt_east%20wing/cleanMicrogridDesign.html', 'reopt_mgCentral/cleanMicrogridDesign.html',
+			'reopt_mgEconomic/cleanMicrogridDesign.html'])
+
 	def test_map_uses_dss_case_and_distinguishes_island_zero(self):
 		islands = mgu.get_immutable_dict({'0': {'loads': ['Clinic']}})
 		elements = [{'!CMD': 'new', 'object': 'load.Clinic'}, {'!CMD': 'new', 'object': 'load.other'}]

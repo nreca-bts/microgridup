@@ -2282,7 +2282,7 @@ def _outage_locations_that_are_not_lines(faulted_lines, omd):
 # - The load CSV and the inputs that change it: the specific load growth and the additional load shape
 ######################################################################################################
 
-def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
+def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=(), *, load_df=None):
 	'''
 	Check the hourly table against both the selected microgrids and the full circuit.
 
@@ -2293,7 +2293,8 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
 	:type MICROGRIDS: dict or MappingProxyType
 	:rtype: None
 	'''
-	load_df = read_meter_loads(load_csv_path)
+	if load_df is None:
+		load_df = read_meter_loads(load_csv_path)
 	problems = []
 	# - One year of hourly data: omf's microgridDesign model stops with "Loadshape CSV file is incorrect format" for any other number of rows, so
 	#   every REopt run would fail
@@ -2343,7 +2344,7 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=()):
 	_raise_problems('The load CSV can\'t be used:', problems)
 
 
-def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_percent=0):
+def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_percent=0, *, load_df=None):
 	'''
 	Require finite global and meter growth rates, and check that each named meter has a profile.
 
@@ -2357,7 +2358,7 @@ def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_pe
 		raise ValueError('Global Load Growth must be a finite percentage of at least -100.')
 	if not isinstance(load_growth_specific, (dict, MappingProxyType)):
 		raise ValueError('The "Specific Load Growth (JSON format)" must be a JSON object that maps meter names to percentages, like {"meter1": 10}.')
-	load_columns = read_meter_loads(load_csv_path).columns
+	load_columns = (read_meter_loads(load_csv_path) if load_df is None else load_df).columns
 	problems = []
 	unknown_meters = [meter for meter in load_growth_specific if meter not in load_columns]
 	if len(unknown_meters) == 1:
@@ -2378,7 +2379,7 @@ def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_pe
 	_raise_problems('The "Specific Load Growth (JSON format)" can\'t be used:', problems)
 
 
-def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_path):
+def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_path, *, load_df=None):
 	'''
 	Check that the additional profile has one finite value per hour and names an existing meter.
 
@@ -2390,7 +2391,8 @@ def raise_for_invalid_additional_loadshape(loadshape_csv_path, meter, load_csv_p
 	:type load_csv_path: str
 	:rtype: None
 	'''
-	load_df = read_meter_loads(load_csv_path)
+	if load_df is None:
+		load_df = read_meter_loads(load_csv_path)
 	problems = []
 	if not meter:
 		problems.append('No meter was chosen for it in "Meter for Additional Loadshape".')
@@ -3143,7 +3145,7 @@ def _check_design_settings(data):
 	_raise_problems('Check these project settings:', problems)
 
 
-def raise_for_invalid_run_inputs(data):
+def raise_for_invalid_run_inputs(data, *, omd=None):
 	'''
 	Run every check on the rest of the inputs, in order: the microgrids' parameter overrides, the Outage Location(s), the load CSV, the specific load
 	growth, the additional load shape, the historical outages CSV and each REopt run's electricity rate. The GUI's Run calls it after the microgrids
@@ -3152,25 +3154,30 @@ def raise_for_invalid_run_inputs(data):
 	:param data: the run's inputs: QSTS_STEPS, BASE_DSS, FAULTED_LINES, LOAD_CSV, LOAD_GROWTH_SPECIFIC, ADDITIONAL_LOADSHAPE_CSV, ADDITIONAL_LOADSHAPE_METER,
 		OUTAGE_CSV, REOPT_INPUTS and MICROGRIDS with their parameter overrides attached
 	:type data: dict or MappingProxyType
-	:rtype: None
+	:param omd: optional unmodified circuit conversion from the same validation pass
+	:return: meter columns for the optional project warnings
 	'''
 	raise_for_unassigned_critical_loads(data['MICROGRIDS'], data['CRITICAL_LOADS'])
 	interconnection_steps(data['QSTS_STEPS'])
 	raise_for_microgrids_without_parameter_overrides(data['MICROGRIDS'])
 	_check_design_settings(data)
-	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
+	if omd is None:
+		omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	raise_for_invalid_outage_locations(data['FAULTED_LINES'], omd)
 	circuit_loads = [ob['name'] for ob in omd.values() if ob.get('object') == 'load']
-	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'], circuit_loads)
-	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'], data.get('LOAD_GROWTH_PERCENT', 0))
+	# Parse the full year once per validation pass. Never reuse a previous request's uploads.
+	loads = read_meter_loads(data['LOAD_CSV'])
+	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'], circuit_loads, load_df=loads)
+	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'], data.get('LOAD_GROWTH_PERCENT', 0), load_df=loads)
 	if data['ADDITIONAL_LOADSHAPE_CSV']:
-		raise_for_invalid_additional_loadshape(data['ADDITIONAL_LOADSHAPE_CSV'], data['ADDITIONAL_LOADSHAPE_METER'], data['LOAD_CSV'])
+		raise_for_invalid_additional_loadshape(data['ADDITIONAL_LOADSHAPE_CSV'], data['ADDITIONAL_LOADSHAPE_METER'], data['LOAD_CSV'], load_df=loads)
 	if data['OUTAGE_CSV']:
 		raise_for_invalid_outages_csv(data['OUTAGE_CSV'])
 	raise_for_invalid_rates(data['REOPT_INPUTS'], data['MICROGRIDS'])
+	return loads.columns
 
 
-def raise_for_invalid_inputs(data):
+def raise_for_invalid_inputs(data, *, include_warnings=False):
 	'''
 	Run every check that stops a run, in order: no critical load, a microgrid with no loads, two sources that feed the same loads, the microgrid
 	checks and the checks on the rest of the inputs. microgridup.main() calls it when a run starts, for callers that don't go through the GUI, which
@@ -3178,7 +3185,8 @@ def raise_for_invalid_inputs(data):
 
 	:param data: the run's inputs as microgridup.main() receives them, with the circuit at BASE_DSS
 	:type data: dict or MappingProxyType
-	:rtype: None
+	:param include_warnings: return input warnings using the same circuit and meter names
+	:rtype: list or None
 	'''
 	raise_for_no_critical_loads(data['CRITICAL_LOADS'])
 	raise_for_microgrids_without_loads(data)
@@ -3186,10 +3194,12 @@ def raise_for_invalid_inputs(data):
 	# - A run has its microgrids already, so no partition method is named. Sources that each feed loads of their own are left to the partition step
 	raise_for_more_than_one_source_feeding_loads(omd, '')
 	raise_for_invalid_microgrids(data['MICROGRIDS'], omd)
-	raise_for_invalid_run_inputs(data)
+	columns = raise_for_invalid_run_inputs(data, omd=omd)
+	if include_warnings:
+		return get_input_warnings(data, omd=omd, load_columns=columns)
 
 
-def get_input_warnings(data):
+def get_input_warnings(data, *, omd=None, load_columns=None):
 	'''
 	Return every warning about a run's inputs, in order: loads in no microgrid that would be in a microgrid's island, microgrids with no critical
 	loads, the historical outages CSV and each REopt run's electricity rate. microgridup.main() prints them and writes them to logs.log and
@@ -3200,11 +3210,14 @@ def get_input_warnings(data):
 	:return: warning messages for the user
 	:rtype: list
 	'''
-	omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
+	if omd is None:
+		omd = dssConvert.dssToOmd(data['BASE_DSS'], '', RADIUS=0.0004, write_out=False)
 	warnings = get_outside_load_warnings(data['MICROGRIDS'], omd) + get_no_critical_load_warnings(data['MICROGRIDS'], data['CRITICAL_LOADS'])
 	if data.get('LOAD_CSV'):
 		active = _active_meters(omd)
-		unused = [name for name in read_meter_loads(data['LOAD_CSV']).columns if name.casefold() not in active]
+		if load_columns is None:
+			load_columns = read_meter_loads(data['LOAD_CSV']).columns
+		unused = [name for name in load_columns if name.casefold() not in active]
 		if unused:
 			warnings.append(f'Load CSV columns {_name_list(unused)} have no active load in the circuit. '
 				'The hosting capacity search and full-site economic comparison exclude them.')

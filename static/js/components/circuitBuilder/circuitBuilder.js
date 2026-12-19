@@ -1,5 +1,6 @@
 export { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView };
 import { Modal, getTrashCanSvg } from '../modal.js';
+import { acceptCircuit, hasInvalidInput, showProblem, validProjectName } from '../projectForm.js';
 
 class CircuitElement {
     
@@ -1098,11 +1099,7 @@ class CircuitUserControlsView {
         button.addEventListener('click', async (e) => {
             // - Don't let form be submitted
             e.preventDefault();
-            // - Check if there are any caution divs. Technically, only the circuit builder names and properties and model name need to be valid
-            if ([...document.getElementsByClassName('caution')].length > 0) {
-                alert('Please correct any erroneous inputs with a highlighted error message before submitting your circuit.');
-                return;
-            }
+            if (!validProjectName() || hasInvalidInput()) return;
             const formData = new FormData();
             const modelNameInput = document.querySelector('input[name="MODEL_DIR"]');
             formData.append('MODEL_DIR', modelNameInput.value.trim());
@@ -1137,82 +1134,10 @@ class CircuitUserControlsView {
                     // - A ValueError raised on the server arrives as "message". The taken project name arrives as "error"
                     throw new Error(responseJson.message ?? responseJson.error);
                 }
-                window.circuitVersion = responseJson.circuit_version;
-                // Enable partition selector.
-				document.getElementById('previewPartitionsButton').disabled = false;
-				document.getElementById('partitionMethod').disabled = false;
-				window.circuitIsSpecified = true; // - Global variable!
-				const loads = responseJson.loads;
-				// - The Go button of the Load Grouping and Manual partition methods builds each microgrid's list of loads from this
-				window.loadsList = loads;
-				// - List the submitted circuit's suggested outage locations, which are its feeders
-				window.outageLocationInputView.setOptions(responseJson.outage_locations);
-                // Clear critLoads.
-				const critLoadsContainer = document.getElementById('critLoads');
-				critLoadsContainer.innerHTML = '';
-                // Instructions for critLoads.
-				const critLoadsParagraph = document.createElement('p');
-				critLoadsParagraph.textContent = 'Please select all critical loads:';
-				critLoadsContainer.appendChild(critLoadsParagraph);
-                // Clear previous content and add loads to manualpartitioningcontainer (shown if user chooses manual partitioning).
-				const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
-				manualPartitioningContainer.innerHTML = '';
-				manualPartitioningContainer.style.display = 'none';
-                // Form element for checkboxes.
-				const criticalLoadsSelect = document.createElement('form');
-				criticalLoadsSelect.id = 'criticalLoadsSelect';
-				criticalLoadsSelect.classList.add('chunk');
-				// - The same Select All button that the page adds above the list after an upload. template_new.html defines it and puts it on window
-				critLoadsContainer.appendChild(window.createSelectAllCriticalLoadsButton(criticalLoadsSelect));
-				critLoadsContainer.appendChild(criticalLoadsSelect);
-                // Create a div to house load assignment dropdown menus.
-				const loadAssignmentContainer = document.createElement('div');
-				loadAssignmentContainer.id = 'loadAssignmentContainer';
-				manualPartitioningContainer.appendChild(loadAssignmentContainer);
-                // Create checkboxes and labels for each load.
-				for (let i = 0; i < loads.length; i++) {
-					const label = document.createElement('label');
-					label.style.display = 'inline-block';
-					label.style.paddingRight = '5px';
-					const checkbox = document.createElement('input');
-					checkbox.type = 'checkbox';
-					label.appendChild(checkbox);
-					label.appendChild(document.createTextNode(loads[i]));
-					criticalLoadsSelect.appendChild(label);
-					// Add a dropdown to loadAssignmentContainer.
-					const dropdownLabel = document.createElement('label');
-					dropdownLabel.style.display = 'inline-block';
-					dropdownLabel.style.paddingRight = '8px';
-					const dropdown = document.createElement('select');
-					dropdown.style.marginRight = '3px';
-					dropdown.dataset.loadId = loads[i];
-					dropdownLabel.appendChild(dropdown);
-					dropdownLabel.appendChild(document.createTextNode(loads[i]));
-					loadAssignmentContainer.appendChild(dropdownLabel);
-				}
-                // Handle the case where there are no loads.
-				if (loads.length === 0) {
-					const noLoadsMessage1 = document.createElement('p');
-					noLoadsMessage1.textContent = 'No loads to select from.';
-					criticalLoadsSelect.appendChild(noLoadsMessage1);
-
-					const noLoadsMessage2 = document.createElement('p');
-					noLoadsMessage2.textContent = 'No loads to assign to microgrids.';
-					manualPartitioningContainer.appendChild(noLoadsMessage2);
-				}
-                window.filename = responseJson.filename; // Set filename. // Global variable!
-                const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
-				if (modelDirInput) {
-					modelDirInput.readOnly = true; // Make the directory input uneditable.
-				}
+                acceptCircuit(responseJson);
                 this.modal.setBanner('', ['hidden']);
-                document.getElementById('partitionMethod').dispatchEvent(new Event('change')); // Manually trigger dropdown select menu change to potentially refresh partition method descriptions (manual partitioning description differs dependent on wizard vs upload).
             } catch (error) {
-                this.modal.setBanner(error.message, ['caution']);
-                setTimeout(() => {
-                    this.modal.setBanner('', ['hidden']);
-                }, 5000)
-                alert(error);
+                if (revision === window.circuitRevision) showProblem(error, button);
             }
         });
         modal.divElement.append(div);

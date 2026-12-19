@@ -99,6 +99,15 @@ class ProjectWriteTests(unittest.TestCase):
 		self.assertEqual(self.client.post('/wizard_to_dss', data=wizard).status_code, 200)
 		self.assertEqual(self.client.post('/duplicate', json={'project': 'west', 'new_name': 'copy'}).status_code, 200)
 
+	def test_fetch_submission_gets_the_progress_url_without_waiting_or_redirecting(self):
+		self.client.environ_base['HTTP_ACCEPT'] = 'application/json'
+		with patch.object(gui.multiprocessing, 'Process') as process, patch.object(gui.time, 'sleep') as wait:
+			response = self.submit(100)
+			process.return_value.start.assert_called_once()
+			wait.assert_not_called()
+		self.assertEqual(response.status_code, 202)
+		self.assertEqual(response.get_json(), {'url': '/load/west'})
+
 	def test_starting_worker_hides_the_previous_result_until_the_run_starts(self):
 		(self.project / 'logs.log').write_text('old run')
 		response, resume = self.pause_worker()

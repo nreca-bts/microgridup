@@ -329,9 +329,6 @@
     </header>
     {% endif %}
     <main>
-        <!--<div style="height:40px; width:100%; background:black; line-height:40px; padding-left:10px;">
-            <p style="color:white; margin:0px"><a style="color:white; text-decoration:none" href="/"><b>MicrogridUP</b></a> &raquo; New</p>
-        </div>-->
         <div id='introInfo' class='step'>
             <h3>Step 1: Input project information</h3>
             <form id="modelInfoForm" enctype="multipart/form-data">
@@ -613,7 +610,16 @@
                 <div id="reoptParametersMVC" class="chunk"></div>
                 <br>
             </form>
-            <button id="submitEverything" type="submit">Run Project</button>
+            <button id="submitEverything" type="button" disabled>Run Project</button>
+            {% if not iframe_mode %}
+            <p id="project-starting" role="status">Loading project controls…</p>
+            <script>
+                window.addEventListener('load', () => {
+                    const message = document.getElementById('project-starting');
+                    if (message) message.textContent = 'Project controls failed to load. Check the connection and reload this page.';
+                });
+            </script>
+            {% endif %}
         </div>
         <div id="loading-background"></div>
         <div id="loading-indicator">
@@ -621,7 +627,15 @@
         </div>
     </main>
 
-	<script>
+    <script type="module">
+	import { acceptCircuit, showProblem, runDestination, validateProject, validProjectName, watchSteps } from '/static/js/components/projectForm.js';
+	import { watchDraft } from '/static/js/components/projectDraft.js';
+	import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView } from '/static/js/components/circuitBuilder/circuitBuilder.js';
+	import { REoptParametersModel, REoptParameters, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from '/static/js/components/reoptParameters/model.js';
+	import { REoptParametersController } from '/static/js/components/reoptParameters/controller.js';
+	import { REoptParametersView, REoptInputView } from '/static/js/components/reoptParameters/view.js';
+
+	let finishDraft;
 	/** Check if a .file-input (can be a file input or read-only text input) has a value and show/hide the associated Remove File button. */
 	function toggleRemoveButton(chunk) {
 		const fileInput = chunk.querySelector('input.file-input');
@@ -715,21 +729,12 @@
 
 	/** Toggle technology checkboxes. */
 	function toggleDivVisibility(checkboxId, divId) {
-		// - TODO: use actual checkboxes again
 		const checkbox = document.getElementById(checkboxId);
 		const div = document.getElementById(divId);
 		if (checkbox.checked) {
 			slideDown(div);
 		} else {
 			slideUp(div);
-		}
-	}
-
-	function slideToggle(element, duration = 500) {
-		if (window.getComputedStyle(element).display === 'none') {
-			slideDown(element, duration);
-		} else {
-			slideUp(element, duration);
 		}
 	}
 
@@ -784,6 +789,9 @@
 			horizontalSlideProperties.forEach(property => element.style[property] = '');
 		}, duration);
 	}
+
+	// The outage location widget also uses these transitions.
+	Object.assign(window, {slideLeft, slideRight});
 
 	/** Create a button that checks every checkbox in the given critical loads form when clicked. */
 	function createSelectAllCriticalLoadsButton(criticalLoadsForm) {
@@ -912,65 +920,10 @@
 			if (window.filename !== document.getElementById('circuitPostCreation')?.value) {
 				return;
 			}
-			window.circuitIsSpecified = true;
-			window.circuitVersion = responseJson.circuit_version;
-			const loads = responseJson.loads;
-			window.loadsList = loads;
-			// - List the saved circuit's suggested outage locations, then show the project's saved choice
-			window.outageLocationInputView.setOptions(responseJson.outage_locations);
-			window.outageLocationInputView.setValue({{ (','.join(in_data.FAULTED_LINES)) | tojson }});
-			const critLoadsContainer = document.getElementById('critLoads');
-			const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
-			// Clear contents of critLoads and manualPartitioningContainer.
-			critLoadsContainer.innerHTML = '';
-			manualPartitioningContainer.innerHTML = '';
-			// Instructions for critLoads.
-			const critLoadsParagraph = document.createElement('p');
-			critLoadsParagraph.textContent = 'Please select all critical loads:';
-			critLoadsContainer.appendChild(critLoadsParagraph);
-			// Hide manualPartitioningContainer.
-			manualPartitioningContainer.style.display = 'none';
-			// Create a form to house checkboxes.
-			const criticalLoadsSelect = document.createElement('form');
-			criticalLoadsSelect.id = 'criticalLoadsSelect';
-			criticalLoadsSelect.classList.add('chunk');
-			critLoadsContainer.appendChild(createSelectAllCriticalLoadsButton(criticalLoadsSelect));
-			critLoadsContainer.appendChild(criticalLoadsSelect);
-			// Create a div to house load assignment dropdown menus.
-			const loadAssignmentContainer = document.createElement('div');
-			loadAssignmentContainer.id = 'loadAssignmentContainer';
-			manualPartitioningContainer.appendChild(loadAssignmentContainer);
-			// Create checkboxes and labels for each load.
-			for (let i = 0; i < loads.length; i++) {
-				const checkbox = document.createElement('input');
-				checkbox.type = 'checkbox';
-				if (responseJson.critical_loads.includes(loads[i])) {
-					checkbox.checked = true;
-				}
-				const label = document.createElement('label');
-				label.style.display = 'inline-block';
-				label.style.paddingRight = '5px';
-				label.appendChild(checkbox);
-				label.appendChild(document.createTextNode(loads[i]));
-				criticalLoadsSelect.appendChild(label);
-			}
-			// Handle case where there are no loads.
-			if (loads.length === 0) {
-				const noLoadsMessage1 = document.createElement('p');
-				noLoadsMessage1.textContent = 'No loads to select from.';
-				criticalLoadsSelect.appendChild(noLoadsMessage1);
-
-				const noLoadsMessage2 = document.createElement('p');
-				noLoadsMessage2.textContent = 'No loads to assign to microgrids.';
-				manualPartitioningContainer.appendChild(noLoadsMessage2);
-			}
-			// Make directory uneditable.
-			const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
-			if (modelDirInput) {
-				modelDirInput.readOnly = true;
-			}
+			acceptCircuit(responseJson, true);
+			window.outageLocationInputView.setValue((in_data.FAULTED_LINES ?? []).join(','));
 		} catch (error) {
-			alert(error);
+			showProblem(error, '#circuitPostCreation');
 		}
 	}
 
@@ -1052,7 +1005,7 @@
 			}
 		} catch (error) {
 			document.body.style.cursor = 'default';
-			alert(error);
+			showProblem(error, '#oldPartitionDiv');
 		}
 		const partitionButtonContainer = document.createElement('div');
 		const partitionButton = document.createElement('button');
@@ -1116,7 +1069,7 @@
 			value = value.replace(/\s/g, ''); // Remove spaces.
 			mgNameInput.value = value;
 		});
-		partitioningTextInputContainer.append(mgNameLabel, mgNameInput);
+		document.getElementById('partitioningTextInput').append(mgNameLabel, mgNameInput);
 	}
 
 	function makeGenObsExistingInput(idx) {
@@ -1157,7 +1110,7 @@
 		// Manual partitioning dynamic dropdown creation. 
 		document.getElementById('makeManuallyPartitioningContainerButton').addEventListener('click', async function() {
 			if (window.circuitIsSpecified === false) {
-				alert('Please complete step 2.')
+				showProblem('Submit the circuit in Step 2 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)')
 				return
 			}
 			const selectedPartitioningMethod = document.getElementById('partitionMethod').value;
@@ -1165,14 +1118,14 @@
 				// - A closed loop comes back as an error that names the bus where the loop closes
 				const cycleDetected = await has_cycle(); 
 				if (cycleDetected) {
-					alert(cycleDetected);
+					showProblem(cycleDetected, '#partitionMethod');
 					return
 				}
 			}
 			// Manual grouping GUI includes inputs for gen_bus and switch.
 			const numMgs = Number(document.getElementById('mgQuantity').value);
 			if (!Number.isInteger(numMgs) || numMgs < 1 || numMgs > window.loadsList.length) {
-				alert(`Choose a whole number of microgrids between 1 and ${window.loadsList.length}. Each needs at least one load.`);
+				showProblem(`Choose a whole number of microgrids between 1 and ${window.loadsList.length}. Each needs at least one load.`, '#mgQuantity');
 				return;
 			}
 			// - Go starts the assignments anew, so a preview of the old ones goes
@@ -1188,7 +1141,7 @@
 			if (existingPartitioningTextInputContainer) {
 				existingPartitioningTextInputContainer.remove(); // Clear existing #partitioningTextInput if it exists already.
 			}
-			partitioningTextInputContainer = document.createElement('div');
+			const partitioningTextInputContainer = document.createElement('div');
 			partitioningTextInputContainer.id = 'partitioningTextInput';
 			manualPartitioningContainer.prepend(partitioningTextInputContainer);
 			for (let idx = 0; idx < numMgs; idx++) {
@@ -1271,15 +1224,18 @@
 	async function attachPartitionButtonEventHandler() {
 		document.getElementById('previewPartitionsButton').addEventListener('click', async function() {
 			if (window.circuitIsSpecified === false) {
-				alert('Please complete step 2.');
+				showProblem('Submit the circuit in Step 2 first.', 'input[name=circuit]:checked, #wizard:not(:disabled)');
 				return;
 			}
-			// Get critical loads, if any.
 			const critLoads = getTickedCriticalLoads();
+			if (!critLoads.length) {
+				showProblem('Select at least one critical load.', '#criticalLoadsSelect input');
+				return;
+			}
 			// Get partitioning method.
 			const method = document.querySelector('#partitionMethod option:checked').value;
 			if (method === "") {
-				alert('Please ensure you have chosen a partition method.');
+				showProblem('Choose a partitioning method.', '#partitionMethod');
 				return;
 			}
 			// - Load Grouping and Manual send what the user assigned and typed, collected as Run Project collects it. The other methods send the count
@@ -1295,7 +1251,7 @@
 			} else {
 				mgQuantity = document.getElementById('partitionCount').value;
 				if (mgQuantity === '') {
-					alert('Please choose how many microgrids.');
+					showProblem('Choose the number of microgrids.', '#partitionCount');
 					return;
 				}
 			}
@@ -1352,7 +1308,7 @@
 					return;
 				}
 				document.body.style.cursor = 'default';
-				alert(error);
+				showProblem(error, '#previewPartitionsButton');
 			}
 		});
 		// - A preview shows the microgrids of one count of microgrids, so it is forgotten when another count is picked
@@ -1540,7 +1496,7 @@
 	}
 
 	/** Collect what the user assigned and typed for Load Grouping or Manual, as the PARTITION_PARAMS that Preview and Run Project post, so that a
-	 *  run gets the inputs of the preview before it. Alert and return null when they can't be sent, which is when Go wasn't pressed, the count
+	 *  run gets the inputs of the preview before it. Show an inline error and return null when they can't be sent, which is when Go wasn't pressed, the count
 	 *  changed after Go, no load is in a microgrid, a name is invalid or given twice, or a microgrid has no loads.
 	 *
 	 *  @returns {Object|null} the PARTITION_PARAMS, with "pairings", "gen_obs_existing", "gen_bus", "switch" and "mg_name" keyed by microgrid id,
@@ -1549,11 +1505,11 @@
 		// Do not proceed if no partitions are created.
 		const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
 		if (!manualPartitioningContainer || manualPartitioningContainer.offsetParent === null) {
-			alert('Please enter a number of microgrids and press Go.');
+			showProblem('Please enter a number of microgrids and press Go.', '#mgQuantity');
 			return null;
 		}
 		if (Number(document.getElementById('mgQuantity').value) !== Number(manualPartitioningContainer.dataset.quantity)) {
-			alert('The microgrid count changed. Press Go to rebuild the groups, or restore the previous count.');
+			showProblem('The microgrid count changed. Press Go to rebuild the groups, or restore the previous count.', '#mgQuantity');
 			return null;
 		}
 		const PARTITION_PARAMS = {
@@ -1573,7 +1529,7 @@
 		});
 		// Do not proceed if no loads are in microgrids.
 		if (Object.keys(PARTITION_PARAMS.pairings).length === 1 && PARTITION_PARAMS.pairings.None) {
-			alert('At least one load should be placed in a microgrid. Please return to step 3.');
+			showProblem('At least one load should be placed in a microgrid. Please return to step 3.', '.multiSelectToggle');
 			return null;
 		}
 		// Add all text inputs to PARTITION_PARAMS object.
@@ -1586,11 +1542,11 @@
 			if (id.includes('Name')) {
 				const name = val || mgId;
 				if (!/^[a-z0-9-]+$/.test(name)) {
-					alert(`Invalid microgrid name: ${name}. Please use only lowercase alphanumeric characters or dashes.`);
+					showProblem(`Invalid microgrid name: ${name}. Please use only lowercase alphanumeric characters or dashes.`, input);
 					return null;
 				}
 				if (mgNames.has(name)) {
-					alert(`Duplicate microgrid name: ${name}. Please provide unique names.`);
+					showProblem(`Duplicate microgrid name: ${name}. Please provide unique names.`, input);
 					return null;
 				}
 				mgNames.add(name);
@@ -1615,49 +1571,37 @@
 		.map(id => PARTITION_PARAMS.mg_name[id] || id);
 		// If any, block the preview or the run with a clear message
 		if (emptyMgs.length) {
-			alert(`The following microgrids have no loads assigned: ${emptyMgs.join(', ')}. Please assign loads or remove them before running.`);
+			showProblem(`The following microgrids have no loads assigned: ${emptyMgs.join(', ')}. Please assign loads or remove them before running.`, '.multiSelectToggle');
 			return null;
 		}
 		return PARTITION_PARAMS;
 	}
 
 
-	function highlightIncorrectFields(form) {
-		var inputs = form.querySelectorAll("input");
-		for (var i = 0; i < inputs.length; i++) {
-			var input = inputs[i];
-			if (!input.checkValidity()) {
-				input.style.border = "1px solid red";
-			}
-		}
-	}
-
-	/** Submit everything. */
 	async function submitEverything() {
-		// Do not proceed if no circuit is specified.
-		if (window.filename === '' || !window.circuitVersion) {
-			alert('Please submit a circuit.')
-			return 
+		if (!validateProject(window.csvLoadParser)) return;
+		if (!window.filename || !window.circuitVersion) {
+			const target = document.getElementById('wizard').checked ? '#circuitCreator .div--singleButtonDiv button'
+				: document.getElementById('upload').checked ? '#upload-file-btn' : '#wizard';
+			showProblem('Upload or submit the circuit in Step 2.', target);
+			return;
 		}
-		// Do not proceed if no loads are specified.
-		const loadCsvElement = document.querySelector('[name="LOAD_CSV"]');
-		const loadCsvNameElement = document.querySelector('[name="LOAD_CSV_NAME"]');
-		if ((!loadCsvElement || !loadCsvElement.value) && (!loadCsvNameElement || !loadCsvNameElement.value)) {
-			alert('Please specify load data.');
+		if (!getTickedCriticalLoads().length) {
+			showProblem('Select at least one critical load.', '#criticalLoadsSelect input');
 			return;
 		}
 		// Do not proceed if no partition method is specified.
 		const partitionMethodValue = document.querySelector("#partitionMethod option:checked").value;
 		const oldPartitionDiv = document.getElementById('oldPartitionDiv');
 		if (partitionMethodValue === '' && (!oldPartitionDiv || oldPartitionDiv.offsetParent === null)) {
-			alert('Please specify a partitioning method.')
+			showProblem('Choose a partitioning method.', '#partitionMethod');
 			return 
 		}
 		// - Do not proceed if the partitions haven't been previewed. Branch, Bottom-Up and Critical Loads make their microgrids at Preview, and the
 		//   page forgets a preview when the critical loads, the method, the count of microgrids or the circuit change after it
 		const methodMakesPreview = METHODS_WITH_COUNTS.includes(partitionMethodValue);
 		if (methodMakesPreview && window.previewedMicrogrids === null) {
-			alert('Please preview your microgrid partitions.');
+			showProblem('Preview the partitions before running.', '#previewPartitionsButton');
 			return;
 		}
 		var form1 = new FormData(document.getElementById("modelInfoForm"));
@@ -1706,7 +1650,7 @@
 		} else if (methodMakesPreview) {
 			PARTITION_PARAMS = window.previewedMicrogrids;
 		} else if ((document.getElementById('circuitPostCreation')) && (selectedPartitioningMethod == '')) {
-			PARTITION_PARAMS = {{ in_data.MICROGRIDS | tojson }};
+			PARTITION_PARAMS = in_data.MICROGRIDS;
 		}
 		form1.append('PARTITION_PARAMS',JSON.stringify(PARTITION_PARAMS));
 		// - Append mgQuantity, the count of microgrids of the preview. Load Grouping and Manual have no count of their own to send
@@ -1718,7 +1662,7 @@
 		form1.append('mgParameterOverrides', JSON.stringify(mgParameterOverrides));
 
 		// - Append data to get single phase load count and three phase load count per load
-		const existingJsCircuitModel = {{ in_data.get("jsCircuitModel", "") | tojson }};
+		const existingJsCircuitModel = in_data.jsCircuitModel ?? '';
 		if (window.circuitModel.getElements().length > 0) {
 			// Hourly profiles already travel in the CSV. Leave the editor intact if the server rejects this run.
 			form1.append('jsCircuitModel', JSON.stringify(window.circuitModel.getElements().map(e =>
@@ -1742,29 +1686,13 @@
 			form1.append('longitude', document.getElementById('longitude').value);
 		}
 
-		// Show loading indicator.
 		document.getElementById('loading-background').style.display = 'block';
 		document.getElementById('loading-indicator').style.display = 'block';
-		const modelDir = document.querySelector('input[name="MODEL_DIR"]').value;
-		try {
-			const response = await fetch('/run', {
-				method: 'POST',
-				body: form1
-			});
-			if (response.redirected) {
-				setTimeout(function () {
-					window.location.href = `/load/${modelDir}`;
-				}, 5000); // Delay relocation so files are created first.
-			} else if (!response.ok) {
-				const responseJson = await response.json();
-				throw new Error(responseJson.message);
-			}
-		} catch (error) {
-			// Hide loading indicator if server fails.
-			document.getElementById('loading-background').style.display = 'none';
-			document.getElementById('loading-indicator').style.display = 'none';
-			alert(error);
-		}
+		const response = await fetch('/run', {method: 'POST', body: form1, headers: {Accept: 'application/json'}});
+		const destination = await runDestination(response, form1.get('MODEL_DIR'));
+		window.location.assign(destination);
+		finishDraft();
+		return true;
 	}
 
 	window.circuitIsSpecified = false;
@@ -1915,22 +1843,11 @@
 		document.getElementById('DESCRIPTION').addEventListener('input', limitTextareaCharacters);
 		
 		// Enable technology toggling.
-		toggleDivVisibility('solar', 'solarDiv');
-		toggleDivVisibility('battery', 'batteryDiv');
-		toggleDivVisibility('fossil', 'fossilDiv');
-		toggleDivVisibility('wind', 'windDiv');
-		document.getElementById('solar').addEventListener('change', function() {
-			toggleDivVisibility('solar', 'solarDiv');
-		});
-		document.getElementById('battery').addEventListener('change', function() {
-			toggleDivVisibility('battery', 'batteryDiv');
-		});
-		document.getElementById('fossil').addEventListener('change', function() {
-			toggleDivVisibility('fossil', 'fossilDiv');
-		});
-		document.getElementById('wind').addEventListener('change', function() {
-			toggleDivVisibility('wind', 'windDiv');
-		});
+		for (const id of ['solar', 'battery', 'fossil', 'wind']) {
+			const toggle = () => toggleDivVisibility(id, id + 'Div');
+			toggle();
+			document.getElementById(id).addEventListener('change', toggle);
+		}
 
 		// Enable circuit definition method choice.
 		document.querySelectorAll('div.desc').forEach(function(desc) {
@@ -2010,12 +1927,10 @@
 			const MODEL_DIR = document.getElementsByName('MODEL_DIR')[0].value;
 			window.onEditFlow = true;
 			// Get allDataInputs.json params from Jinja as variables in the script.
-			const inData = {{ in_data | tojson }};
-			const CRITICAL_LOADS = inData['CRITICAL_LOADS'];
-			const MICROGRIDS = inData['MICROGRIDS'];
+			const {CRITICAL_LOADS, MICROGRIDS} = in_data;
 			// Stash saved wizard elements so the post-circuitModel-init block (below) can load them.
-			window.editFlowJsCircuitModel = (Array.isArray(inData['jsCircuitModel']) && inData['jsCircuitModel'].length > 0)
-				? inData['jsCircuitModel']
+			window.editFlowJsCircuitModel = (Array.isArray(in_data['jsCircuitModel']) && in_data['jsCircuitModel'].length > 0)
+				? in_data['jsCircuitModel']
 				: null;
 			if (window.editFlowJsCircuitModel) {
 				// Wizard circuit: pre-select the wizard radio and load the saved elements into
@@ -2039,21 +1954,24 @@
 			// Load the existing loads.csv into the wizard's CSV parser so the "add load" dropdown is populated,
 			// whether the circuit was originally built with the wizard or uploaded (e.g. if the user later
 			// removes an uploaded circuit and switches to "Build circuit manually").
-			const loadFile = inData.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
+			const loadFile = in_data.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
 			fetch(`/rfile/${MODEL_DIR}/${loadFile}`)
-				.then(response => response.blob())
+				.then(response => {
+					if (!response.ok) throw Error('Could not load the saved meter file. Retry or replace the CSV.');
+					return response.blob();
+				})
 				.then(blob => {
 					if (document.querySelector('[name="LOAD_CSV_NAME"]')) {
 						return window.csvLoadParser.parseCsv(new File([blob], 'loads.csv', { type: 'text/csv' }));
 					}
 				})
-				.catch(error => alert(error));
+				.catch(error => showProblem(error, '[name=LOAD_CSV_NAME]'));
 			// Also populate critical load selection div.
 			getLoadsFromExistingFile(MODEL_DIR, CRITICAL_LOADS);
 			// Also populate partitioning preview div from original run.
 			showOldPartitions(MODEL_DIR, MICROGRIDS, CRITICAL_LOADS);
 			// - The notes of the project's importWarning.txt, as they were shown after its upload
-			showImportNotes(inData.import_notes ?? []);
+			showImportNotes(in_data.import_notes ?? []);
 		}
 
 		// Add tooltip handler to partitioning dropdown.
@@ -2071,16 +1989,10 @@
 		// Upload DSS circuit. Get loads.
 		document.getElementById('upload-file-btn').addEventListener('click', async function() {
 			const modelDir = document.querySelector('input[name="MODEL_DIR"]').value;
-			// Do not proceed if model has no name.
-			if (modelDir === '') {
-				alert('Please specify a project name.')
-				return 
-			}
-			// Do not proceed if input contains capital letters.
-			const pattern = new RegExp('[A-Z]');
-			if (pattern.test(modelDir)) {
-				alert('Project names must be entirely lowercase. Please return to Step 1 and provide Project Name with lowercase input.')
-				return
+			if (!validProjectName()) return;
+			if (!document.querySelector('[name=BASE_DSS_NAME]')?.files?.length) {
+				showProblem('Choose a .dss or .zip file to upload.', '[name=BASE_DSS_NAME]');
+				return;
 			}
 			const formElement = document.getElementById('upload-file');
 			const formData = new FormData(formElement);
@@ -2100,117 +2012,55 @@
 				if (!response.ok) {
 					throw new Error(responseJson.message);
 				}
-				// Enable partition selector.
-				document.getElementById('previewPartitionsButton').disabled = false;
-				document.getElementById('partitionMethod').disabled = false;
-				window.circuitIsSpecified = true;
-				window.circuitVersion = responseJson.circuit_version;
-				const loads = responseJson.loads;
-				window.loadsList = loads;
-				// - List the new circuit's suggested outage locations. This also puts the dropdown on "None (no outage simulation)"
-				window.outageLocationInputView.setOptions(responseJson.outage_locations);
-				// Clear critLoads.
-				const critLoadsContainer = document.getElementById('critLoads');
-				critLoadsContainer.innerHTML = '';
-				// Instructions for critLoads.
-				const critLoadsParagraph = document.createElement('p');
-				critLoadsParagraph.textContent = 'Please select all critical loads:';
-				critLoadsContainer.appendChild(critLoadsParagraph);
-				// Clear previous content and add loads to manualpartitioningcontainer (shown if user chooses manual partitioning).
-				const manualPartitioningContainer = document.getElementById('manualPartitioningContainer');
-				manualPartitioningContainer.innerHTML = '';
-				manualPartitioningContainer.style.display = 'none';
-				// Form element for checkboxes.
-				const criticalLoadsSelect = document.createElement('form');
-				criticalLoadsSelect.id = 'criticalLoadsSelect';
-				criticalLoadsSelect.classList.add('chunk');
-				critLoadsContainer.appendChild(createSelectAllCriticalLoadsButton(criticalLoadsSelect));
-				critLoadsContainer.appendChild(criticalLoadsSelect);
-				// Create a div to house load assignment dropdown menus.
-				const loadAssignmentContainer = document.createElement('div');
-				loadAssignmentContainer.id = 'loadAssignmentContainer';
-				manualPartitioningContainer.appendChild(loadAssignmentContainer);
-				// Create checkboxes and labels for each load.
-				for (let i = 0; i < loads.length; i++) {
-					const label = document.createElement('label');
-					label.style.display = 'inline-block';
-					label.style.paddingRight = '5px';
-					const checkbox = document.createElement('input');
-					checkbox.type = 'checkbox';
-					label.appendChild(checkbox);
-					label.appendChild(document.createTextNode(loads[i]));
-					criticalLoadsSelect.appendChild(label);
-				}
-				// Handle the case where there are no loads.
-				if (loads.length === 0) {
-					const noLoadsMessage1 = document.createElement('p');
-					noLoadsMessage1.textContent = 'No loads to select from.';
-					criticalLoadsSelect.appendChild(noLoadsMessage1);
-
-					const noLoadsMessage2 = document.createElement('p');
-					noLoadsMessage2.textContent = 'No loads to assign to microgrids.';
-					manualPartitioningContainer.appendChild(noLoadsMessage2);
-				}
-				window.filename = responseJson.filename; // Set filename.
+				acceptCircuit(responseJson);
 				showImportNotes(responseJson.import_notes);
-				const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
-				if (modelDirInput) {
-					modelDirInput.readOnly = true; // Make the directory input uneditable.
-				}
-				document.getElementById('partitionMethod').dispatchEvent(new Event('change')); // Manually trigger dropdown select menu change to potentially refresh partition method descriptions (manual partitioning description differs dependent on wizard vs upload).
 			} catch (error) {
-				alert(error);
+				showProblem(error, '[name=BASE_DSS_NAME]');
 			}
 		});
 
-		// Show/hide optional inputs.
-		document.querySelectorAll('.toggle').forEach(toggle => {
-			toggle.addEventListener('click', function() {
-				if (this.classList.contains('show')) {
-					// Replace the text
-					this.textContent = 'Show fewer inputs';
-					// Replace the icon
-					const icon = this.previousElementSibling;
-					if (icon && icon.tagName.toLowerCase() === 'i') {
-						icon.classList.remove('fa-plus-square');
-						icon.classList.add('fa-minus-square');
-					}
-					this.classList.remove('show');
-					this.classList.add('hide');
-				} else {
-					// Replace the text
-					this.textContent = 'Advanced inputs';
-					// Replace the icon
-					const icon = this.previousElementSibling;
-					if (icon && icon.tagName.toLowerCase() === 'i') {
-						icon.classList.remove('fa-minus-square');
-						icon.classList.add('fa-plus-square');
-					}
-					this.classList.remove('hide');
-					this.classList.add('show');
-				}
-				const nextDiv = this.nextElementSibling;
-				if (nextDiv && nextDiv.tagName.toLowerCase() === 'div') {
-					slideToggle(nextDiv, 500);
-				}
+		// Show/hide optional inputs, including during inline validation.
+		for (const toggle of document.querySelectorAll('a.toggle')) {
+			toggle.setAttribute('aria-expanded', 'false');
+			toggle.addEventListener('click', event => {
+				event.preventDefault();
+				const open = toggle.classList.contains('show');
+				toggle.textContent = open ? 'Show fewer inputs' : 'Advanced inputs';
+				toggle.setAttribute('aria-expanded', String(open));
+				toggle.classList.toggle('show', !open);
+				toggle.classList.toggle('hide', open);
+				const icon = toggle.previousElementSibling;
+				icon.classList.toggle('fa-plus-square', !open);
+				icon.classList.toggle('fa-minus-square', open);
+				if (open) slideDown(toggle.nextElementSibling);
+				else slideUp(toggle.nextElementSibling);
 			});
-		});
+		}
 
-		// Validate forms.
-		document.getElementById('submitEverything').addEventListener('click', function() {
-			if (document.getElementsByClassName('caution').length > 0) {
-				alert('Please correct any erroneous inputs with a highlighted error message before submitting your data.');
-			} else {
-				submitEverything();
+		{% if not iframe_mode %}
+		watchSteps();
+		finishDraft = watchDraft(in_data.CREATION_DATE);
+		const run = document.getElementById('submitEverything');
+		function enableRun() {
+			run.disabled = false;
+			document.getElementById('loading-background').style.display = 'none';
+			document.getElementById('loading-indicator').style.display = 'none';
+		}
+		enableRun();
+		window.addEventListener('pageshow', enableRun);
+		document.getElementById('project-starting').remove();
+		run.addEventListener('click', async () => {
+			run.disabled = true;
+			try {
+				if (await submitEverything()) return; // Keep Run disabled during navigation.
+				enableRun();
+			} catch (error) {
+				enableRun();
+				showProblem(error, run);
 			}
 		});
+		{% endif %}
 	});
-	</script>
-	<script type='module'>
-	import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView } from '/static/js/components/circuitBuilder/circuitBuilder.js';
-	import { REoptParametersModel, REoptParameters, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from '/static/js/components/reoptParameters/model.js';
-	import { REoptParametersController } from '/static/js/components/reoptParameters/controller.js';
-	import { REoptParametersView, REoptInputView } from '/static/js/components/reoptParameters/view.js';
 
 	// - CircuitBuilder
 	window.CircuitElement = CircuitElement;
@@ -2266,17 +2116,7 @@
 	document.getElementById('reoptParametersMVC').replaceChildren(reoptParametersView.modal.divElement);
 
 	window.createReoptParametersMVC = function(MG_MINES) {
-		// - Remove event listener from previous model if it exists
-		if (window.reoptParametersModel === undefined) {
-			// - If "Remove File" is clicked, then microgrid parameter overrides should be cleared. Don't delete or replace the model, just clear it
-			const btn = document.getElementById('remove-circuit-button');
-			if (btn !== null) {
-				btn.addEventListener('click', function() {
-					reoptParametersModel.reset();
-					reoptParametersView.renderContent();
-				});
-			}
-		}
+		// Initialize per-island overrides after loading a partition.
 		reoptParametersModel.reset()
 		for (const [mgName, mg] of Object.entries(MG_MINES)) {
 			reoptParametersModel.addReoptParametersInstance(mgName);
@@ -2455,7 +2295,6 @@
 	{% endif %}
 
 	// - Load Profile Validation
-	const loadProfileCsvLoadParser = new CsvLoadParser();
 	// - Create an observer for the circuit builder's csvLoadParser to sync meter names
 	class LoadProfileValidator {
 		handleParsedCsv() {
@@ -2489,44 +2328,6 @@
 		});
 	}
 
-	// - Override submitEverything to add validation
-	const originalSubmitEverything = submitEverything;
-	submitEverything = async function() {
-		if (urdbResponseSwitch.value === 'true' && !urdbResponseTextArea.value.trim()) {
-			alert('Paste the custom URDB rate or select No to use the energy and demand charges.');
-			return;
-		}
-		// Validate MODEL_DIR: must match backend pattern (lowercase letters, digits, hyphens only)
-		const modelDirInput = document.querySelector('input[name="MODEL_DIR"]');
-		if (modelDirInput) {
-			const modelDir = modelDirInput.value;
-			if (!/^[a-z0-9-]+$/.test(modelDir)) {
-				alert('Project name may only contain lowercase letters (a-z), digits (0-9), and hyphens ("-"). Underscores, spaces, and other special characters are not allowed.\n\nExample: "my-project-1" is valid. "my_project" is not.');
-				return;
-			}
-		}
-		// Validate LOAD_GROWTH_SPECIFIC
-		const growthSpecificTextarea = document.querySelector('[name="LOAD_GROWTH_SPECIFIC"]');
-		if (growthSpecificTextarea && growthSpecificTextarea.value.trim()) {
-			try {
-				const growthSpecific = JSON.parse(growthSpecificTextarea.value);
-				const loads = window.csvLoadParser.getLoads();
-				const validMeterNames = new Set(loads.map(load => load.getProperty('name')));
-				for (const meter in growthSpecific) {
-					if (!validMeterNames.has(meter)) {
-						alert(`Invalid meter name "${meter}" in Specific Load Growth. Please select from available loads.`);
-						return;
-					}
-				}
-			} catch (e) {
-				alert('Invalid JSON in Specific Load Growth. Please check the format.');
-				return;
-			}
-		}
-
-		// Call original submitEverything
-		await originalSubmitEverything();
-	};
 	</script>
 </body>
 </html>

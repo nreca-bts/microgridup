@@ -225,7 +225,7 @@ def _saved_form(directory, target=None):
 def list_projects():
 	projects, project_timestamps, project_descriptions = [], {}, {}
 	for folder in Path(microgridup.PROJ_DIR).iterdir():
-		if folder.name.startswith('.copy-') or not folder.is_dir():
+		if folder.name.startswith('.') or not folder.is_dir():
 			continue
 		projects.append(folder.name)
 		data = _saved_inputs(folder)
@@ -237,6 +237,13 @@ def list_projects():
 			except (TypeError, ValueError):
 				continue
 	return projects, project_timestamps, project_descriptions
+
+
+@app.route('/project_statuses')
+def project_statuses():
+	'''Read all project markers without loading the project data again.'''
+	return jsonify({folder.name: {'status': _project_status(folder)} for folder in Path(microgridup.PROJ_DIR).iterdir()
+		if not folder.name.startswith('.') and folder.is_dir()})
 
 
 @app.route('/')
@@ -1268,9 +1275,12 @@ def run():
 	except Exception:
 		lock.truncate(0)
 		raise
-	# Redirect to home after waiting a little for the file creation to happen.
-	time.sleep(5)
-	return redirect(f'/load/{model_name}')
+	# The project lock covers startup, even before the worker writes its first file.
+	# A fetch caller navigates once instead of loading the redirect target twice.
+	location = url_for('load', project=model_name)
+	if request.accept_mimetypes.best == 'application/json':
+		return jsonify(url=location), 202
+	return redirect(location)
 
 def _additional_profile(directory, model_name, request):
 	'''A new upload supersedes a saved profile. Only reuse it if the edit form requests it.'''

@@ -146,8 +146,7 @@ def main(data, invalidate_cache=True, open_results=False):
 			if inputs[key]:
 				_copy_files_from_uploads_into_model_dir(immutable_data[key], inputs[key], logger)
 		# - Check the inputs before anything runs. An error crashes the run, warnings are passed on to the user
-		microgridup_validation.raise_for_invalid_inputs(immutable_data)
-		for warning in microgridup_validation.get_input_warnings(immutable_data):
+		for warning in microgridup_validation.raise_for_invalid_inputs(immutable_data, include_warnings=True):
 			_warn_user(warning, logger)
 		# Apply load growth to the loads.csv file
 		microgridup_design.apply_load_growth(immutable_data, logger)
