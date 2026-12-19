@@ -121,3 +121,87 @@ def warnings_by_priority(text):
 		return 3 if kind == 'Note' else 2
 
 	return dict(sorted(items.items(), key=priority))
+
+
+def _hosting_explanation():
+	"""Use only measured buses. Unavailable results tell us nothing about headroom."""
+	try:
+		data = json.loads(Path('hosting_capacity/allOutputData.json').read_text())
+	except (OSError, ValueError):
+		return
+	rows = data.get('modelBasedHCResults') if isinstance(data, dict) else None
+	if not isinstance(rows, list):
+		return
+	known = [r for r in rows if isinstance(r, dict) and type(r.get('max_kw')) in (int, float)
+		and math.isfinite(r['max_kw']) and r['max_kw'] >= 0]
+	zero = [r for r in known if r['max_kw'] == 0]
+	if not zero:
+		return
+	thermal = sum(r.get('thermally_limited') is True for r in zero)
+	voltage = sum(r.get('voltage_limited') is True for r in zero)
+	text = f'The snapshot found no additional headroom at {len(zero)} of {len(known)} buses with results.'
+	if thermal or voltage:
+		text += f' Thermal limits were flagged at {thermal} and voltage limits at {voltage} of those buses.'
+	return text + ' Check existing feeder violations before interpreting this as a limit on a proposed design.'
+
+
+def _generation_explanation(inputs, name, metrics):
+	technologies = [('Solar', 'solar', 'solarMax'), ('Wind', 'wind', 'windMax'),
+		('Fossil Generation', 'fossil', 'dieselMax')]
+	if any(metrics.get(f'New {label} (kW)') != 0 for label, _, _ in technologies):
+		return
+	settings = dict(inputs.get('REOPT_INPUTS', {}))
+	overrides = inputs['MICROGRIDS'][name].get('parameter_overrides') or {}
+	settings.update(overrides.get('reopt_inputs') or {})
+	excluded = [label.lower() for label, flag, limit in technologies
+		if settings.get(flag) is False or settings.get(limit) == 0]
+	text = 'The design adds no solar, wind or fossil generation.'
+	if excluded:
+		text += f" Disabled or capped at zero in Inputs — {', '.join(excluded)}."
+	existing = [metrics.get(f'Existing {label} (kW)') for label, _, _ in technologies]
+	if all(isinstance(v, (float, int)) and math.isfinite(v) for v in existing) and sum(existing):
+		text += f' Existing generation totals {sum(existing):,g} kW of nameplate capacity.'
+	if metrics.get('New Battery Power (kW)', 0) > 0:
+		text += f" The design adds {metrics['New Battery Power (kW)']:,g} kW of battery power."
+	return text
+
+
+def explain_results(inputs, summary, service, upgrades):
+	"""Explain observable differences only. Never infer solver motives or add island NPVs."""
+	notes = []
+	hosting = _hosting_explanation()
+	if hosting:
+		notes.append(('Zero hosting capacity', hosting, 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'))
+	# Summary includes a final portfolio column. Only the preceding columns are island designs.
+	for i, name in enumerate(summary['Microgrid Name'][:-1]):
+		metrics = {key: values[i] for key, values in summary.items()}
+		generation = _generation_explanation(inputs, name, metrics)
+		if generation:
+			notes.append((f'{name} generation', generation, 'Equipment', '#island-results'))
+		npv = metrics.get('Net Present Value ($)')
+		if npv is None or not math.isfinite(npv) or npv >= 0:
+			continue
+		text = f'The project falls ${-npv:,.0f} short of break-even in present dollars.'
+		costs = [row[-1] for row in upgrades if row[0] == name]
+		if costs and all(isinstance(c, (int, float)) and math.isfinite(c) for c in costs):
+			added = math.fsum(costs)
+			before = npv + added
+			text += (f' Before ${added:,.0f} of design, controls and distribution upgrades, '
+				f"the NPV was {'−' if before < 0 else ''}${abs(before):,.0f}.")
+			notes.append((f'{name} negative NPV', text, 'Upgrade costs', '#upgrades'))
+		else:
+			notes.append((f'{name} negative NPV', text, 'Island results', '#island-results'))
+	islands = service[:len(inputs['MICROGRIDS'])]
+	known = [r for r in islands if r.get('count') is not None and r['count'] < 8760]
+	if known:
+		weakest = min(known, key=lambda r: r['count'])
+		missed = 8760 - weakest['count']
+		text = (f"{weakest['name']} missed its {weakest['target']}-hour target for {missed:,} starts. "
+			'The sizing outage covers one window. Load, renewable output and available stored energy can differ at other starts.')
+		if len(islands) > 1 and len(service) > len(islands):
+			joint = service[len(islands)].get('count')
+			if joint is not None and joint < weakest['count']:
+				text += (f" Other islands missed {weakest['count'] - joint:,} additional starts "
+					f"when {weakest['name']} met its target.")
+		notes.append(('Outage timing', text, 'Coverage', '#coverage'))
+	return notes

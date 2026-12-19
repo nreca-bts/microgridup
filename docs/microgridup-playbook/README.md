@@ -452,6 +452,12 @@ From the Home screen you can:
 - View the output of an existing project by clicking its title. See
   [Outputs](#outputs) for more information.
 
+- Choose **Compare projects** when two or more projects have finished.
+  Pick a baseline and an alternative, then click **Compare**. The change
+  column subtracts the baseline from the alternative. Check any differences
+  in loads, fuel, targets and other assumptions before attributing a change
+  to the design. Both reports stay intact and no models run.
+
 - Duplicate, edit, or delete an existing project.
 
 To rename a project, open **Edit**, change **Project Name** and click
@@ -664,6 +670,10 @@ to add the saved profile to those readings.
 
 The Overview tab provides results of the full design with the following
 outputs:
+
+- Open **What drove these results?** to inspect zero hosting capacity,
+  no new generation, negative NPV or missed outage targets when present.
+  Use **Refresh report** on Home to update an older Overview from saved results.
 
 - Financial Summary shows capital costs and net present value (NPV) for
   each island. Each REopt run uses the island's assigned meters for normal

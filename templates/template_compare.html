@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>MicrogridUP &raquo; Compare projects</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/projects.css">
+    <style>
+        nav { padding: 0 var(--gutter); gap: .75rem; color: white; }
+        #container { max-width: 65rem; }
+        h1 { font-size: 1.4rem; margin: 0; }
+        p, li { overflow-wrap: anywhere; }
+        .note { border-left: 3px solid #a76610; background: #fff1d4; padding: .65rem .85rem; }
+        main a, summary { color: var(--green); }
+        summary { cursor: pointer; overflow-wrap: anywhere; }
+        details { margin-top: .75rem; }
+        table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+        th, td { padding: .4rem .5rem; text-align: right; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+        tr > :first-child { width: 36%; text-align: left; }
+        tbody th { font-weight: normal; }
+        thead, tbody tr:hover { background: #edf6f1; }
+        @media (max-width: 610px) {
+            table { font-size: .85rem; }
+            td, th { padding: .35rem .15rem; }
+            tr > :first-child { width: 28%; }
+        }
+        @media (max-width: 410px) {
+            tr { display: grid; grid-template-columns: repeat(3, 1fr); }
+            tr > :first-child { grid-column: 1 / -1; width: auto; border: 0; font-weight: bold; padding-bottom: 0; }
+            thead tr > :first-child { position: absolute; clip-path: inset(100%); }
+        }
+        @media print {
+            header { display: none; }
+            header + main, #container { padding: 0; }
+        }
+    </style>
+</head>
+<body>
+    <header><nav class="js-nav--topNav"><a href="/">MicrogridUP &raquo; Home</a></nav></header>
+    <main>
+        <div id="container">
+            <h1>Compare projects</h1>
+            {% if problem %}
+            <p role="alert">{{ problem }}</p>
+            <a href="/">Return to Home</a>
+            {% else %}
+            <p>Change is the alternative minus the baseline. Open either project for the full report.</p>
+            {% if different %}
+            <p class="note"><strong>Check the assumptions.</strong> The saved studies differ or lack information about {{ different | join(', ') }}.</p>
+            {% endif %}
+            <table aria-label="Saved project results">
+                <thead>
+                    <tr>
+                        <th scope="col">Measure</th>
+                        {% for study in studies %}
+                        <th scope="col">{{ 'Baseline' if loop.first else 'Alternative' }}<br><a href="{{ url_for('load', project=study.name) }}">{{ study.name }}</a></th>
+                        {% endfor %}
+                        <th scope="col">Change</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for label, a, b, change in rows %}
+                    <tr><th scope="row">{{ label }}</th><td>{{ a }}</td><td>{{ b }}</td><td>{{ change }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            <p>Each start counts only if all islands meet their own outage target at that same hour. Hourly replay does not establish electrical feasibility.
+               A dash means unavailable or inapplicable. A shared-meter NPV requires a joint dispatch and is omitted for multi-island designs.</p>
+            {% for study in studies %}
+            <details>
+                <summary>{{ study.name }} · Electrical warnings in the saved report ({{ study.electrical | length }})</summary>
+                {% if study.electrical %}
+                <ul>{% for message in study.electrical %}<li>{{ message }}</li>{% endfor %}</ul>
+                {% else %}
+                <p>No electrical warnings were recorded. Check simulation coverage in the full report.</p>
+                {% endif %}
+            </details>
+            {% endfor %}
+            {% endif %}
+        </div>
+    </main>
+</body>
+</html>

@@ -1,4 +1,5 @@
 import calendar
+import csv
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
 import math
 from hashlib import sha256
@@ -486,6 +487,30 @@ def project_statuses():
 def home():
 	projects, project_timestamps, project_descriptions = list_projects()
 	return render_template('template_home.html', projects=projects, project_timestamps=project_timestamps, project_descriptions=project_descriptions)
+
+@app.get('/compare')
+def compare_projects():
+	from microgridup_compare import compare
+	names = [request.args.get(key, '') for key in ('baseline', 'alternative')]
+
+	def problem(message, status=409):
+		return render_template('template_compare.html', problem=message), status
+
+	if names[0] == names[1] or any(not re.fullmatch('[a-z0-9-]+', name) for name in names):
+		return problem('Choose two different finished projects.', 400)
+	paths = [Path(microgridup.PROJ_DIR, name) for name in names]
+	if any(path.is_symlink() or _project_status(path) != 'complete' for path in paths):
+		return problem('Both projects must have finished. Check the latest status on Home.')
+	revisions = [_input_revision(path) for path in paths]
+	try:
+		results = compare(paths, [_saved_inputs(path) for path in paths])
+	except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, csv.Error):
+		return problem('A saved study has incomplete or inconsistent results. Open each report to review the saved files.')
+	if any(not version or _input_revision(path) != version or _project_status(path) != 'complete'
+			for path, version in zip(paths, revisions)):
+		return problem('A project changed while the comparison loaded. Choose the projects again.')
+	return render_template('template_compare.html', **results)
+
 
 @app.route('/healthcheck')
 def healthcheck():

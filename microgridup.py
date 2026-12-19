@@ -251,6 +251,7 @@ def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_avai
 	over = over_template.render(
 		chart_html=chart_html,
 		headline=microgridup_study.headline(inputs, stats, service),
+		explanations=microgridup_study.explain_results(inputs, stats, service, add_cost_rows),
 		study=microgridup_study.details(inputs, names_and_folders),
 		warnings=microgridup_study.warnings_by_priority(warnings),
 		service=service,

@@ -50,6 +50,17 @@
             {% endif %}
         </section>
         {% endif %}
+        {% if explanations %}
+        <details class="footnote" id="result-explanations">
+            <summary>What drove these results?</summary>
+            <ul>
+            {% for topic, explanation, label, target in explanations %}
+                <li><strong>{{ topic | e }}.</strong> {{ explanation | e }}
+                    <a href="{{ target | e }}"{% if not target.startswith('#') %} data-report="{{ label | e }}" target="_blank" rel="noopener"{% endif %}>{{ label | e }}</a></li>
+            {% endfor %}
+            </ul>
+        </details>
+        {% endif %}
         {% if service %}
         <section id="coverage">
             <h3>Critical load coverage</h3>
