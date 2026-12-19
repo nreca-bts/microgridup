@@ -65,6 +65,14 @@ class OutageErrorTests(unittest.TestCase):
 		self.assertNotIn('baseline', message)
 		self.assertNotIn('ran out of time', message)
 
+	def test_no_incumbent_names_the_case_and_keeps_the_outage_window(self):
+		for case in ('proposed design', 'existing system'):
+			message = self.failure(['REoptSolver', [f'REopt reached the time limit without a feasible solution for the {case}.']])
+			self.assertIn('without a feasible solution for the ' + case, message)
+			self.assertIn('Maximum REopt Run-time', message)
+			self.assertEqual(design.solver_issue(message), 'timeout')
+			self.assertIsNone(design._accepted_outage_start(str(self.folder)))
+
 	def test_screen_uses_total_storage_limits_and_additive_generation_limits(self):
 		screen = microgridup._get_outage_feasibility_diagnostics(str(self.folder))
 		self.assertEqual(screen['firm_power_cap_kw'], 16)

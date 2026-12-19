@@ -132,7 +132,7 @@ function initializeValidation(in_data) {
             'Maximum REopt Run-time (seconds)',
             'MicrogridUp:maxRuntimeSeconds',
             'maxRuntimeSeconds',
-            'Please enter a number 30-86400. A greater maximum REopt run-time could result in more precise REopt results. A maximum REopt run-time that is too short could result in an error.',
+            'Allow 30–86,400 seconds per solve. If REopt stops early, MicrogridUP uses a verified feasible design and flags it in the report. More time may reduce cost.',
             86400,
             30));
     validationMg.addReoptParameter(

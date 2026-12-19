@@ -86,6 +86,19 @@ class StudyDetailsTests(unittest.TestCase):
 		self.assertIn('<summary>Study details</summary>', page)
 		self.assertIn('Design warnings and notes (3)', page)
 
+	def test_early_stop_stays_visible_when_individual_warnings_collapse(self):
+		limited = dict(status='optimal', status_bau='suboptimal', termination_status_bau='NODE_LIMIT')
+		warning, = study.solver_warnings('clinic', limited)
+		self.assertIn('existing-system baseline', warning)
+		hints = study.warnings_by_priority('one\ntwo\nthree\n' + warning)
+		template = Path(__file__).resolve().parents[1] / 'templates/template_overview.html'
+		page = Template(template.read_text()).render(inputs={}, summary={'Microgrid Name': []}, warnings=hints)
+		first, rest = page.split('<details id="more-warnings">')
+		self.assertIn('REopt stopped early', first)
+		self.assertIn('Minimum cost was not proven', first)
+		self.assertIn(warning, rest)
+		self.assertEqual(study.solver_warnings('clinic', dict(status='optimal', status_bau='optimal')), [])
+
 	def test_long_lists_keep_electrical_limits_and_missed_starts_in_view(self):
 		messages = ['Existing equipment', 'Before adding generation, the hosting capacity snapshot shows',
 			'Supporting critical loads across microgrids assumes AMI', 'mg0 falls short for 8 outage starts',

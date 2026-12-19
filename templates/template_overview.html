@@ -23,6 +23,9 @@
         {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list if warnings is string else warnings %}
         <section class="notes" aria-label="Design warnings">
             <h3>Design warnings{% if warnings is mapping and 'Note' in warnings.values() | map(attribute=0) %} and notes{% endif %} ({{ messages | length }})</h3>
+            {% if warnings is mapping and 'Solver' in warnings.values() | map(attribute=0) %}
+            <p><strong>REopt stopped early.</strong> The report uses feasible results. Minimum cost was not proven.</p>
+            {% endif %}
             {% macro warning_list(group) %}
             <ul>
             {% for message in group %}
@@ -142,7 +145,7 @@
             {% if economic_available and economic %}
             <h3>Full site without an outage (mgEconomic)</h3>
             <p>This case uses the project tariff and equipment limits for all meters, including those outside the islands.
-                {% if economic.timed_out %}REopt reached its time limit with a feasible design. A lower-cost design may exist.{% endif %}</p>
+                {{ economic.solver_notes | join(' ') | e }}</p>
             <div class="tableDiv" role="region" aria-label="Full site economics" tabindex="0">
             <table>
                 <thead><tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr></thead>
@@ -234,7 +237,7 @@
         <pre>{{ inputs.DESCRIPTION | e }}</pre>
         {% endif %}
         {% if study %}
-        <details class="footnote">
+        <details class="footnote" id="study-details">
             <summary>Study details</summary>
             {% for label, value in study %}<div><b>{{ label | e }}</b> {{ value | e }}</div>{% endfor %}
         </details>

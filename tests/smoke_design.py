@@ -5,7 +5,7 @@ import numpy as np
 import omf.solvers.reopt_jl as reopt_jl
 import microgridup
 import microgridup_validation
-from microgridup_design import _run
+from microgridup_design import SOLUTION_STOPS, _run
 from tests.smoke_projects import working_directory
 
 
@@ -42,8 +42,8 @@ def _check_lehigh_design(data, mg_name, inputs, results):
 	critical = {name.lower() for name in data['CRITICAL_LOADS']}
 	load = meters[names].sum(axis=1).clip(lower=0)
 	priority = meters[[n for n in names if n in critical]].sum(axis=1).clip(lower=0)
-	# _run validates both full and time-limited solves before this smoke test.
-	assert results['status'] in ('optimal', 'timed-out')
+	# _run validates the solver status and the full dispatch before this smoke test.
+	assert results['status'] in SOLUTION_STOPS
 	np.testing.assert_allclose(inputs['s']['electric_load']['loads_kw'], load)
 	np.testing.assert_allclose(results['ElectricLoad']['load_series_kw'], load)
 	np.testing.assert_allclose(results['ElectricLoad']['critical_load_series_kw'], priority)
