@@ -17,6 +17,7 @@ export function acceptCircuit(data, saved = false) {
     window.circuitIsSpecified = true;
     window.loadsList = data.loads;
     window.circuitServices = data.services;
+    window.circuitInventory = data.inventory;
     window.outageLocationInputView.setOptions(data.outage_locations);
     document.getElementById('MODEL_DIR').readOnly = true;
 
@@ -42,7 +43,7 @@ export function acceptCircuit(data, saved = false) {
         form.append(label);
     }
     const instruction = document.createElement('p');
-    instruction.textContent = data.loads.length ? 'Select all critical loads.' : 'No loads to select from.';
+    instruction.textContent = data.loads.length ? 'Choose the loads that must stay powered.' : 'No loads to select from.';
     document.getElementById('critLoads').replaceChildren(instruction, window.createSelectAllCriticalLoadsButton(form), form);
     if (!saved) {
         window.filename = data.filename;
@@ -272,6 +273,11 @@ function partitionProblem(critical) {
         }
         if (new Set(Object.values(assignments).filter(Boolean)).size !== quantity) {
             return issue('Assign loads to each microgrid', '.multiSelectToggle');
+        }
+        // Only Preview can confirm coverage when a switch adds unassigned downstream loads.
+        if (method === 'loadGrouping' && !window.previewedMicrogrids && manualCoverage(critical, assignments).missing.length) {
+            return issue('Preview to confirm coverage', '#previewPartitionsButton',
+                'Preview the groups to check which critical loads are included behind each switch.');
         }
         const names = new Set();
         for (const input of document.querySelectorAll('#partitioningTextInput input[id$="Name"]')) {

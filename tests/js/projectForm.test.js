@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { captureSettings, restoreSettings, wizardProperties } from '../../static/js/components/projectDraft.js';
+import { captureSettings, overrideDraft, restoreOverrides, restoreSettings, wizardProperties } from '../../static/js/components/projectDraft.js';
 import { fetchProject, projectChecks, runDestination } from '../../static/js/components/projectForm.js';
 
 describe('Next step and run checks', () => {
@@ -69,7 +69,10 @@ describe('Next step and run checks', () => {
         assert.equal(next().target, '.multiSelectToggle');
         assert.match(next().message, /lab/);
         fields.partitionMethod.value = 'loadGrouping';
+        assert.equal(next().target, '#previewPartitionsButton');
+        window.previewedMicrogrids = {mg0: {loads: ['clinic', 'lab']}};
         assert.equal(next(), undefined);
+        window.previewedMicrogrids = null;
         fields.partitionMethod.value = 'manual';
         window.loadAssignmentState.lab = 'mg0';
         assert.equal(next(), undefined);
@@ -103,6 +106,42 @@ describe('Next step and run checks', () => {
 });
 
 describe('Project draft', () => {
+    it('recovers a tank-only edit, false, zero and deliberate removals on the original saved layout', () => {
+        const original = {mg0: {reopt_inputs: {}}, mg1: {reopt_inputs: {fuelAvailable: 1000}}};
+        const changes = {
+            mg0: {reopt_inputs: {fuelAvailable: 9000, solar: false}, singlePhaseRelayCost: 0},
+            mg1: {reopt_inputs: {}}
+        };
+        const draft = {revision: 'saved', ...overrideDraft(original, changes, true, false)};
+        let restored;
+        assert.equal(restoreOverrides(draft, 'saved', true, original, islands => { restored = islands; }), true);
+        assert.deepEqual(restored, {mg0: {parameter_overrides: changes.mg0}, mg1: {parameter_overrides: changes.mg1}});
+        assert.equal(overrideDraft(original, original, true, false).islandEdits, undefined);
+    });
+
+    it('never reuses island IDs on a new layout, stale revision or changed roster', () => {
+        const edits = {mg0: {reopt_inputs: {fuelAvailable: 9000}}};
+        const draft = {revision: 'saved', islandEdits: edits};
+        const apply = () => assert.fail('A stale draft must not modify overrides');
+        assert.equal(restoreOverrides(draft, 'other', true, edits, apply), false);
+        assert.equal(restoreOverrides(draft, 'saved', false, edits, apply), false);
+        assert.equal(restoreOverrides(draft, 'saved', true, {mg1: edits.mg0}, apply), false);
+        assert.deepEqual(overrideDraft({}, edits, false, false), {reviewOverrides: true});
+        assert.deepEqual(overrideDraft({}, {}, false, true), {reviewOverrides: true});
+        assert.deepEqual(overrideDraft({}, {mg0: {reopt_inputs: {}}}, false, false), {reviewOverrides: false});
+    });
+
+    it('rolls back invalid draft values before the editor becomes available', () => {
+        const saved = {mg0: {reopt_inputs: {fuelAvailable: 1000}}};
+        const draft = {revision: 'saved', islandEdits: {mg0: {reopt_inputs: {fuelAvailable: -1}}}};
+        let limit;
+        assert.equal(restoreOverrides(draft, 'saved', true, saved, islands => {
+            limit = islands.mg0.parameter_overrides.reopt_inputs.fuelAvailable;
+            if (limit < 0) throw Error('Invalid tank');
+        }), false);
+        assert.equal(limit, 1000);
+    });
+
     it('round trips typed and unchecked values through validation without file fields', () => {
         const calls = [];
         const record = event => calls.push(event.type);

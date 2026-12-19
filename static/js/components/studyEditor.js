@@ -45,6 +45,27 @@ function overrideLines(overrides) {
     return lines;
 }
 
+// Compare only overridden REopt fields. Local disconnect prices and the split
+// of a shared fuel inventory do not prevent the pooled comparison.
+export function differentSettings(overrides, defaults, site) {
+    const settings = Object.values(overrides).map(item => item.reopt_inputs);
+    if (settings.length < 2) return false;
+    const keys = new Set(settings.flatMap(item => Object.keys(item)));
+    for (const key of keys) {
+        if (site && key === 'fuelAvailable') continue;
+        const values = settings.map(item => {
+            const raw = item[key] ?? defaults.get(key);
+            if (['energyCost', 'demandCost'].includes(key) && (item.urdbResponse ?? defaults.get('urdbResponse'))?.trim()) return '';
+            if (key === 'urdbResponse') {
+                try { return JSON.stringify(JSON.parse(raw)); } catch { return raw?.trim(); }
+            }
+            return String(raw);
+        });
+        if (new Set(values).size > 1) return true;
+    }
+    return false;
+}
+
 function review(fuel, overrides) {
     const additions = ['solar', 'battery', 'fossil', 'wind'].filter(id => field(id).checked)
         .map(id => id === 'fossil' ? 'generator' : id);
@@ -64,6 +85,12 @@ function review(fuel, overrides) {
         value('QSTS_STEPS') + ' hourly interconnection steps · ' + value('maxRuntimeSeconds') + ' s REopt timeout',
         ...overrideLines(overrides)
     ].filter(Boolean);
+    const different = Object.keys(overrides).length > 1 && differentSettings(overrides,
+        new FormData(field('techParamForm')), value('fuelScope') === 'site');
+    const warning = field('comparison-warning');
+    const message = different
+        ? 'Microgrids have different REopt settings. The pooled resilience comparison requires matching assumptions and may be skipped.' : '';
+    if (warning.textContent !== message) warning.textContent = message;
     const output = field('run-summary');
     const text = entries.join('\n');
     if (output.textContent !== text) output.textContent = text;

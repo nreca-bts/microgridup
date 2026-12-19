@@ -561,6 +561,7 @@ assign at least one load to each group.
 - **Manual** uses your explicit assignments. Assign every critical load
   and specify the existing generation for each island.
 - **Load Grouping** includes all loads behind the selected switches.
+  If you leave critical loads unassigned, preview to verify coverage.
 
 For uploaded circuits you can specify the generation bus and isolation
 switch for each group. The wizard chooses these automatically. Preview

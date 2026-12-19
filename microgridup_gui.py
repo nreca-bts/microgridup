@@ -767,9 +767,9 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	_remove_upload_files(dssFilePath)
 	with open(dssFilePath, "w") as outFile:
 		outFile.writelines(dssString)
-	loads = getLoads(dssFilePath)
+	loads, inventory = _circuit_inventory(dssFilePath)
 	if not test_run:
-		return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath),
+		return jsonify(loads=loads, inventory=inventory, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath),
 			filename=dssFilePath, circuit_version=_circuit_version(dssFilePath), services=service_requirements(dssFilePath, elements))
 	else:
 		print(f'Test run of wizard_to_dss() for {model_dir} complete.')
@@ -859,7 +859,7 @@ def uploadDss():
 		clean_path = Path(folder, 'clean', 'circuit.dss')
 		clean_path.parent.mkdir()
 		log_path = _import_upload(upload_path, clean_path, center, folder)
-		loads = getLoads(str(clean_path))
+		loads, inventory = _circuit_inventory(str(clean_path))
 		microgridup_validation.raise_for_circuit_without_loads(loads)
 		# - The sources are checked on the circuit as every partition method sees it, so that the user learns of a load without a source, or of two
 		#   sources that feed the same loads, before Step 3. Whether sources that each feed loads of their own can be partitioned depends on the
@@ -880,7 +880,7 @@ def uploadDss():
 		if center is not None:
 			Path(location).write_text(json.dumps({'latitude': center[0], 'longitude': center[1]}))
 		os.replace(clean_path, dss_path)
-	return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path),
+	return jsonify(loads=loads, inventory=inventory, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path),
 		import_notes=notes, services=services)
 
 
@@ -1029,10 +1029,10 @@ def getLoadsFromExistingFile():
 	request_json = request.get_json()
 	project = _editor_directory(request_json['MODEL_DIR'])
 	path = str(project / 'circuit.dss')
-	loads = getLoads(path)
+	loads, inventory = _circuit_inventory(path)
 	critical = {name.casefold() for name in request_json.get('CRITICAL_LOADS', [])}
 	services = service_requirements(path, _saved_inputs(project).get('jsCircuitModel', ()))
-	return jsonify(loads=loads, services=services, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
+	return jsonify(loads=loads, inventory=inventory, services=services, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
 		critical_loads=[load for load in loads if load.casefold() in critical], circuit_version=_circuit_version(path))
 
 
@@ -1793,10 +1793,21 @@ def nice_pos(G):
 	# return nx.spring_layout(G, iterations=500)
 	return nx.kamada_kawai_layout(G)
 
-def getLoads(path):
-	"""Use the same active loads as partitioning. Edits and switch operations are not new meters."""
+def _circuit_inventory(path):
+	"""Show the same connected loads and equipment used by the partitioner."""
 	omd = dssConvert.evilDssTreeToGldTree(dssConvert.dssToTree(path))
-	return [ob['name'] for ob in microgridup_validation.connected_omd(omd).values() if ob.get('object') == 'load']
+	active = microgridup_validation.connected_omd(omd).values()
+	loads = [ob['name'] for ob in active if ob.get('object') == 'load']
+	assets = [ob['name'] for ob in active if ob.get('object') in ('generator', 'storage')]
+	# This bus locates the circuit on the map. Each solve uses its own generation bus.
+	buses = {ob['name']: ob for ob in active if ob.get('object') == 'bus'}
+	bus = next((ob for ob in buses.values() if microgridup_validation._valid_coordinates(ob)), None)
+	location = {key: bus[key] for key in ('name', 'latitude', 'longitude')} if bus else None
+	return loads, {'assets': assets, 'location': location}
+
+
+def getLoads(path):
+	return _circuit_inventory(path)[0]
 
 
 def _tests():

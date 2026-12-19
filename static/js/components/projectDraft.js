@@ -40,9 +40,48 @@ export function wizardProperties(elements) {
     });
 }
 
+// The edit/retry revision covers both allInputData.json (including all boundaries)
+// and circuit.dss. Only the original saved layout is eligible. A new preview
+// may reuse the same island names for entirely different equipment.
+export function overrideDraft(initial, current, savedLayout, needsReview) {
+    if (savedLayout) {
+        return {
+            islandEdits: JSON.stringify(initial) !== JSON.stringify(current) ? current : undefined,
+            reviewOverrides: needsReview
+        };
+    }
+    const active = Object.values(current).some(({reopt_inputs, ...costs}) =>
+        Object.keys(reopt_inputs).length || Object.keys(costs).length);
+    return {reviewOverrides: needsReview || active};
+}
+
+export function restoreOverrides(draft, revision, savedLayout, initial, apply) {
+    const values = draft.islandEdits;
+    if (!values || !revision || draft.revision !== revision || !savedLayout) return false;
+    const names = Object.keys(initial);
+    if (!names.length || names.length !== Object.keys(values).length ||
+        names.some(name => !Object.hasOwn(values, name) || !values[name]?.reopt_inputs)) return false;
+    const islands = data => Object.fromEntries(names.map(name => [name, {parameter_overrides: data[name]}]));
+    try {
+        // Use the normal override model's validators. Empty reopt_inputs can
+        // represent an intentional deletion of a previously saved tank limit.
+        apply(islands(values));
+        return true;
+    } catch {
+        // A damaged session must not leave a partially reset override model.
+        apply(islands(initial));
+        return false;
+    }
+}
+
 export function watchDraft(revision) {
     const key = 'microgridup:draft:' + location.pathname;
     const initial = JSON.stringify(captureSettings(fields()));
+    const initialOverrides = window.reoptParametersModel.getExportData();
+    const savedLayout = () => {
+        const old = document.getElementById('oldPartitionDiv');
+        return !!(window.onEditFlow && revision && old && old.style.display !== 'none' && !window.previewedMicrogrids);
+    };
     let submitted = false;
     let selectionChanged = false;
     document.getElementById('critLoads').addEventListener('change', () => { selectionChanged = true; });
@@ -54,17 +93,25 @@ export function watchDraft(revision) {
     };
     const save = () => {
         if (submitted) return;
+        // A typed override normally commits on blur. Reload can precede it.
+        const active = document.activeElement;
+        if (active?.matches('#reoptParametersMVC input:not([type=checkbox]), #reoptParametersMVC textarea')) {
+            active.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+        const needsReview = !!document.querySelector('#partitionOverrideReview, #tank-fields .caution, #reoptParametersMVC .caution');
+        const overrides = overrideDraft(initialOverrides, window.reoptParametersModel.getExportData(), savedLayout(), needsReview);
         const settings = captureSettings(fields());
         // Upload locks the name in New. It will be editable again after reload.
         if (!window.onEditFlow) settings.MODEL_DIR = document.getElementById('MODEL_DIR').value;
         const wizard = !window.onEditFlow && document.getElementById('wizard').checked
             ? wizardProperties(window.circuitModel.getElements()) : null;
-        if (!wizard && !selectionChanged && JSON.stringify(settings) === initial) {
+        if (!wizard && !selectionChanged && !overrides.islandEdits && !overrides.reviewOverrides && JSON.stringify(settings) === initial) {
             discard();
             return;
         }
         const selected = [...document.querySelectorAll('#criticalLoadsSelect input:checked')].map(box => box.closest('label').textContent);
-        const draft = {percentFields: true, revision, settings, wizard, selected, circuit: window.circuitVersion, lines: document.getElementById('FAULTED_LINES').value};
+        const draft = {percentFields: true, revision, settings, wizard, selected, ...overrides,
+            circuit: window.circuitVersion, lines: document.getElementById('FAULTED_LINES').value};
         try { sessionStorage.setItem(key, JSON.stringify(draft)); } catch { discard(); }
     };
     // pagehide runs synchronously on a normal refresh, including before a text
@@ -78,7 +125,10 @@ export function watchDraft(revision) {
         }
     } catch { /* Storage unavailable or a stale draft. */ }
     discard();
-    if (draft?.settings && draft.percentFields && draft.revision === revision) {
+    const sameRevision = draft?.settings && draft.percentFields && draft.revision === revision;
+    const note = document.createElement('p');
+    note.setAttribute('role', 'status');
+    if (sameRevision) {
         restoreSettings(fields(), draft.settings);
         if (!window.onEditFlow && Array.isArray(draft.wizard)) {
             // A partial draft can have a missing parent or an obsolete type.
@@ -110,11 +160,18 @@ export function watchDraft(revision) {
             });
             observer.observe(target, {childList: true});
         }
-        const note = document.createElement('p');
-        note.setAttribute('role', 'status');
-        note.textContent = 'Restored unsaved settings from this tab. Reselect new files and check the circuit, partitions and overrides before running.';
-        document.getElementById('introInfo').prepend(note);
+        note.textContent = 'Restored unsaved settings from this tab. Reselect new files and check the circuit and partitions before running.';
     }
+    const restored = sameRevision && restoreOverrides(draft, revision, savedLayout(), initialOverrides, window.createReoptParametersMVC);
+    if (restored) {
+        document.dispatchEvent(new Event('partitionschanged'));
+        note.append(' Restored per-microgrid overrides for the saved layout.');
+    }
+    if (draft?.reviewOverrides || (draft?.islandEdits && !restored)) {
+        note.classList.add('summary-warning');
+        note.append(' Some per-microgrid overrides could not be restored. Check the layout and re-enter missing overrides and tank limits before running.');
+    }
+    if (note.textContent) document.getElementById('introInfo').prepend(note);
     return () => {
         submitted = true;
         discard();

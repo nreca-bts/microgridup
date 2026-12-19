@@ -165,6 +165,16 @@ export function initializeStudySummary(inData) {
             describeDemand(loads, names);
         });
     }
+    function describeCircuit() {
+        const inventory = window.circuitVersion && window.circuitInventory;
+        if (!inventory) return show('circuit-summary', '');
+        const {location, assets} = inventory;
+        const place = location ? 'Bus ' + location.name + ' at ' + Number(location.latitude).toFixed(5)
+            + ', ' + Number(location.longitude).toFixed(5) : 'Check bus locations';
+        const names = assets.slice(0, 6).join(', ') || 'none';
+        const more = assets.length > 6 ? ' and ' + (assets.length - 6) + ' more' : '';
+        show('circuit-summary', place + ' · Existing equipment · ' + names + more);
+    }
     const refreshCosts = () => describeUpgrades(inData.MICROGRIDS);
     function describeIslands() {
         const old = byId('oldPartitionDiv');
@@ -191,9 +201,11 @@ export function initializeStudySummary(inData) {
     }
     document.addEventListener('partitionschanged', describeIslands);
     region.addEventListener('change', describeIslands);
+    describeCircuit();
     describeIslands();
     new MutationObserver(() => {
         filter.value = '';
+        describeCircuit();
         describeIslands();
         refreshDemand();
         refreshCosts();
