@@ -19,7 +19,7 @@ Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup
 | `deploy latest successful build` | Use the newest successful **build-and-test** push on `main` at selection time, even if a newer build is running, cancelled or failed. The run summary identifies the selected build, commit and digest. The commit must still be in main’s history. A missing or invalid release record stops deployment. |
 | `rollback` | Switch to the previous local image digest after another snapshot. Keep the current project files. Use only for data-compatible versions. |
 
-Use a fresh dispatch for every operation. A second rollback can swap the two versions again. Checks and rollbacks do not need a successful build of the new version.
+The original operator can re-run `check` or `deploy` while `main` still points to the same commit. A deploy retry verifies the build again. Start a fresh run for `rollback` or `deploy latest successful build` because a second rollback can reverse the first and a newer build may have passed. Checks and rollbacks do not need a successful build of the new version.
 
 ## Setup for maintainers
 
@@ -32,4 +32,4 @@ Use a fresh dispatch for every operation. A second rollback can swap the two ver
 
 The host serializes changes, checks for active work and verifies a snapshot of the stopped service's persistent data. It checks the image digest, mounts, `/healthcheck` status and the proxy's HTTPS Basic challenge. The HTTPS check runs on the host. Verify the public site and an existing project after release.
 
-The platform attempts to restore the prior service on failure before cutover. A failure after reopening traffic may leave the new version serving users. Canceling a workflow does not stop an accepted SSM command. Before retrying, have the host operator inspect **Systems Manager → Run Command** for the GitHub run ID and follow the platform recovery procedure. Host logs stay in AWS. An image rollback never reverses data migrations or restores an old snapshot automatically.
+The platform attempts to restore the prior service on failure before cutover. A failure after reopening traffic may leave the new version serving users. Canceling a workflow does not stop an accepted SSM command. Check the run summary for common failures. If the result is uncertain or recovery failed, have the host operator inspect **Systems Manager → Run Command** for the GitHub run ID and follow the platform recovery procedure. Host logs stay in AWS. An image rollback never reverses data migrations or restores an old snapshot automatically.
