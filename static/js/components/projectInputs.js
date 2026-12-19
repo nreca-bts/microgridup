@@ -1,3 +1,4 @@
+import { initializeMeterGrowth } from './meterGrowth.js';
 import { REoptParametersModel, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from './reoptParameters/model.js';
 import { REoptParametersController } from './reoptParameters/controller.js';
 import { REoptParametersView, REoptInputView, convertPercentInputs } from './reoptParameters/view.js';
@@ -46,6 +47,7 @@ function limitTextareaCharacters() {
 export function initializeProjectInputs(in_data) {
     initializeOverrides();
     initializeValidation(in_data);
+    initializeMeterGrowth();
     document.getElementById('techParamForm').addEventListener('formdata', event => convertPercentInputs(event.formData));
     initializeRateSwitch();
     document.getElementById('characterCount').textContent = document.getElementById('DESCRIPTION').value.length + ' / 140';
@@ -178,7 +180,7 @@ function initializeValidation(in_data) {
             'Specific Load Growth (JSON format)',
             'MicrogridUp:LOAD_GROWTH_SPECIFIC',
             'LOAD_GROWTH_SPECIFIC',
-            'Input a JSON object with meter names and whole number percentages to increase specific loads. Example: {"meter1": 10, "meter2": 5} increases meter1 by 10% and meter2 by 5%.',
+            'Use the exact CSV heading and a percentage of −100 or more for each meter. Example: {"meter1": 10, "meter2": -5.5}.',
             [],
             '{"meter1": 10, "meter2": 5}'));
     const reoptValidationController = new REoptParametersController(reoptValidationModel);

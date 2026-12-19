@@ -1616,6 +1616,9 @@ def run():
 	data['REOPT_INPUTS'] = _get_reopt_inputs(data)
 	data['LOAD_GROWTH_PERCENT'] = float(request.form.get('LOAD_GROWTH_PERCENT', 0.0))  # Default to 0% (no growth)
 	data['LOAD_GROWTH_SPECIFIC'] = json.loads(request.form.get('LOAD_GROWTH_SPECIFIC') or '{}') # Default to empty dict
+	estimates = data.pop('BUILDING_ESTIMATES', None)
+	if estimates:
+		data['BUILDING_ESTIMATES'] = json.loads(estimates)
 	# - Format relevant properties for _get_microgrids()
 	data['CRITICAL_LOADS'] = json.loads(data['CRITICAL_LOADS'])
 	if len(data['CRITICAL_LOADS']) == 0:

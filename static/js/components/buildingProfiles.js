@@ -41,11 +41,30 @@ export function validateMeters(names) {
     }
 }
 
-export function buildingCsv(buildings) {
-    validateMeters(buildings.map(b => b.name));
-    const lines = [['hour', ...buildings.map(b => b.name)].join(',')];
+// Only columns associated with the previously applied recipe are replaceable.
+// Treat uploads as measured even if their filenames look like our downloads.
+export function measuredMeters(loads, recipe) {
+    const estimated = new Set(recipe?.buildings.map(b => b.name.toLowerCase()));
+    return loads.filter(load => !estimated.has(load.getProperty('name').toLowerCase()));
+}
+
+export function buildingCsv(buildings, measured = [], source = []) {
+    const existing = measured.map(load => load.getProperty('name'));
+    const names = [...existing, ...buildings.map(b => b.name)];
+    validateMeters(names);
+    const columns = existing.map(name => source[0]?.indexOf(name));
+    const message = 'Could not preserve the selected readings. Check the load CSV.';
+    if (existing.length && (source.length !== hours + 1 || columns.some(index => !(index >= 0)))) throw Error(message);
+    const profiles = measured.map(load => load.getProperty('loadProfile'));
+    const lines = [['hour', ...names].join(',')];
     for (let i = 0; i < hours; i++) {
-        lines.push([i + 1, ...buildings.map(b => Number(b.kw[i].toPrecision(9)))].join(','));
+        // Keep the original numeric text, including all significant digits.
+        const readings = columns.map((col, j) => {
+            const cell = source[i + 1][col];
+            if (!cell?.trim() || /[\r\n]/.test(cell) || Number(cell) !== profiles[j][i]) throw Error(message);
+            return cell;
+        });
+        lines.push([i + 1, ...readings, ...buildings.map(b => Number(b.kw[i].toPrecision(9)))].join(','));
     }
     return lines.join('\n') + '\n';
 }
@@ -64,7 +83,7 @@ export function meanDays(sum, year) {
 
 function showShape(svg, sum, year) {
     const days = meanDays(sum, year);
-    const max = Math.max(...days[0], ...days[1]);
+    const max = Math.max(...days[0], ...days[1]) || 1;
     svg.querySelector('text').textContent = new Intl.NumberFormat('en-US', {
         maximumSignificantDigits: 3, notation: 'compact'
     }).format(max);
@@ -93,12 +112,18 @@ export async function initializeEstimator(panel) {
     panel.after(notice);
     const circuit = panel.querySelector('.circuit-meters');
     const source = panel.querySelector('template');
-    let bytes, estimates, installed, revision = 0;
+    const applied = document.getElementById('BUILDING_ESTIMATES');
+    const keep = panel.querySelector('.keep-meters');
+    const parser = window.csvLoadParser;
+    const previous = () => applied.value ? JSON.parse(applied.value) : null;
+    const initial = panel.pendingEstimates ?? previous();
+    let bytes, estimates, measured = [], revision = 0;
     for (const [id, {zone}] of Object.entries(catalog.cities)) {
         city.add(new Option(id.replace(/([a-z])([A-Z])/g, '$1 $2') + ' · ' + zone, id));
     }
-    city.value = 'Chicago';
-    function addRow(name) {
+    city.value = initial?.city ?? 'Chicago';
+    keep.checked = initial?.keep ?? true;
+    function addRow(name, saved) {
         const row = source.content.firstElementChild.cloneNode(true);
         const meter = row.querySelector('.meter');
         const kind = row.querySelector('.kind');
@@ -136,38 +161,73 @@ export async function initializeEstimator(panel) {
         };
         rows.append(row);
         setDefaults();
+        if (saved) {
+            kind.value = saved.kind;
+            unit.value = saved.unit;
+            size.value = saved.size;
+            size.dataset.edited = 'yes';
+        }
     }
 
+    function definition(row) {
+        return {name: row.querySelector('.meter').value.trim(), kind: row.querySelector('.kind').value,
+            unit: row.querySelector('.unit').value, size: row.querySelector('.size').value};
+    }
+    panel.captureDraft = () => ({city: city.value, keep: keep.checked, buildings: Array.from(rows.children, definition)});
+    function settings() {
+        return {city: city.value, year: Number(year.value), buildings: Array.from(rows.children, row => {
+            const item = definition(row);
+            return {...item, size: Number(item.size)};
+        })};
+    }
+    function preserving() {
+        return keep.checked ? measured : [];
+    }
     function update() {
         apply.disabled = download.disabled = true;
         estimates = null;
         totals.parentElement.hidden = true;
-        notice.textContent = installed && document.getElementById('LOAD_CSV')?.files[0] === installed
-            ? 'The selected CSV still uses the previous estimates. Choose Use these loads to apply changes.' : '';
+        const saved = previous();
+        const next = settings();
+        const changed = saved && (saved.year !== next.year || saved.city !== next.city ||
+            saved.buildings.length !== next.buildings.length || next.buildings.some((item, i) =>
+                Object.keys(item).some(key => item[key] !== saved.buildings[i][key])) || (measured.length && !keep.checked));
+        notice.textContent = changed ? 'The selected CSV still uses the previous estimates. Choose Use these loads to apply changes.' : '';
         if (!bytes) return;
         status.textContent = '';
         const buildings = [];
         const sum = new Float64Array(hours);
         let energy = 0;
         try {
-            for (const row of rows.children) {
+            const selected = document.querySelector('#LOAD_CSV, #LOAD_CSV_NAME')?.value;
+            if (selected && !parser.getLoads()) throw Error('Waiting for valid hourly readings. Check the load CSV or remove it.');
+            const existing = preserving();
+            for (const load of existing) {
+                const kw = load.getProperty('loadProfile');
+                for (let i = 0; i < hours; i++) sum[i] += kw[i];
+            }
+            for (const [index, item] of next.buildings.entries()) {
+                const row = rows.children[index];
                 row.querySelector('button').disabled = rows.children.length === 1;
                 row.querySelector('small').textContent = '';
-                const name = row.querySelector('.meter').value.trim();
-                const kind = row.querySelector('.kind').value;
-                const unit = row.querySelector('.unit').value;
-                const size = Number(row.querySelector('.size').value);
-                const profile = estimateBuilding(bytes, catalog, city.value, Number(year.value), {kind, unit, size});
+                const profile = estimateBuilding(bytes, catalog, next.city, next.year, item);
                 row.estimate = profile;
                 row.querySelector('small').textContent = format(profile.peak) + ' kW peak · ' + format(profile.energy) + ' kWh/yr';
-                buildings.push({name, kw: profile.kw});
-                energy += profile.energy;
+                buildings.push({name: item.name, kw: profile.kw});
                 for (let i = 0; i < hours; i++) sum[i] += profile.kw[i];
             }
             validateMeters(buildings.map(b => b.name));
+            const kept = new Set(existing.map(load => load.getProperty('name').toLowerCase()));
+            const conflict = buildings.find(b => kept.has(b.name.toLowerCase()));
+            if (conflict) throw Error('“' + conflict.name + '” is already in the CSV. Choose a different meter to keep the existing readings.');
+            for (let i = 0; i < hours; i++) {
+                sum[i] = Math.max(sum[i], 0);
+                energy += sum[i];
+            }
             const peak = Math.max(...sum);
             if (!Number.isFinite(energy)) throw Error('Check the building sizes.');
-            totals.textContent = format(peak) + ' kW coincident peak · ' + format(energy) + ' kWh in ' + year.value + ' before growth';
+            totals.textContent = (existing.length ? existing.length + ' kept + ' + buildings.length + ' estimated · ' : '')
+                + format(peak) + ' kW coincident peak · ' + format(energy) + ' kWh in ' + year.value + ' before growth';
             showShape(panel.querySelector('svg'), sum, Number(year.value));
             totals.parentElement.hidden = false;
             estimates = buildings;
@@ -199,32 +259,45 @@ export async function initializeEstimator(panel) {
         }
     }
 
-    function file() {
-        const csv = new File([buildingCsv(estimates)], 'estimated-' + city.value + '-' + year.value + '.csv', {type: 'text/csv'});
+    async function file() {
+        const snapshot = estimates;
+        const existing = preserving();
+        let source;
+        if (existing.length) {
+            const text = await parser.sourceFile.text();
+            if (snapshot !== estimates) throw Error('The selected loads changed. Try again.');
+            const parsed = Papa.parse(text.trimEnd(), {delimiter: ','});
+            if (parsed.errors.length) throw Error('Could not read the original CSV. Check the selected readings.');
+            source = parsed.data;
+        }
+        const csv = new File([buildingCsv(snapshot, existing, source)], 'estimated-' + city.value + '-' + year.value + '.csv', {type: 'text/csv'});
         if (csv.size > 16 * 1024 * 1024) throw Error('The estimated CSV exceeds the 16 MB upload limit. Use fewer meters.');
         return csv;
     }
-    apply.onclick = () => {
+    apply.onclick = async () => {
         try {
             const saved = document.getElementById('LOAD_CSV_NAME');
-            const previous = saved || document.getElementById('LOAD_CSV');
-            if (previous.value && !confirm('Replace the current load file with these estimates? Check the circuit and critical loads afterward.')) return;
+            const selected = saved || document.getElementById('LOAD_CSV');
+            const message = preserving().length ? 'Keep the existing CSV meters and apply these estimates?'
+                : 'Replace the entire current load file with these estimates?';
+            if (selected.value && !confirm(message + ' Check the circuit and critical loads afterward.')) return;
+            const recipe = JSON.stringify(settings());
             const transfer = new DataTransfer();
-            transfer.items.add(file());
+            transfer.items.add(await file());
             if (saved) saved.closest('.chunk').querySelector('button.remove-btn').click();
             const picker = document.getElementById('LOAD_CSV');
             picker.files = transfer.files;
-            installed = picker.files[0];
-            notice.textContent = '';
             picker.dispatchEvent(new Event('change', {bubbles: true}));
-            status.textContent = 'Selected ' + installed.name + '. Match the meter names in the wizard or uploaded circuit.';
+            applied.value = recipe;
+            applied.dispatchEvent(new Event('change'));
+            notice.textContent = '';
         } catch (error) {
             status.textContent = error.message;
         }
     };
-    download.onclick = () => {
+    download.onclick = async () => {
         try {
-            const csv = file();
+            const csv = await file();
             const link = document.createElement('a');
             link.href = URL.createObjectURL(csv);
             link.download = csv.name;
@@ -237,16 +310,6 @@ export async function initializeEstimator(panel) {
     rows.oninput = event => { if (event.target.tagName === 'INPUT') update(); };
     rows.onchange = update;
     city.onchange = loadClimate;
-    const clearSelection = () => {
-        installed = null;
-        notice.textContent = status.textContent = '';
-    };
-    document.addEventListener('change', event => {
-        if (event.target.id === 'LOAD_CSV' && event.target.files[0] !== installed) clearSelection();
-    });
-    document.addEventListener('click', event => {
-        if (event.target.closest('#csvLoadParserView button.remove-btn')) clearSelection();
-    });
     year.addEventListener('input', update);
     year.addEventListener('change', update);
     panel.querySelector('.add-building').onclick = () => {
@@ -254,20 +317,46 @@ export async function initializeEstimator(panel) {
         update();
         rows.lastElementChild.querySelector('.meter').select();
     };
+    function missing() {
+        const names = new Set(preserving().map(load => load.getProperty('name').toLowerCase()));
+        return window.loadsList.filter(name => !names.has(name.toLowerCase()));
+    }
     function showCircuit() {
         circuit.hidden = !window.circuitVersion || !window.loadsList?.length;
+        circuit.textContent = preserving().length && missing().length ? 'Estimate missing meters' : 'Use circuit meter names';
     }
     circuit.onclick = () => {
         if (!window.circuitVersion || !window.loadsList?.length) return;
-        if (!confirm('Replace these estimator rows with the circuit meter names? Choose a type and size for each.')) return;
+        const unmatched = missing();
+        const fill = preserving().length && unmatched.length;
+        const names = fill ? unmatched : window.loadsList;
+        const message = fill ? 'Keep existing readings and set up ' + names.length + (names.length === 1 ? ' estimate?' : ' estimates?')
+            : 'Replace these estimator rows with all circuit meter names? Applying them will replace the entire CSV.';
+        if (!confirm(message)) return;
+        const current = new Map(Array.from(rows.children, definition).map(item => [item.name.toLowerCase(), item]));
+        if (!fill) keep.checked = false;
         rows.replaceChildren();
-        for (const meter of window.loadsList) addRow(meter);
+        for (const name of names) addRow(name, current.get(name.toLowerCase()));
         update();
     };
+    keep.onchange = () => { showCircuit(); update(); };
+    function syncMeters() {
+        // A new upload should keep its readings by default, even after the
+        // user previously chose to replace all meters in a different CSV.
+        if (!parser.getLoads()) keep.checked = true;
+        measured = measuredMeters(parser.getLoads() ?? [], previous());
+        keep.parentElement.hidden = !measured.length;
+        keep.nextElementSibling.textContent = 'Keep ' + measured.length + ' existing CSV meter' + (measured.length === 1 ? '' : 's');
+        showCircuit();
+        update();
+    }
     new MutationObserver(showCircuit).observe(document.getElementById('critLoads'), {childList: true});
-    showCircuit();
+    parser.addObserver({handleParsedCsv: syncMeters});
     panel.addEventListener('toggle', () => { if (panel.open && !bytes) loadClimate(); });
     panel.querySelector('.estimate-controls').hidden = false;
-    addRow();
+    if (initial?.buildings?.length) {
+        for (const saved of initial.buildings) addRow(saved.name, saved);
+    } else addRow();
+    syncMeters();
     await loadClimate();
 }

@@ -15,7 +15,8 @@
     {% endif %}
     <link rel="stylesheet" href="/static/projectEditor.css">
     <link rel="stylesheet" href="/static/projects.css">
-    {% if not iframe_mode %}<link rel="stylesheet" href="/static/buildingProfiles.css">{% endif %}
+    {% if not iframe_mode %}<link rel="stylesheet" href="/static/buildingProfiles.css">
+    <link rel="stylesheet" href="/static/amiImport.css">{% endif %}
 </head>
 <body>
     {% if not iframe_mode %}
@@ -102,12 +103,20 @@
                     {% endif %}
                 </div>
                 {% if not iframe_mode %}
+                <details id="ami-import">
+                    <summary>Import interval data</summary>
+                    <div class="ami-controls"></div>
+                    <p class="hint" role="status"></p>
+                </details>
+                <input type="hidden" readonly id="BUILDING_ESTIMATES" name="BUILDING_ESTIMATES"
+                    value='{% if in_data.get("BUILDING_ESTIMATES") %}{{ in_data.BUILDING_ESTIMATES | tojson }}{% endif %}'>
                 <details id="building-estimator">
                     <summary>Estimate loads by building</summary>
                     <p class="hint">Choose a similar climate and one building per meter. Use floor area for a first estimate, or enter annual kWh or peak kW from a bill.</p>
                     <div class="estimate-controls" hidden>
                         <div class="sample-row">
                             <label>Reference climate <select class="climate"></select></label>
+                            <label hidden><input type="checkbox" class="keep-meters" checked> <span></span></label>
                             <button type="button" class="circuit-meters" hidden>Use circuit meter names</button>
                         </div>
                         <template>
@@ -151,6 +160,7 @@
                         and <a href="https://www.energy.gov/cmei/buildings/commercial-reference-buildings" target="_blank" rel="noopener">DOE reference buildings</a>.
                         Buildings of the same type share a schedule. Verify against metered usage before design.</p>
                 </details>
+                <small id="estimate-selection" class="hint"></small>
                 {% endif %}
                 <div id="year"></div>
                 <p class="hint">Use lowercase letters, digits and hyphens for the name. Supply 8,760 hourly kW readings per meter and check the load year.</p>
@@ -180,9 +190,30 @@
                 </details>
                 <details{% if in_data.LOAD_GROWTH_PERCENT or in_data.LOAD_GROWTH_SPECIFIC or in_data.ADDITIONAL_LOADSHAPE_CSV %} open{% endif %}>
                     <summary>Load growth and additional profiles</summary>
-                    <div class="field-grid">
+                    <div class="field-grid load-adjustments">
                         <div id="LOAD_GROWTH_PERCENT"></div>
+                        {% if iframe_mode %}
                         <div id="LOAD_GROWTH_SPECIFIC"></div>
+                        {% else %}
+                        <div id="meter-growth" class="chunk">
+                            <span id="meter-growth-label">Meter growth (%)</span>
+                            <select aria-labelledby="meter-growth-label" disabled><option value="">Choose a load CSV first</option></select>
+                            <small class="hint">Applied after global growth. Negative values reduce demand.</small>
+                            <div class="growth-rates"></div>
+                            <template>
+                                <div>
+                                    <span></span>
+                                    <input type="text" inputmode="decimal">
+                                    <button type="button">Remove</button>
+                                    <small></small>
+                                </div>
+                            </template>
+                            <details>
+                                <summary>Edit as JSON</summary>
+                                <div id="LOAD_GROWTH_SPECIFIC"></div>
+                            </details>
+                        </div>
+                        {% endif %}
                         <div class="chunk">
                             <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Use one column of 8,760 hourly kW values without a header. These values are added to the chosen meter after growth.</span></label>
                             {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}
@@ -1222,8 +1253,54 @@
 	// browser has already fired DOMContentLoaded.
 	initializeEditor();
 
+	const ami = document.getElementById('ami-import');
+	ami?.addEventListener('toggle', async () => {
+		if (!ami.open || ami.dataset.started) return;
+		ami.dataset.started = 'yes';
+		try {
+			const module = await import('/static/js/components/amiImport.js');
+			await module.initializeAmiImport(ami);
+		} catch {
+			delete ami.dataset.started;
+			ami.querySelector('[role=status]').textContent = 'Interval importer unavailable. Reopen to retry or use an hourly CSV.';
+		}
+	});
+
 	// An unavailable reference library must never block the regular CSV editor.
 	const estimator = document.getElementById('building-estimator');
+	if (estimator) {
+		// Keep the saved assumptions attached only to the CSV they generated,
+		// even when the estimator has never been opened in this tab.
+		const assumptions = document.getElementById('BUILDING_ESTIMATES');
+		const year = document.getElementById('year');
+		function describeEstimates() {
+			const label = document.getElementById('estimate-selection');
+			label.textContent = '';
+			if (!assumptions.value) return;
+			const applied = JSON.parse(assumptions.value);
+			if (!applied?.buildings?.length) {
+				assumptions.value = '';
+				return;
+			}
+			const n = applied.buildings.length;
+			label.textContent = n + (n === 1 ? ' estimated meter' : ' estimated meters') + ' · ' + applied.city + ' · ' + applied.year
+				+ (Number(year.value) === applied.year ? '' : '. Reapply estimates to align with the new load year.');
+		}
+		function clearEstimates() {
+			assumptions.value = '';
+			describeEstimates();
+		}
+		document.addEventListener('change', event => {
+			if (event.target.id === 'LOAD_CSV') clearEstimates();
+		}, true);
+		document.addEventListener('click', event => {
+			if (event.target.closest('button.remove-btn')?.closest('.chunk')?.querySelector('#LOAD_CSV, #LOAD_CSV_NAME')) clearEstimates();
+		}, true);
+		assumptions.addEventListener('change', describeEstimates);
+		year.addEventListener('input', describeEstimates);
+		year.addEventListener('change', describeEstimates);
+		describeEstimates();
+	}
 	estimator?.addEventListener('toggle', async () => {
 		if (!estimator.open || estimator.dataset.started) return;
 		estimator.dataset.started = 'yes';

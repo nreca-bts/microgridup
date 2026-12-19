@@ -2344,6 +2344,28 @@ def raise_for_invalid_loads_csv(load_csv_path, MICROGRIDS, circuit_loads=(), *, 
 	_raise_problems('The load CSV can\'t be used:', problems)
 
 
+def check_building_estimates(settings, meters):
+	"""Only save editable assumptions for estimated meters. The CSV remains the solver input."""
+	message = 'Check the saved building estimates. Reapply the estimates or choose a new load file.'
+	if not isinstance(settings, (dict, MappingProxyType)) or set(settings) != {'year', 'city', 'buildings'}:
+		raise ValueError(message)
+	catalog = json.loads((Path(__file__).resolve().parent / 'static/load-profiles/catalog.json').read_text())
+	if (type(settings['year']) is not int or not 1900 <= settings['year'] <= 2100
+			or not isinstance(settings['city'], str) or settings['city'] not in catalog['cities']
+			or not isinstance(settings['buildings'], (list, tuple)) or not settings['buildings']):
+		raise ValueError(message)
+	available = {name.casefold() for name in meters}
+	types = {building['id'] for building in catalog['types']}
+	for row in settings['buildings']:
+		if (not isinstance(row, (dict, MappingProxyType)) or set(row) != {'name', 'kind', 'unit', 'size'}
+				or not isinstance(row['name'], str) or row['name'].casefold() not in available
+				or not isinstance(row['kind'], str) or row['kind'] not in types
+				or row['unit'] not in ('area', 'peak', 'energy')
+				or type(row['size']) not in (float, int) or not 0 < row['size'] < math.inf):
+			raise ValueError(message)
+		available.remove(row['name'].casefold())
+
+
 def raise_for_invalid_load_growth(load_growth_specific, load_csv_path, global_percent=0, *, load_df=None):
 	'''
 	Require finite global and meter growth rates, and check that each named meter has a profile.
@@ -3188,6 +3210,8 @@ def raise_for_invalid_run_inputs(data, *, omd=None):
 	# Parse the full year once per validation pass. Never reuse a previous request's uploads.
 	loads = read_meter_loads(data['LOAD_CSV'])
 	raise_for_invalid_loads_csv(data['LOAD_CSV'], data['MICROGRIDS'], circuit_loads, load_df=loads)
+	if 'BUILDING_ESTIMATES' in data:
+		check_building_estimates(data['BUILDING_ESTIMATES'], loads.columns)
 	raise_for_invalid_load_growth(data['LOAD_GROWTH_SPECIFIC'], data['LOAD_CSV'], data.get('LOAD_GROWTH_PERCENT', 0), load_df=loads)
 	if data['ADDITIONAL_LOADSHAPE_CSV']:
 		raise_for_invalid_additional_loadshape(data['ADDITIONAL_LOADSHAPE_CSV'], data['ADDITIONAL_LOADSHAPE_METER'], data['LOAD_CSV'], load_df=loads)

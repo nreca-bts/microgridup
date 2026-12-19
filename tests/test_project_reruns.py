@@ -64,6 +64,9 @@ class RerunTests(unittest.TestCase):
 			singlePhaseRelayCost=0, threePhaseRelayCost=0, REOPT_INPUTS={'energyCost': .12, 'demandCost': 0},
 			LOAD_GROWTH_PERCENT=10, LOAD_GROWTH_SPECIFIC={})
 		self.addCleanup(logging.getLogger().setLevel, logging.getLogger().level)
+		settings = dict(city='Chicago', year=2017, buildings=[
+			dict(name='school', kind='PrimarySchool', unit='peak', size=100)])
+		data['BUILDING_ESTIMATES'] = settings
 		for mode in ('fresh', 'replacement', 'reuse'):
 			with self.subTest(mode=mode):
 				for name, content in files.items():
@@ -78,6 +81,9 @@ class RerunTests(unittest.TestCase):
 				with patch.object(mgu.microgridup_hosting_cap, 'run_hosting_capacity', side_effect=SystemExit('validated')):
 					with self.assertRaisesRegex(SystemExit, 'validated'):
 						mgu.main(data)
+				saved = json.loads((self.folder / 'allInputData.json').read_text())
+				self.assertEqual(saved.get('BUILDING_ESTIMATES'), data.get('BUILDING_ESTIMATES'))
+				data.pop('BUILDING_ESTIMATES', None)
 				self.assertEqual(Path.cwd(), uploads)
 				self.assertEqual(data['LOAD_CSV'], 'loads.csv')
 				for name in ('circuit.dss', 'outages.csv', 'additional_loadshape.csv'):

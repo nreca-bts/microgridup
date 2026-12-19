@@ -72,6 +72,8 @@ def editor_startup(page):
 
 
 def test_files(page):
+	from tests.browser_ami import interval_import
+	interval_import(page)
 	from tests.browser_estimator import building_estimates
 	building_estimates(page)
 	page.goto('/new')

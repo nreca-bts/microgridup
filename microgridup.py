@@ -71,7 +71,7 @@ def main(data, invalidate_cache=True, open_results=False):
 	assert 'ADDITIONAL_LOADSHAPE_METER' in data and isinstance(data['ADDITIONAL_LOADSHAPE_METER'], str)
 	# Wizard projects may also specify the center used to lay out the circuit. An uploaded circuit may have the latitude and longitude that the
 	# upload form gave for it
-	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION', 'UPLOAD_LOCATION', 'SITE_FUEL_GAL'}) == 16
+	assert len(data.keys() - {'jsCircuitModel', 'WIZARD_LOCATION', 'UPLOAD_LOCATION', 'SITE_FUEL_GAL', 'BUILDING_ESTIMATES'}) == 16
 	assert 'WIZARD_LOCATION' not in data or 'jsCircuitModel' in data
 	assert 'UPLOAD_LOCATION' not in data or ('jsCircuitModel' not in data and set(data['UPLOAD_LOCATION']) == {'latitude', 'longitude'})
 	assert isinstance(invalidate_cache, bool)
@@ -108,6 +108,8 @@ def main(data, invalidate_cache=True, open_results=False):
 		'LOAD_GROWTH_PERCENT': data['LOAD_GROWTH_PERCENT'],
 		'LOAD_GROWTH_SPECIFIC': data['LOAD_GROWTH_SPECIFIC']
 	}
+	if 'BUILDING_ESTIMATES' in data:
+		inputs['BUILDING_ESTIMATES'] = data['BUILDING_ESTIMATES']
 	if 'SITE_FUEL_GAL' in data:
 		inputs['SITE_FUEL_GAL'] = data['SITE_FUEL_GAL']
 	if 'jsCircuitModel' in data:

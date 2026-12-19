@@ -22,15 +22,44 @@ Use the heading `hour` and keep the rows in order. A repeated or missing
 hour is an error. MicrogridUP does not sort or interpolate readings. It
 recognizes a complete leading sequence even with an empty heading. If a
 meter itself is an exact increasing sequence, put an explicit hour column
-ahead of it. Do not include a separate timestamp column.
+ahead of it. Use **Import interval data** for timestamped readings.
+
+## Timestamped interval CSV
+
+Select a UTF-8 comma-separated file with a timestamp first and one
+column per meter. For example, a file of 15-minute intervals could start
+like this.
+
+```csv
+timestamp,004,clinic
+2025-01-01 00:00,4,40
+2025-01-01 00:15,6,52
+2025-01-01 00:30,8,48
+2025-01-01 00:45,2,36
+```
+
+Choose 15, 30 or 60 minutes, whether timestamps mark interval starts or
+ends, and the units. The example starts at midnight. If readings are
+average kW, the first hour of meter 004 averages 5 kW. If readings are
+kWh per interval, the same numbers represent 20 kWh in one hour, or
+20 kW average. Confirm the preview before choosing **Use hourly loads**.
+
+Use local standard time or supply UTC offsets on every timestamp.
+With offsets, the first interval sets the fixed offset for the year.
+Start on January 1 at midnight. Gaps, duplicates and out-of-order
+readings need correction. The importer accepts a complete leap year
+and previews the exclusion of December 31 to keep February 29 and the
+first 8,760 hours. The editor uses the converted hourly file. Keep the
+original interval export for your records.
 
 [Example load CSV](https://github.com/nreca-bts/microgridup/blob/main/tests/fixtures/lehigh_load.csv)
 
 ## Optional load adjustments
 
 Open **Load growth and additional profiles** in **Site and data**. Use
-the exact CSV headings for meter growth, e.g. `{"004": 10}` for a 10%
-increase at meter `004`.
+**Meter growth (%)** to select a meter and enter its percentage.
+For bulk changes, expand **Edit as JSON** and use the exact CSV headings.
+For example, `{"004": 10}` increases meter `004` by 10%.
 
 For an additional load shape, provide one column of 8,760 hourly kW
 values without a header. Select the meter by its exact CSV name. The

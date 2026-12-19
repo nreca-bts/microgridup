@@ -27,6 +27,16 @@ def saved_drafts(page):
     page.locator('#LOAD_CSV').set_input_files(dict(
         name='meters.csv', mimeType='text/csv', buffer=b'hour,clinic\n' +
         b''.join(f'{i},40\n'.encode() for i in range(8760))))
+    growth = page.locator('#meter-growth')
+    picker = growth.get_by_label('Meter growth (%)', exact=True)
+    rate = growth.get_by_label('clinic growth (%)', exact=True)
+    page.get_by_text('Load growth and additional profiles', exact=True).click()
+    picker.select_option('clinic')
+    expect(picker).to_be_disabled()
+    rate.fill('-101')
+    expect(page.locator('#project-next')).to_contain_text('Check meter growth')
+    rate.fill('-12.5')
+    expect(page.locator('#load-summary')).to_contain_text('35 kW coincident peak')
     page.locator('#wizard').check()
     page.locator('#latitude').fill('39.78')
     page.locator('#longitude').fill('-89.65')
@@ -43,6 +53,8 @@ def saved_drafts(page):
     expect(page.locator('#latitude')).to_have_value('39.78')
     expect(page.locator('#circuitTableView')).to_contain_text('350,400 kWh')
     expect(page.locator('#outageDuration')).to_have_value('36')
+    expect(rate).to_have_value('-12.5')
+    expect(page.locator('#load-summary')).to_contain_text('35 kW coincident peak')
     assert not posts, posts
 
     # A failed replacement must leave the previous draft and editor usable.
@@ -56,6 +68,21 @@ def saved_drafts(page):
     expect(page.locator('#submitEverything')).to_be_enabled()
     reopen()
     expect(page.locator('#MODEL_DIR')).to_have_value('clinic')
+
+    # Keep adjustments visible for correction if the next CSV has different names.
+    page.get_by_text('Load growth and additional profiles', exact=True).click()
+    page.locator('#LOAD_CSV').set_input_files(dict(
+        name='other.csv', mimeType='text/csv', buffer=b'004\n' + 8760 * b'10\n'))
+    expect(growth).to_contain_text('Missing from the CSV')
+    growth.get_by_role('button', name='Remove growth for clinic').click()
+    picker.select_option('004')
+    growth.get_by_label('004 growth (%)', exact=True).fill('10')
+    expect(page.locator('#load-summary')).to_contain_text('11 kW coincident peak')
+    assert page.locator('#modelInfoForm').evaluate(
+        "form => new FormData(form).get('LOAD_GROWTH_SPECIFIC')") == '{"004":10}'
+    growth.locator('summary').click()
+    growth.locator('textarea').fill('{"004": 20}')
+    expect(growth.get_by_label('004 growth (%)', exact=True)).to_have_value('20')
 
     # Keep the draft file independent of an uploaded file that has already
     # been submitted, and re-apply the roster only to the identical circuit.

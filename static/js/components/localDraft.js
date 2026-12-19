@@ -82,6 +82,7 @@ async function captureDraft(overrides, waiting) {
     if (window.previewedMicrogrids) {
         held.hold(window.circuitVersion, window.previewedMicrogrids, window.reoptParametersModel.getExportData());
     }
+    const estimator = byId('building-estimator');
     const draft = {
         revision: crypto.getRandomValues(new Uint32Array(4)).join('-'),
         saved: Date.now(),
@@ -89,6 +90,10 @@ async function captureDraft(overrides, waiting) {
         source: document.querySelector('input[name=circuit]:checked')?.id,
         wizard: byId('wizard').checked ? wizardProperties(window.circuitModel.getElements()) : null,
         meter: byId('additionalLoadshapeMeterSelect').value,
+        // Applied assumptions belong to the attached CSV. Keep unfinished
+        // rows separate so restoring a draft never silently regenerates data.
+        appliedEstimates: byId('BUILDING_ESTIMATES')?.value,
+        pendingEstimates: estimator?.captureDraft?.() ?? estimator?.pendingEstimates,
         layout: captureLayout() ?? waiting,
         pending: [...overrides.pending, ...held.pending],
         files: {}
@@ -154,6 +159,15 @@ export async function initializeLocalDraft(overrides, finishDraft) {
             if (current.wizard) restoreWizard(current.wizard);
             else if (current.source === 'upload') byId('upload').click();
             restoreFiles(current.files, current.meter);
+            // File changes clear stale assumptions, so restore these last.
+            const applied = byId('BUILDING_ESTIMATES');
+            if (current.files.LOAD_CSV && current.appliedEstimates && applied) {
+                applied.value = current.appliedEstimates;
+                applied.dispatchEvent(new Event('change'));
+            }
+            if (current.pendingEstimates && byId('building-estimator')) {
+                byId('building-estimator').pendingEstimates = current.pendingEstimates;
+            }
             overrides.pending = current.pending;
             overrides.showReview();
             status.textContent = 'Draft restored. Check the files and submit or upload the circuit before previewing.';

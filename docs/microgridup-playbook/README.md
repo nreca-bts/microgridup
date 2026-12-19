@@ -482,11 +482,23 @@ the fuel inventory of the single-island design.
 
 #### Step 1. Site and data
 
+**Import interval data** converts a timestamped CSV with 15-, 30- or
+60-minute readings to hourly kW. Select the interval, units (average kW
+or kWh per interval) and timestamp position. Review the year and
+consumption, then choose **Use hourly loads**. Resolve any gaps or
+duplicates in the source file. See the [timestamped example](../input_formats.md#timestamped-interval-csv).
+
 **Estimate loads by building** creates a load CSV when you lack interval
 data. Choose a reference climate, name a meter and select a building type.
 Enter its floor area in ft², annual consumption in kWh or peak demand in kW.
 Use **Add building** for more meters. After submitting a circuit you can
 choose **Use circuit meter names** to start with its load names.
+If only some readings are missing, select the partial load CSV and
+submit the circuit. Choose **Estimate missing meters** and leave the
+option to keep the existing meters checked. The editor retains their
+readings and adds one synthetic column for each missing meter.
+**Edit** restores the building settings applied to the saved CSV.
+**Save draft** can also preserve unfinished changes to those settings.
 
 Review the average weekday and weekend curves, annual kWh and coincident
 peak. Click **Use these loads** to fill the CSV field or **Download CSV**
@@ -1162,9 +1174,9 @@ characters.</td>
 <td>Percentage increase applied to all hourly readings.</td>
 </tr>
 <tr class="even">
-<td><strong>Specific Load Growth (JSON format)</strong></td>
+<td><strong>Meter growth (%)</strong></td>
 <td>(none)</td>
-<td>Additional growth by exact CSV meter name. For example,
+<td>Select a meter and enter its percentage. For bulk changes open <strong>Edit as JSON</strong>. For example,
 <code>{"004": 10}</code> increases meter 004 by 10% after global growth.</td>
 </tr>
 <tr class="odd">

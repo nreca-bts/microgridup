@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {describe, it} from 'node:test';
-import {estimateBuilding, buildingCsv, validateMeters, meanDays} from '../../static/js/components/buildingProfiles.js';
+import {estimateBuilding, buildingCsv, measuredMeters, validateMeters, meanDays} from '../../static/js/components/buildingProfiles.js';
 
 const library = new URL('../../static/load-profiles/', import.meta.url);
 const catalog = JSON.parse(readFileSync(new URL('catalog.json', library)));
@@ -47,6 +47,24 @@ describe('Reference building loads', () => {
         for (const value of [0, -1, Infinity, NaN]) assert.throws(() => building('energy', value));
         assert.throws(() => building('peak', 1, 2022.5));
         assert.throws(() => estimateBuilding(bytes.slice(0, 860), catalog, 'Chicago', 2017, {kind: 'SmallOffice'}));
+    });
+    it('carries only measured meter columns and preserves the original precision and signs', () => {
+        const meter = (name, reading) => {
+            const fields = {name, loadProfile: Array(8760).fill(reading)};
+            return {getProperty: key => fields[key]};
+        };
+        const loads = [meter('004', -1.2), meter('school', 80), meter('Store', 42.1999999999985)];
+        assert.deepEqual(measuredMeters(loads, null), loads);
+        const measured = measuredMeters(loads, {buildings: [{name: 'SCHOOL'}]});
+        const source = [['004', 'school', 'Store'], ...Array(8760).fill(['-1.20', '80', '42.19999999999850'])];
+        const estimate = [{name: 'school', kw: Array(8760).fill(123)}];
+        const csv = buildingCsv(estimate, measured, source).trim().split('\n');
+        assert.equal(csv[0], 'hour,004,Store,school');
+        assert.equal(csv[8760], '8760,-1.20,42.19999999999850,123');
+        assert.throws(() => buildingCsv([{...estimate[0], name: 'store'}], measured, source), /unique/);
+        assert.throws(() => buildingCsv(estimate, measured, source.slice(0, -1)), /preserve/);
+        source[1] = ['-1.20', '80', '100'];
+        assert.throws(() => buildingCsv(estimate, measured, source), /preserve/);
     });
     it('uses one-based hours and preserves numeric-looking IDs and the requested peak', () => {
         const csv = buildingCsv([{name: '004', ...building('peak', 43.25)}]).trim().split('\n');

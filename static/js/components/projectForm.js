@@ -249,6 +249,8 @@ function profileProblem(parser) {
             return issue('Match the load CSV to the circuit', file, 'Supply hourly readings for every circuit load, including ' + missing[0] + '.');
         }
     }
+    const invalidRate = document.querySelector('#meter-growth input:invalid');
+    if (invalidRate) return issue('Check meter growth', invalidRate, invalidRate.validationMessage);
     if (growth?.value.trim()) {
         let rates;
         try {

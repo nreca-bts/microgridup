@@ -255,6 +255,7 @@ class CsvLoadParser {
     
     modal;
     #revision = 0;
+    sourceFile = null;
     #csvLoadsElements;  // - Array of load CircuitElements that is created after a CSV is parsed. They can be added to the model later
     #observers;
 
@@ -317,6 +318,7 @@ class CsvLoadParser {
 
     clear() {
         this.#revision++;
+        this.sourceFile = null;
         this.modal.setBanner('', ['hidden']);
         this.#csvLoadsElements = null;
         for (const observer of this.#observers) observer.handleParsedCsv();
@@ -378,7 +380,8 @@ class CsvLoadParser {
                     type: 'load'
                 });
                 element.setProperty('loadProfile', loadProfile);
-                element.setProperty('kw', Math.max(...loadProfile));
+                // An export-only meter has no positive demand. Retain its signed hourly data.
+                element.setProperty('kw', Math.max(0, ...loadProfile));
                 // The wizard models a balanced three-phase load. These service counts
                 // govern the cost of disconnects, not the phases used in OpenDSS.
                 element.setProperty('singlePhaseLoadCount', 0);
@@ -386,6 +389,7 @@ class CsvLoadParser {
                 csvLoadsElements.push(element);
             }
         }
+        this.sourceFile = file;
         this.#csvLoadsElements = csvLoadsElements;
         for (const ob of this.#observers) {
             ob.handleParsedCsv();

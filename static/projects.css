@@ -360,3 +360,23 @@ main > .step {
 @media (max-width: 38rem) {
     .step .step-status { display: block; margin: .25rem 0 0; }
 }
+
+/* Keep long CSV headings readable without stretching the editor grid. */
+.step .load-adjustments > .chunk { align-self: start; }
+#modelInfoForm .load-adjustments input[type=file] { flex-basis: auto; }
+#meter-growth :is(details, .growth-rates) { width: 100%; }
+#meter-growth details > .chunk { display: block; margin: 0; padding: 0; }
+#meter-growth textarea { display: block; width: 100%; min-height: 4rem; }
+.growth-rates:empty, .growth-rates small:empty { display: none; }
+.growth-rates > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 4rem) auto;
+    gap: .375rem;
+    align-items: center;
+    overflow-wrap: anywhere;
+    padding-block: .25rem;
+}
+.growth-rates span { font-size: .875rem; }
+.growth-rates button { padding-inline: .25rem; margin: 0; background: transparent; color: var(--green); }
+.growth-rates button:hover { color: white; }
+.growth-rates small { grid-column: 1 / -1; }
