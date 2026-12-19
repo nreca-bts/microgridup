@@ -105,7 +105,7 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
         height: auto !important;
         margin-inline: auto;
     }
-    tr, li, .tableDiv table:not(.metrics, .upgrades) { break-inside: avoid; }
+    tr, li, p, .tableDiv table:not(.metrics, .upgrades) { break-inside: avoid; }
     table { table-layout: fixed; }
     th, td {
         font-size: 8.5pt;
