@@ -14,7 +14,7 @@ class RefreshTests(unittest.TestCase):
 		temp = TemporaryDirectory()
 		self.addCleanup(temp.cleanup)
 		root = Path(temp.name)
-		app = Path(mgu.MGU_DIR)
+		app = Path(__file__).resolve().parents[1]
 		(root / 'templates').symlink_to(app / 'templates', target_is_directory=True)
 		project = self.project = root / 'projects' / 'campus'
 		project.mkdir(parents=True)
