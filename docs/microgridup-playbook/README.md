@@ -486,7 +486,7 @@ the fuel inventory of the single-island design.
 60-minute readings to hourly kW. Select the interval, units (average kW
 or kWh per interval) and timestamp position. Review the year and
 consumption, then choose **Use hourly loads**. Resolve any gaps or
-duplicates in the source file. See the [timestamped example](../input_formats.md#timestamped-interval-csv).
+duplicates in the source file. See the [timestamped example](https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md#timestamped-interval-csv).
 
 **Estimate loads by building** creates a load CSV when you lack interval
 data. Choose a reference climate, name a meter and select a building type.
