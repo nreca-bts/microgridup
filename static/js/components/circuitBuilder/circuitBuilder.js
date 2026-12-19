@@ -201,6 +201,7 @@ class CircuitElement {
 class CsvLoadParser {
     
     modal;
+    #revision = 0;
     #csvLoadsElements;  // - Array of load CircuitElements that is created after a CSV is parsed. They can be added to the model later
     #observers;
 
@@ -232,8 +233,8 @@ class CsvLoadParser {
         const that = this;
         input.addEventListener('change', async function() {
             try {
-                await that.parseCsv(this.files[0]);
-                modal.setBanner('', ['hidden']);
+                if (this.files.length) await that.parseCsv(this.files[0]);
+                else that.clear();
             } catch (e) {
                 modal.setBanner(e.message, ['caution']);
             }
@@ -261,6 +262,13 @@ class CsvLoadParser {
         }
     }
 
+    clear() {
+        this.#revision++;
+        this.modal.setBanner('', ['hidden']);
+        this.#csvLoadsElements = null;
+        for (const observer of this.#observers) observer.handleParsedCsv();
+    }
+
     /**
      * - Create an array of load objects as a result of parsing the CSV
      * @param {File} file
@@ -270,21 +278,23 @@ class CsvLoadParser {
         if (!(file instanceof File)) {
             throw TypeError('"file" argument must be instanceof File.');
         }
+        this.clear();
+        const revision = this.#revision;
         const csvLoadsElements = [];
-        const data = await new Promise(function(resolve, reject) {
+        const data = await new Promise((resolve, reject) => {
             Papa.parse(file, {
                 complete: function(results, file) {
                     resolve(results);
                 },
                 // Meter IDs are text, even when they look like numbers (e.g. "004").
                 dynamicTyping: false,
-                error: function(error, file) {
-                    reject(error.message);
-                },
+                error: error => revision === this.#revision ? reject(error) : resolve(),
                 header: false,
                 skipEmptyLines: true,
             });
         });
+        // An older read may finish after the user removed or replaced its file.
+        if (revision !== this.#revision) return;
         // - omf's microgridDesign model needs exactly one year of hourly data, so every REopt run fails for any other number of rows
         if (data.data.length - 1 !== 8760) {
             throw Error(`CSV parsing failed. The load profile CSV must have exactly 8760 rows of hourly data, not including the required heading row. This file has ${Math.max(data.data.length - 1, 0)}.`);
@@ -1338,8 +1348,10 @@ class CircuitTableView {
                 if (readOnly.includes(key)) {
                     valueInput.disabled = true;
                 }
-                if (element.getProperty('type') === 'load' && ['kw'].includes(key)) {
+                if (element.getProperty('type') === 'load' && ['kw', 'loadProfile'].includes(key)) {
                     valueInput.disabled = true;
+                    valueInput.dataset.meter = element.fullName;
+                    valueInput.dataset.property = key;
                 }
                 rows.push([null, propertySpan, valueInput, errorElement]);
             }

@@ -47,19 +47,44 @@ export function initializeCircuit(in_data, forgetSubmittedCircuit) {
     }
 
     // Keep meter IDs as text, including leading zeros, when replacing a CSV.
+    let selected = in_data.ADDITIONAL_LOADSHAPE_METER;
     csvLoadParser.addObserver({
         handleParsedCsv() {
             const loads = csvLoadParser.getLoads();
-            if (!loads) return;
             const select = document.getElementById('additionalLoadshapeMeterSelect');
-            const selected = select.value || in_data.ADDITIONAL_LOADSHAPE_METER;
+            if (select.options.length > 1) selected = select.value;
             select.options.length = 1;
+            if (!loads) return;
+            if (refreshWizardLoads(circuitModel.getElements())) forgetSubmittedCircuit();
             for (const load of loads) {
                 const name = load.getProperty('name');
                 select.add(new Option(name, name, false, name === selected));
             }
         }
     });
+}
+
+// The wizard writes each meter's peak kW to OpenDSS. Replacing a CSV
+// must update the read-only fields and the data sent by Submit circuit.
+function refreshWizardLoads(elements) {
+    const loads = window.csvLoadParser.getLoads();
+    if (!elements.length || !loads || !document.querySelector('[name=LOAD_CSV]')?.files.length) return false;
+    const meters = new Map(loads.map(load => [load.fullName.toLowerCase(), load]));
+    let changed = false;
+    for (const element of elements) {
+        if (element.getProperty('type') !== 'load') continue;
+        const meter = meters.get(element.fullName.toLowerCase());
+        if (!meter) continue;
+        if (Number(element.getProperty('kw')) !== meter.getProperty('kw')) changed = true;
+        element.setProperty('kw', meter.getProperty('kw'));
+        element.setProperty('loadProfile', meter.getProperty('loadProfile'));
+    }
+    // Preserve unsaved edits and validation messages on other circuit elements.
+    for (const field of document.querySelectorAll('#circuitTableView [data-meter]')) {
+        const meter = meters.get(field.dataset.meter.toLowerCase());
+        if (meter) field.value = meter.getProperty(field.dataset.property);
+    }
+    return changed;
 }
 
 function defaultCircuit() {
@@ -74,6 +99,8 @@ function defaultCircuit() {
 }
 
 export function chooseCircuitSource(forgetSubmittedCircuit) {
+    // Keep the draft in this page only. An upload must never submit wizard elements.
+    let wizardDraft;
     const sections = document.querySelectorAll('div.desc');
     for (const section of sections) section.style.display = 'none';
     for (const input of document.querySelectorAll('input[name="circuit"]')) {
@@ -85,10 +112,15 @@ export function chooseCircuitSource(forgetSubmittedCircuit) {
             // Switching the source invalidates the last submission and its preview.
             forgetSubmittedCircuit();
             if (input.value === 'Creator') {
-                for (const element of defaultCircuit()) window.circuitModel.addElement(element);
+                if (wizardDraft) refreshWizardLoads(wizardDraft);
+                for (const element of wizardDraft ?? defaultCircuit()) window.circuitModel.addElement(element);
+                wizardDraft = undefined;
             } else {
-                const stations = window.circuitModel.getElements(element => element.getProperty('type') === 'substation');
-                for (const station of stations) window.circuitModel.removeElement(station.fullName);
+                const elements = window.circuitModel.getElements();
+                if (elements.length) wizardDraft = elements;
+                for (const element of elements) {
+                    if (element.getProperty('type') === 'substation') window.circuitModel.removeElement(element.fullName);
+                }
             }
         });
     }

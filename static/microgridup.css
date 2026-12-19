@@ -94,12 +94,22 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
         min-width: 0;
         max-width: none;
     }
-    h3 { break-after: avoid; }
-    tr, li, .plotly-graph-div { break-inside: avoid; }
+    h3, h3 + p, thead { break-after: avoid; }
+    /* Plotly gives the wrapper a fixed screen height. Keep its new SVG intact. */
+    div:has(> .plotly-graph-div) {
+        break-inside: avoid;
+        height: auto !important;
+    }
+    .plotly-graph-div {
+        width: 660px !important;
+        height: auto !important;
+        margin-inline: auto;
+    }
+    tr, li, .tableDiv table:not(.metrics, .upgrades) { break-inside: avoid; }
     table { table-layout: fixed; }
     th, td {
         font-size: 8.5pt;
-        padding: 4pt 3pt;
+        padding: 3pt;
         white-space: normal;
         overflow-wrap: anywhere;
     }

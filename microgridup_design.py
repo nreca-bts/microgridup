@@ -7,7 +7,7 @@ from types import MappingProxyType
 from pathlib import Path
 import jinja2 as j2
 import plotly.graph_objects as go
-from microgridup_plot import style_chart
+from microgridup_plot import equipment_colors, style_chart
 from microgridup_assets import project_plotlyjs
 import numpy as np
 import pandas as pd
@@ -1532,37 +1532,37 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 				font = dict(
 					family="sans-serif",
 					color="black"))
-			if k == 'Resilience Overview - Longest Outage Survived':
-				# Protect against empty chart_data.
-				try:
-					min_ = min(chart_data[0]['y'])
-					max_ = max(chart_data[0]['y'])
-					mean = statistics.mean(chart_data[0]['y'])
-					stdev = statistics.stdev(chart_data[0]['y']) if len(chart_data[0]['y']) > 1 else 0
-				except Exception:
-					min_, max_, mean, stdev = 0, 0, 0, 0
-				stat_y_spacing = [(max_ * 1.25) - (i * (((max_ * 1.25) - max_) / 6)) for i in range(1, 6)]
-				fig.add_annotation(x=8500, y=(max_ * 1.25), text=f'Min hours: {format(min_, ".3f")}', showarrow=False, xanchor="right")
-				fig.add_annotation(x=8500, y=stat_y_spacing[0], text=f'Max hours: {format(max_, ".3f")}', showarrow=False, xanchor="right")
-				fig.add_annotation(x=8500, y=stat_y_spacing[1], text=f'Mean hours: {format(mean, ".3f")}', showarrow=False, xanchor="right")
-				fig.add_annotation(x=8500, y=stat_y_spacing[2], text=f'Mean + 1σ hours: {format(mean + stdev, ".3f")}', showarrow=False, xanchor="right")
-				fig.add_annotation(x=8500, y=stat_y_spacing[3], text=f'Mean + 2σ hours: {format(mean + (2 * stdev), ".3f")}', showarrow=False, xanchor="right")
-				fig.add_annotation(x=8500, y=stat_y_spacing[4], text=f'Mean + 3σ hours: {format(mean + (3 * stdev), ".3f")}', showarrow=False, xanchor="right")
-				fig.update_xaxes(title_text='Hour of year when outage starts')
-				fig.update_yaxes(title_text='Hours')
-			if k == 'Outage Survival Probability':
+			if v == 'resilienceData1':
+				profile = chart_data[0]
+				# Older OMF plots numbered starts from zero. Use the same
+				# one-based hours as REopt requests and current reports.
+				if profile.get('x') == list(range(8760)):
+					fig.data[0].x = list(range(1, 8761))
+				hours = profile.get('y', [])
+				if hours:
+					mean = statistics.mean(hours)
+					stdev = statistics.stdev(hours) if len(hours) > 1 else 0
+					fig.add_annotation(xref='paper', yref='paper', x=0, y=1.04, xanchor='left', yanchor='bottom',
+						text=f'Min {min(hours):,} h · Mean {mean:,.1f} h · Max {max(hours):,} h · σ {stdev:,.1f} h',
+						hovertext='<br>'.join(f'Mean + {k}σ: {mean + k * stdev:,.3f} h' for k in (1, 2, 3)),
+						showarrow=False, font_size=12)
+				fig.update_xaxes(title_text='Hour of year when outage starts', separatethousands=True)
+				fig.update_yaxes(title_text='Hours', exponentformat='none', separatethousands=True)
+			elif v == 'resilienceProbData1':
 				fig.update_xaxes(title_text='Length of outage (hours)')
-				fig.update_yaxes(title_text='Probability')
-			if k == 'Generation Serving Load':
-				fig.update_yaxes(title_text='kW')
-			if k == 'Solar Generation Detail':
-				fig.update_yaxes(title_text='kW')
-			if k == 'Wind Generation Detail':
-				fig.update_yaxes(title_text='kW')
-			if k == 'Fossil Generation Detail':
-				fig.update_yaxes(title_text='kW')
-			if k == 'Storage Charge Source':
-				fig.update_yaxes(title_text='kW')
+				fig.update_yaxes(title_text='Probability', tickformat='.0%', hoverformat='.2%')
+			elif v == 'batteryChargeData1':
+				# Legacy OMF plotted the raw fractions. Modern OMF already
+				# multiplies them by 100. Never guess from a small maximum.
+				charge = allOutData.get('chargeLevelBattery1')
+				values = chart_data[0].get('y')
+				if charge and values == charge:
+					fig.update_yaxes(tickformat='.0%', hoverformat='.2%')
+				elif charge and values == [100 * x for x in charge]:
+					fig.update_yaxes(ticksuffix='%', hoverformat='.2f')
+			else:
+				equipment_colors(fig)
+				fig.update_yaxes(title_text='kW', exponentformat='none', separatethousands=True)
 			fig.update_yaxes(rangemode="tozero")
 			style_chart(fig)
 			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
@@ -1590,12 +1590,13 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 		title='Generation Overview',
 		font=dict(family="sans-serif",
 		color="black"),
-		xaxis_title='Generation, storage and load',
+		xaxis=dict(tickmode='array', tickvals=list(df.columns),
+			ticktext=[label.replace(' k', '<br>k') for label in df.columns]),
 		yaxis_title='kW or kWh as indicated',
-		legend=dict(orientation='h'))
-	max_ = df.max().max()
+		legend=dict(orientation='h', y=-.22))
 	if 'fuelUsedDieselRounded1' in allOutData:
-		generation_fig.add_annotation(x=4, y=(max_ * 1.2), text=f'Annual diesel use (thousand gal): {allOutData["fuelUsedDieselRounded1"] / 1000.0}', showarrow=False, xanchor="left")
+		generation_fig.add_annotation(xref='paper', yref='paper', x=0, y=1.04, xanchor='left', yanchor='bottom',
+			text=f'Annual diesel use (thousand gal): {allOutData["fuelUsedDieselRounded1"] / 1000.0}', showarrow=False)
 	style_chart(generation_fig)
 	generation_fig_html = generation_fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
 	all_html = generation_fig_html + all_html

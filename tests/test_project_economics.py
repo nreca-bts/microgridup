@@ -95,6 +95,30 @@ class ProjectEconomicsTests(unittest.TestCase):
 			self.assertEqual(next(csv.DictReader(file))['Emissions Reduction (Yr 1 % CO2)'], '')
 		self.assertEqual(mgu._portfolio_emissions(['a'], [10], [float('nan')]), (10, None))
 
+	def test_old_and_new_plots_show_the_same_hours_and_percentages(self):
+		for offset, charge in [(0, [.005]), (1, [.5])]:
+			name = f'mg{offset}'
+			self.save_run(name, 12345, 8000, -1234, demandCostBAU1=1, demandCost1=2,
+				energyCostBAU1=3, energyCost1=4, totalCostBAU1=5, totalCost1=6,
+				powerGenerationData1='[]', solarData1='[]', windData1='[]', dieselData1='[]',
+				chargeLevelBattery1=[.005], batteryChargeData1=json.dumps([{'y': charge}]),
+				resilienceData1=json.dumps([{'x': list(range(offset, 8760 + offset)), 'y': [0] * 8760}]))
+			folder = Path('reopt_' + name)
+			(folder / 'allInputData.json').write_text(json.dumps({
+				'solarExisting': 0, 'windExisting': 0, 'genExisting': 0,
+				'batteryKwExisting': 0, 'batteryKwhExisting': 0,
+			}))
+			(folder / 'results.json').write_text(json.dumps({
+				'ElectricLoad': {'load_series_kw': [3], 'critical_load_series_kw': [2]}}))
+			with patch.object(mgu.go.Figure, 'to_html', autospec=True, return_value='') as render:
+				mgu.microgridup_design._microgrid_design_output(str(folder), self.logger, strict=True)
+			soc, hours = [call.args[0] for call in render.call_args_list[:2]]
+			self.assertEqual(list(soc.data[0].y), charge)
+			self.assertEqual(soc.layout.yaxis.tickformat, None if offset else '.0%')
+			self.assertEqual(soc.layout.yaxis.ticksuffix, '%' if offset else None)
+			self.assertEqual(list(hours.data[0].x), list(range(1, 8761)))
+			self.assertEqual(len(hours.layout.annotations), 1)
+
 	def test_detail_html_uses_annual_fuel_and_one_offline_plotly_bundle(self):
 		self.save_run('mgCentral', 12345, 8000, -1234,
 			fuelUsedDieselRounded1=2500, demandCostBAU1=1, demandCost1=2,

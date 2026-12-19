@@ -7,7 +7,7 @@ from types import MappingProxyType
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from microgridup_plot import style_chart
+from microgridup_plot import equipment_colors, style_chart
 from microgridup_assets import project_plotlyjs
 import jinja2 as j2
 from omf.solvers.opendss import dssConvert
@@ -789,6 +789,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		xanchor='left',
 		font={'size': 12}
 	)
+	equipment_colors(cost_breakdown_fig)
 	style_chart(cost_breakdown_fig)
 	return cost_breakdown_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 
@@ -821,7 +822,7 @@ def summary_charts(stats):
 		xaxis={'type': 'category'},
 		title = 'Microgrid Load and Generation',
 		legend = legend_spec,
-		yaxis = {'ticksuffix': " kW"},
+		yaxis = {'ticksuffix': ' kW', 'exponentformat': 'none', 'separatethousands': True},
 		font=dict(
 			family="sans-serif",
 			color="black"
@@ -866,12 +867,13 @@ def summary_charts(stats):
 		xaxis={'type': 'category'},
 		title = 'Generation by Technology',
 		legend = legend_spec,
-		yaxis = {'ticksuffix': " kW"},
+		yaxis = {'ticksuffix': ' kW', 'exponentformat': 'none', 'separatethousands': True},
 		font = dict(
 			family="sans-serif",
 			color="black"
 		)
 	)
+	equipment_colors(gen_mix_fig)
 	style_chart(gen_mix_fig)
 	gen_mix_html = gen_mix_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Energy and power need independent scales.
@@ -891,8 +893,9 @@ def summary_charts(stats):
 		xaxis={'type': 'category'},
 		title='Battery Energy Capacity',
 		legend=legend_spec,
-		yaxis={'ticksuffix': ' kWh'}
+		yaxis={'ticksuffix': ' kWh', 'exponentformat': 'none', 'separatethousands': True}
 	)
+	equipment_colors(storage_fig)
 	style_chart(storage_fig)
 	storage_html = storage_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Financial Summary
@@ -923,7 +926,7 @@ def summary_charts(stats):
 		xaxis={'type': 'category'},
 		title = 'Financial Summary',
 		legend = legend_spec,
-		yaxis = {'tickprefix': "$"},
+		yaxis = {'tickprefix': "$", 'hoverformat': ',.2f'},
 		font = dict(
 			family="sans-serif",
 			color="black"

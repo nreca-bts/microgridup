@@ -792,6 +792,9 @@
 				fileInput.value = '';
 				event.target.style.display = 'none';
 				toggleRemoveButton(chunk);
+				if (fileInputName === 'LOAD_CSV' || fileInputName === 'LOAD_CSV_NAME') {
+					window.csvLoadParser.clear();
+				}
 				// - Without its file, the circuit is no longer submitted
 				if (fileInputName === 'BASE_DSS_NAME') {
 					forgetSubmittedCircuit();
