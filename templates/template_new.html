@@ -88,6 +88,22 @@
                 <div id="year"></div>
                 <p class="hint">Use lowercase letters, digits and hyphens for the name. Supply 8,760 hourly kW readings per meter and check the load year.</p>
                 <div id="load-summary" class="study-summary" role="status"></div>
+                <details id="load-duration" hidden>
+                    <summary>Load duration curve</summary>
+                    <p id="load-stats" class="hint"></p>
+                    <svg viewBox="0 0 564 174" role="img" aria-label="Hourly demand ranked from highest to lowest" aria-describedby="load-stats">
+                        <path d="M92 16 H556 M92 78 H556 M92 140 H556" fill="none" stroke="var(--rule)"/>
+                        <polyline fill="none" stroke="var(--green)" stroke-width="2"/>
+                        <g text-anchor="end">
+                            <text x="84" y="21"></text>
+                            <text x="84" y="83"></text>
+                            <text x="84" y="145">0 kW</text>
+                        </g>
+                        <text x="92" y="166">1</text>
+                        <text x="324" y="166" text-anchor="middle">Hours at or above demand</text>
+                        <text x="556" y="166" text-anchor="end">8,760</text>
+                    </svg>
+                </details>
                 <details{% if in_data.DESCRIPTION %} open{% endif %}><summary>Project description</summary>
                 <div class="chunk">
                     <label class="tooltip" for="DESCRIPTION">Description<span class="classic">Include an optional description of the project. Max 140 characters.</span></label>
@@ -101,12 +117,13 @@
                         <div id="LOAD_GROWTH_PERCENT"></div>
                         <div id="LOAD_GROWTH_SPECIFIC"></div>
                         <div class="chunk">
-                            <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Upload a CSV file with a single column of values to add to a specific meter's load profile. Must have the same number of rows as your load data (typically 8760 for one year of hourly data).</span></label>
+                            <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Use one column of 8,760 hourly kW values without a header. These values are added to the chosen meter after growth.</span></label>
                             {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}
                             <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv"{% if not in_data.get('legacy_adjusted_loads') %} checked{% endif %}>
                                 Reuse additional_loadshape.csv unless replaced</label>
                             {% endif %}
-                            <input type="file" id="ADDITIONAL_LOADSHAPE" name="ADDITIONAL_LOADSHAPE" accept=".csv">
+                            <input type="file" id="ADDITIONAL_LOADSHAPE" name="ADDITIONAL_LOADSHAPE" class="file-input" accept=".csv">
+                            <button type="button" class="remove-btn">Remove File</button>
                         </div>
                         <div class="chunk">
                             <label class="tooltip" for="additionalLoadshapeMeterSelect">Meter for Additional Loadshape<span class="classic">Select which meter to apply the additional loadshape to. The dropdown populates automatically based on the meters in your load CSV.</span></label>
@@ -880,8 +897,8 @@
 				fileInput.value = '';
 				event.target.style.display = 'none';
 				toggleRemoveButton(chunk);
-				if (fileInputName === 'HISTORICAL_OUTAGES') {
-					document.getElementById('HISTORICAL_OUTAGES').dispatchEvent(new Event('change', {bubbles: true}));
+				if (fileInputName === 'HISTORICAL_OUTAGES' || fileInputName === 'ADDITIONAL_LOADSHAPE') {
+					document.getElementById(fileInputName).dispatchEvent(new Event('change', {bubbles: true}));
 				}
 				if (fileInputName === 'LOAD_CSV' || fileInputName === 'LOAD_CSV_NAME') {
 					window.csvLoadParser.clear();
@@ -1116,7 +1133,7 @@
 		{% endif %}
 		for (const initialize of [initializeStudyEditor, initializeStudySummary]) {
 			try {
-				initialize(in_data);
+				initialize(in_data, fetchProject);
 			} catch (error) {
 				console.warn('Could not initialize ' + initialize.name, error);
 			}

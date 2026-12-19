@@ -158,6 +158,8 @@ def wizard(page):
 	expect(page.locator('#criticalLoadsSelect')).to_have_count(0)
 	expect(page.locator('#circuitTableView')).to_contain_text('0.00 kvar at peak')
 	print('Wizard kept its meter and refreshed the peak after CSV replacement.')
+	from tests.browser_demand import demand_preview
+	demand_preview(page)
 
 
 def manual_project(page):

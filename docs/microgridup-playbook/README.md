@@ -486,6 +486,14 @@ the fuel inventory of the single-island design.
    counts after submitting. Each circuit load needs a matching profile,
    including loads outside the proposed microgrids.
 
+Open **Load duration curve** to see how often demand reaches each level.
+The preview starts with all CSV meters. After circuit submission it uses
+the matched circuit loads. It applies global growth, then meter growth,
+then the additional profile (8,760 hourly kW values in one column without
+a heading). The peak before adjustments uses the original readings.
+Load factor is average demand divided by peak demand. Net exports count
+as zero demand.
+
 **Upload circuit from file**
 
 Choose an OpenDSS file (.dss) or a ZIP containing the circuit and every
@@ -552,7 +560,8 @@ a meter** to filter the list. Set the outage duration in whole hours
 from 1 through 8,760. The default is 48 hours.
 
 Check the coincident peak and energy for the selected meters. This
-estimate includes load growth and excludes any additional load profile.
+estimate includes load growth and adds the additional profile if its
+meter is critical.
 REopt sizes each microgrid for one outage around that island's own
 critical peak. Check the Overview results for other start times.
 
