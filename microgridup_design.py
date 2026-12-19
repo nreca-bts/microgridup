@@ -14,6 +14,7 @@ import microgridup
 import microgridup_hosting_cap
 import microgridup_validation
 import microgridup_resilience
+import microgridup_resume as resume
 from omf.models import microgridDesign, __neoMetaModel__
 import omf.solvers.reopt_jl as reopt_jl
 import concurrent.futures
@@ -310,11 +311,19 @@ def run_reopt(data, logger, invalidate_cache):
 	assert isinstance(invalidate_cache, bool)
 	# - immutable_data is only used as a precaution in single-processing mode
 	immutable_data = microgridup.get_immutable_dict(data)
-	_create_production_factor_series_csv(immutable_data, logger, invalidate_cache)
+	version = resume.solver_version(logger)
+	retry = resume.retrying()
+	# An explicit retry must not fall back to the older CLI cache on a
+	# missing checkpoint or an unknown solver version.
+	if retry:
+		invalidate_cache = True
+	refresh_profiles = not version if retry else invalidate_cache
+	resources = _create_production_factor_series_csv(immutable_data, logger, refresh_profiles, version=version)
+	checkpoints = resume.IslandCheckpoints(retry, version, resources) if version and resources else None
 	# - Run REopt for each microgrid
 	process_argument_lists = []
 	for mg_name in data['MICROGRIDS']:
-		process_argument_lists.append([data, mg_name, logger, invalidate_cache])
+		process_argument_lists.append([data, mg_name, checkpoints, invalidate_cache])
 		# - Uncomment to run in single-process mode
 		# _run(immutable_data, mg_name, logger, invalidate_cache)
 	# - Uncomment to run in multiprocessing mode
@@ -478,16 +487,16 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 	_microgrid_design_output(directory, logger)
 
 
-def _multiprocessing_run(data, mg_name, logger, invalidate_cache):
+def _multiprocessing_run(data, mg_name, checkpoints, invalidate_cache):
 	'''
 	This function calls _run() with the expected argument types
 	'''
 	immutable_data = microgridup.get_immutable_dict(data)
 	logger = microgridup.setup_logging('logs.log', mg_name)
-	_run(immutable_data, mg_name, logger, invalidate_cache)
+	_run(immutable_data, mg_name, logger, invalidate_cache, checkpoints)
 
 
-def _run(data, mg_name, logger, invalidate_cache):
+def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
 	'''
 	Generate full microgrid design for given microgrid spec dictionary and circuit file (used to gather distribution assets). Generate the microgrid
 	specs for REOpt.
@@ -521,7 +530,12 @@ def _run(data, mg_name, logger, invalidate_cache):
 		input_path = Path(fresh, 'allInputData.json')
 		inputs = json.loads(input_path.read_text())
 		_set_technology_parameters(inputs, existing)
-		if not _prepare_reopt_run(fresh, reopt_dirname, inputs, invalidate_cache, logger):
+		# Only an explicit retry can bypass the GUI's fresh-run default. Keep
+		# the existing consistency checks and regenerate reports on every hit.
+		reuse = checkpoints is not None and checkpoints.matches(reopt_dirname, inputs)
+		if not _prepare_reopt_run(fresh, reopt_dirname, inputs, invalidate_cache and not reuse, logger):
+			if reuse:
+				logger.warning('Resuming %s from the verified solve in the previous attempt.', reopt_dirname)
 			return
 	# - Run REopt
 	_maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger)
@@ -539,6 +553,9 @@ def _run(data, mg_name, logger, invalidate_cache):
 		microgridup._warn_user(_moved_outage_warning(mg_name, json.loads(prepared['allInputData.json']), *moved), logger)
 	# - Write output
 	_microgrid_design_output(reopt_dirname, logger)
+	# A moved outage no longer solves the original request.
+	if checkpoints and moved is None:
+		checkpoints.save(reopt_dirname, inputs, logger)
 
 
 def _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
@@ -1450,7 +1467,7 @@ def _generator_loading_warning(inputs, outputs):
 	return None
 
 
-def _microgrid_design_output(reopt_dirname, logger):
+def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 	''' Generate a clean microgridDesign output with edge-to-edge design. '''
 	assert isinstance(reopt_dirname, str)
 	all_html = ''
@@ -1521,6 +1538,8 @@ def _microgrid_design_output(reopt_dirname, logger):
 			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
 			all_html = all_html + fig_html
 		except Exception as e:
+			if strict and (v in allOutData or v == 'powerGenerationData1'):
+				raise ValueError(f'Cannot rebuild {k} from {reopt_dirname}.') from e
 			print(f'Failed to generate chart {k} from {reopt_dirname}: {e}')
 			logger.warning(f'Failed to generate chart {k} from {reopt_dirname}: {e}')
 			continue
@@ -1640,8 +1659,8 @@ def _get_mg_specific_reopt_inputs(data, mg_name):
 	return mg_specific_parameters
 
 
-def _create_production_factor_series_csv(data, logger, invalidate_cache):
-	"""Prepare reference profiles for existing generators without a yearly schedule."""
+def _create_production_factor_series_csv(data, logger, invalidate_cache, *, version=None):
+	"""Return a fingerprint of complete reference profiles, or None for degraded resources."""
 	assert isinstance(data, MappingProxyType)
 	assert isinstance(logger, logging.Logger)
 	assert isinstance(invalidate_cache, bool)
@@ -1664,7 +1683,7 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 	if not required:
 		stamp.unlink(missing_ok=True)
 		pd.DataFrame(profiles).to_csv(profile_csv, index=False)
-		return
+		return 'no-reference-profiles'
 	# Use private scratch space. 'loadshapes' is also a valid island name.
 	with tempfile.TemporaryDirectory(dir='.') as staging:
 		folder = str(Path(staging, 'profiles'))
@@ -1702,15 +1721,20 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		# Reuse only a complete pair of profiles for the same requested
 		# location, calendar and effective load (which sets the turbine class).
 		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime')}
-		key = sha256(json.dumps(request, sort_keys=True).encode())
+		key = sha256(json.dumps([version, request], sort_keys=True).encode())
 
-		def fingerprint():
+		def fingerprint(contents):
 			digest = key.copy()
-			digest.update(profile_csv.read_bytes())
+			digest.update(contents)
 			return digest.hexdigest()
 
-		if not invalidate_cache and profile_csv.is_file() and stamp.is_file() and stamp.read_bytes() == fingerprint().encode():
-			return
+		if not invalidate_cache and profile_csv.is_file() and stamp.is_file():
+			try:
+				contents = profile_csv.read_bytes()
+				if stamp.read_bytes() == fingerprint(contents).encode():
+					return sha256(contents).hexdigest()
+			except OSError:
+				pass  # Unreadable profiles require a fresh solve.
 		stamp.unlink(missing_ok=True)
 		with open(Path(folder, 'allInputData.json'), 'w') as f:
 			json.dump(allInputData, f, indent=4)
@@ -1758,7 +1782,9 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache):
 		# Retry incomplete results on the next run. A zero-filled fallback
 		# must never silently replace missing renewable production for good.
 		if complete:
-			stamp.write_text(fingerprint())
+			contents = profile_csv.read_bytes()
+			stamp.write_text(fingerprint(contents))
+			return sha256(contents).hexdigest()
 
 
 def _production_profile_error(folder, kinds, units):

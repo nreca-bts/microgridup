@@ -8,7 +8,7 @@
     </head>
     <body>
         <div class="generated">
-            <span>Report generated {{ (now | string).split('.')[0] | e }}</span>
+            <span>{% if refreshed %}Report refreshed from saved results{% if inputs.get("CREATION_DATE") %} for the study created {{ inputs["CREATION_DATE"] | e }}{% endif %} · {% else %}Report generated {% endif %}{{ (now | string).split('.')[0] | e }}</span>
             <button type="button" onclick="window.print()">Print overview</button>
         </div>
         {% if service and not control_completed %}

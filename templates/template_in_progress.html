@@ -96,6 +96,11 @@
                 width: 93%;
                 margin-left: 4%;
             }
+            #run-actions:not([hidden]) {
+                display: flex;
+                flex-wrap: wrap;
+                gap: .5rem;
+            }
             #logs-container {
                 white-space: pre-wrap;
                 overflow-wrap: anywhere;
@@ -159,10 +164,15 @@
             </div>
             <p id="run-notice" role="status"></p>
             <div id="run-actions" class="button-container" hidden>
-                {% if has_previous %}
-                <a class="button" href="/data/projects/{{model_name}}/output_final.html">Last successful report</a>
+                {% if can_retry %}
+                <a class="button" href="/retry/{{model_name}}">Retry latest attempt</a>
                 {% endif %}
+                {% if has_previous %}
+                <a class="button" href="/edit/{{model_name}}">Edit last successful study</a>
+                <a class="button" href="/data/projects/{{model_name}}/output_final.html">Last successful report</a>
+                {% elif not can_retry and in_data %}
                 <a class="button" href="/edit/{{model_name}}">Edit Project</a>
+                {% endif %}
                 <a class="button" href="/">All projects</a>
             </div>
             <div class="container">
@@ -195,7 +205,7 @@
         </main>
         <script type="module">
             import { showProgress } from '/static/js/progress.js';
-            showProgress({{ model_name | tojson }}, {{ (in_data | length > 0) | tojson }});
+            showProgress({{ model_name | tojson }}, {{ (in_data | length > 0) | tojson }}, {{ status | tojson }});
         </script>
     </body>
 </html>

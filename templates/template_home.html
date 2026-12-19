@@ -65,6 +65,8 @@
                     <div class="actions">
                         <a href="edit/{{project}}" aria-label="Edit {{project}}">Edit</a>
                         <button type="button" class="duplicate" aria-label="Duplicate {{project}}">Duplicate</button>
+                        <button type="button" class="refresh" hidden aria-label="Refresh report for {{project}}"
+                                title="Rebuild the report from saved results without rerunning the simulation">Refresh report</button>
                         <button type="button" class="delete" aria-label="Delete {{project}}">Delete</button>
                     </div>
                 </div>
@@ -92,6 +94,22 @@
         for (const card of cards) {
             const project = card.dataset.project;
             card.querySelector('.duplicate').addEventListener('click', () => duplicate(project));
+            const refresh = card.querySelector('.refresh');
+            refresh.addEventListener('click', async () => {
+                refresh.disabled = true;
+                refresh.textContent = 'Refreshing…';
+                try {
+                    const response = await fetch('/refresh_report/' + encodeURIComponent(project), {method: 'POST'});
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.message);
+                    location.assign(result.url);
+                } catch (error) {
+                    alert('Could not refresh the report. ' + error.message);
+                } finally {
+                    refresh.textContent = 'Refresh report';
+                    refresh.disabled = false;
+                }
+            });
             card.querySelector('.delete').addEventListener('click', () => {
                 if (confirm(`Permanently delete ${project} and its results?`)) {
                     location.assign('/delete/' + encodeURIComponent(project));
@@ -166,6 +184,7 @@
                 const statuses = await response.json();
                 for (const [name, statusElement] of projects) {
                     const responseJson = statuses[name];
+                    statusElement.closest('.box').querySelector('.refresh').hidden = responseJson?.status !== 'complete';
                     if (!Object.hasOwn(statuses, name) || !responseJson.status) {
                         statusElement.textContent = 'Project no longer available';
                         continue;

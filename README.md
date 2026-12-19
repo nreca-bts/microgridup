@@ -20,6 +20,12 @@ How would you keep a hospital and nine other critical loads running through a 48
 1. The web app will then be running at http://127.0.0.1:5001
 1. You can stop/start the app via `docker stop mgucont`/`docker start mgucont`
 
+## Recover or refresh a study
+
+**Retry latest attempt** opens the settings and uploads saved by a failed, interrupted or cancelled run. The option appears once the complete set of inputs is available. Review or edit the inputs before running again. MicrogridUP reuses a completed island design only when its inputs, solver version, resource data and saved outputs still match and the results pass validation. The previous successful report stays available until the replacement succeeds.
+
+**Refresh report** on a completed project rebuilds the overview, design charts, saved inputs and report navigation from existing results. It leaves the original map, power flow, controls and outage simulations in place. No optimization or simulation runs. If required results are missing or inconsistent, the original report stays in place. Run the analysis again to apply modeling changes.
+
 ## Shared host deployment
 
 Maintainers can [check, deploy or roll back MicrogridUP](docs/deployment.md) from GitHub Actions. Deployment is manual and uses the tested image digest for the current main commit.

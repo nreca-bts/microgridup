@@ -332,6 +332,7 @@
     {% endif %}
     <main>
         <div id='introInfo' class='step'>
+            {% if in_data.retry_revision %}<p id="retry-note" data-revision="{{ in_data.retry_revision }}">Review the latest attempt’s saved settings and files before running again.</p>{% endif %}
             <h3>Step 1: Input project information</h3>
             <form id="modelInfoForm" enctype="multipart/form-data">
                 <h5>Site and Energy Provider</h5>
@@ -630,7 +631,7 @@
     </main>
 
     <script type="module">
-	import { acceptCircuit, showProblem, runDestination, validateProject, validProjectName, watchSteps } from '/static/js/components/projectForm.js';
+	import { acceptCircuit, fetchProject, showProblem, runDestination, validateProject, validProjectName, watchSteps } from '/static/js/components/projectForm.js';
 	import { watchDraft } from '/static/js/components/projectDraft.js';
 	import { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView } from '/static/js/components/circuitBuilder/circuitBuilder.js';
 	import { REoptParametersModel, REoptParameters, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from '/static/js/components/reoptParameters/model.js';
@@ -907,7 +908,7 @@
 	/** Populate critical load selection div if editing an existing circuit. */
 	async function getLoadsFromExistingFile(MODEL_DIR, criticalLoads) {
 		try {
-			const response = await fetch('/getLoadsFromExistingFile', {
+			const response = await fetchProject('/getLoadsFromExistingFile', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json'
@@ -983,7 +984,7 @@
 		};
 		document.body.style.cursor = 'progress';
 		try {
-			const response = await fetch('/previewOldPartitions', {
+			const response = await fetchProject('/previewOldPartitions', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json'
@@ -1034,7 +1035,7 @@
 		}
 
 		try {
-			const response = await fetch('/has_cycles', {
+			const response = await fetchProject('/has_cycles', {
 				method: 'POST',
 				body: JSON.stringify({
 					MODEL_DIR: modelDir, 
@@ -1262,7 +1263,7 @@
 			const revision = previewRevision;
 			document.body.style.cursor = 'progress';
 			try {
-				const response = await fetch('previewPartitions', {
+				const response = await fetchProject('/previewPartitions', {
 					method: 'POST',
 					headers: {
 						'Content-Type': 'application/json'
@@ -1447,7 +1448,7 @@
 			return;
 		}
 		try {
-			const response = await fetch('/getPartitionCounts', {
+			const response = await fetchProject('/getPartitionCounts', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json'
@@ -1690,7 +1691,7 @@
 
 		document.getElementById('loading-background').style.display = 'block';
 		document.getElementById('loading-indicator').style.display = 'block';
-		const response = await fetch('/run', {method: 'POST', body: form1, headers: {Accept: 'application/json'}});
+		const response = await fetchProject('/run', {method: 'POST', body: form1, headers: {Accept: 'application/json'}});
 		const destination = await runDestination(response, form1.get('MODEL_DIR'));
 		window.location.assign(destination);
 		finishDraft();
@@ -1957,7 +1958,7 @@
 			// whether the circuit was originally built with the wizard or uploaded (e.g. if the user later
 			// removes an uploaded circuit and switches to "Build circuit manually").
 			const loadFile = in_data.LOAD_CSV?.endsWith('/loads_original.csv') ? 'loads_original.csv' : 'loads.csv';
-			fetch(`/rfile/${MODEL_DIR}/${loadFile}`)
+			fetchProject(`/rfile/${MODEL_DIR}/${loadFile}`)
 				.then(response => {
 					if (!response.ok) throw Error('Could not load the saved meter file. Retry or replace the CSV.');
 					return response.blob();
@@ -2003,7 +2004,7 @@
 			formData.append('onEditFlow',window.onEditFlow);
 			const revision = window.circuitRevision;
 			try {
-				const response = await fetch('/uploadDss', {
+				const response = await fetchProject('/uploadDss', {
 					method: 'POST',
 					body: formData
 				});
@@ -2041,7 +2042,7 @@
 
 		{% if not iframe_mode %}
 		watchSteps();
-		finishDraft = watchDraft(in_data.CREATION_DATE);
+		finishDraft = watchDraft(in_data.retry_revision ?? in_data.CREATION_DATE);
 		const run = document.getElementById('submitEverything');
 		function enableRun() {
 			run.disabled = false;

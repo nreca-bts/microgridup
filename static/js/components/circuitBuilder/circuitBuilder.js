@@ -1,6 +1,6 @@
 export { CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser, OutageLocationInputView };
 import { Modal, getTrashCanSvg } from '../modal.js';
-import { acceptCircuit, hasInvalidInput, showProblem, validProjectName } from '../projectForm.js';
+import { acceptCircuit, fetchProject, hasInvalidInput, showProblem, validProjectName } from '../projectForm.js';
 
 class CircuitElement {
     
@@ -1122,7 +1122,7 @@ class CircuitUserControlsView {
             formData.append('onEditFlow',window.onEditFlow);
             const revision = window.circuitRevision;
             try {
-                const response = await fetch('/wizard_to_dss', {
+                const response = await fetchProject('/wizard_to_dss', {
                     method: 'POST',
                     body: formData
                 });

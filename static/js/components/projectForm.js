@@ -1,3 +1,10 @@
+// The retry editor uses a separate saved version of the same project.
+// Keep the meter file, previews, uploads and run on that version across tabs.
+export function fetchProject(path, options) {
+    const revision = document.getElementById('retry-note')?.dataset.revision;
+    return fetch(revision ? path + '?retry=' + encodeURIComponent(revision) : path, options);
+}
+
 // Shared by the wizard, circuit uploader, and editor. A selection is only as
 // current as the submitted circuit, including its version and meter list.
 export function acceptCircuit(data, saved = false) {
