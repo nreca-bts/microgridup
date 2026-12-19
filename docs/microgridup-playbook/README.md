@@ -460,10 +460,14 @@ From the Home screen you can:
   equipment assignments, island settings, costs and overrides. Islands
   match by name. **Download comparison (CSV)** exports the results and
   differences. If both designs have a complete hourly replay, the same
-  load year, assigned critical meters and one common outage target,
+  load year, assigned critical meters, adjusted hourly critical readings
+  and one common outage target,
   **Outage starts** counts the hours when both, one or neither meets
   the target. **Download changed starts (CSV)** lists starts when only
-  one design succeeds. Both reports stay intact and no models run.
+  one design succeeds. If the targets or hourly critical demands differ,
+  each design keeps its own result. The comparison explains the mismatch
+  and omits the change in coverage and the changed-starts export.
+  Both reports stay intact and no models run.
 
 - Duplicate, edit, or delete an existing project.
 
@@ -657,7 +661,13 @@ Specifications](#microgrid-specifications) for the other defaults.
 The diesel hours estimate divides the allocated gallons times 13.1 kWh/gal
 by that island’s peak critical kW. It assumes enough generator capacity and
 constant output. It does not model dispatch, storage or renewable generation.
-See **Critical load coverage** in the finished report for outage replay.
+Expand **Fuel for critical loads by microgrid** to see the gallons needed
+at the same conversion rate for two windows. The sizing window contains
+the peak. The highest consumption window uses the most energy across
+all possible starts, including windows that continue into January.
+The margin compares the tank allocation with this larger requirement.
+These screening estimates cannot establish outage survival. See
+**Critical load coverage** in the finished report for outage replay.
 
 #### Step 5. Review and run
 

@@ -24,8 +24,9 @@ class CompareProjects(unittest.TestCase):
 		for project, count in (('one', 1), ('two', 2)):
 			directory = self.root / project
 			directory.mkdir()
-			for file in ('output_final.html', 'loads.csv', 'circuit.dss'):
+			for file in ('output_final.html', 'circuit.dss'):
 				(directory / file).touch()
+			(directory / 'loads.csv').write_text('0,1\n' + '25,10\n' * 8760)
 			islands = {f'mg{i}': {'loads': [str(i)]} for i in range(count)}
 			(directory / 'allInputData.json').write_text(json.dumps(dict(MODEL_DIR=project, MICROGRIDS=islands,
 				CRITICAL_LOADS=['0', '1'], REOPT_INPUTS={'year': 2017})))
@@ -47,7 +48,7 @@ class CompareProjects(unittest.TestCase):
 		self.assertEqual(response.status_code, 200)
 		page = response.get_data(as_text=True)
 		for row in ('2,500</td><td>5,000</td><td>+2,500', '0.0125</td><td>0.025</td><td>+0.0125',
-				'500</td><td>—</td><td>—', '8,759</td><td>8,758</td><td>-1', '100</td><td>100</td><td>0',
+				'500</td><td>—</td><td>—', '8,759</td><td>8,758</td><td>—', '100</td><td>100</td><td>0',
 				'assigned meters', 'fuel per island', 'Grid-connected load voltage &lt;script&gt;', '/load/two'):
 			self.assertIn(row, page)
 
@@ -111,7 +112,42 @@ class CompareProjects(unittest.TestCase):
 		self.assertEqual(diff['mg0 (gal)'], ['100.0', '50.0'])
 		self.assertEqual(diff['mg0 · Switch'], ['', "'  @cell"])
 		self.assertIn("'=sum(a1:b1)", diff)
-		self.assertEqual(next(row[4] for row in rows if row[1] == 'Starts meeting target (of 8,760)'), '-1')
+		self.assertEqual(next(row[4] for row in rows if row[1] == 'Starts meeting target (of 8,760)'), '')
+
+	def test_critical_profile_comparison_uses_effective_hourly_readings_for_each_meter(self):
+		self.inputs('one', MICROGRIDS={'mg0': {'loads': ['Clinic', '004']}}, CRITICAL_LOADS=['clinic', '004'])
+		self.inputs('two', MICROGRIDS={'mg0': {'loads': ['004']}, 'mg1': {'loads': ['clinic']}},
+			CRITICAL_LOADS=['CLINIC', '004'])
+		for name in ('one', 'two'):
+			(self.root / name / 'loads_original.csv').write_text('clinic,004\n' + '25,10\n' * 8760)
+		(self.root / 'one/loads.csv').write_text('Clinic,004,extra\n' + '25,10,-3\n' * 8760)
+		alternative = self.root / 'two/loads.csv'
+		alternative.write_text('004,CLINIC,extra\n' + '10.00,25.0,87\n' * 8760)
+		# Different column order, aliases and noncritical demand do not affect the comparison.
+		self.assertIn('8,759</td><td>8,758</td><td>-1', self.client.get(self.url).get_data(as_text=True))
+		self.assertEqual(self.export('changed-starts')[1][0], '2')
+		# The same source CSV and same hourly sum can conceal different demand per meter.
+		alternative.write_text('004,CLINIC,extra\n' + '10,25,87\n' * 8759 + '11,24,87\n')
+		reason = 'Critical demand differs for meter “004” at hour 8,760.'
+		html = self.client.get(self.url).get_data(as_text=True)
+		self.assertIn(reason, html)
+		self.assertIn('8,759</td><td>8,758</td><td>—', html)
+		self.assertNotIn('Download changed starts', html)
+		self.assertEqual(self.client.get(self.url + '&download=changed-starts').status_code, 409)
+		rows = self.export()
+		self.assertIn(['Start comparison unavailable', reason, '', '', '', ''], rows)
+		self.assertIn(['Results', 'Starts meeting target (of 8,760)', '8759', '8758', '', ''], rows)
+
+	def test_legacy_or_incomplete_meter_evidence_preserves_individual_results(self):
+		self.inputs('two', CRITICAL_LOADS=['0'])
+		path = self.root / 'two/loads.csv'
+		for bad in ('', 'other', '0,0\n' + '25,25\n' * 8760, '0\n' + '25\n' * 8759,
+				'0\n' + '25\n' * 8761, '0\nNaN\n' + '25\n' * 8759, '0\n' + '25\n' * 8759 + 'inf\n'):
+			with self.subTest(prefix=bad[:8], length=len(bad)):
+				path.write_text(bad)
+				rows = self.export()
+				self.assertIn(['Results', 'Starts meeting target (of 8,760)', '8759', '8758', '', ''], rows)
+				self.assertTrue(any(row[0] == 'Start comparison unavailable' for row in rows))
 
 	def test_match_the_actual_starts_including_both_directions(self):
 		self.inputs('two', CRITICAL_LOADS=['0'])
@@ -134,6 +170,9 @@ class CompareProjects(unittest.TestCase):
 			self.assertIn(reason, html)
 			self.assertNotIn('Download changed starts', html)
 			self.assertNotIn('Both meet target', html)
+			rows = self.export()
+			self.assertEqual(next(row[4] for row in rows if row[1] == 'Starts meeting target (of 8,760)'), '')
+			self.assertIn(reason, next(row[1] for row in rows if row[0] == 'Start comparison unavailable'))
 
 		unavailable('critical meters differ')
 		self.inputs('two', CRITICAL_LOADS=['0'], REOPT_INPUTS={'year': 2020})

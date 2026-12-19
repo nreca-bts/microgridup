@@ -15,6 +15,7 @@ from microgridup_study import warnings_by_priority
 
 # Only additive measures can be totaled across islands. A shared-meter NPV
 # cannot be inferred by summing separate electric bills.
+STARTS = 'Starts meeting target (of 8,760)'
 COSTS = ('CapEx ($)', 'CapEx after Tax Incentives ($)', 'O+M Costs (Yr 1 $ before tax)')
 EQUIPMENT = ('New Fossil Generation (kW)', 'New Solar (kW)', 'New Wind (kW)',
 	'New Battery Power (kW)', 'New Battery Energy Storage (kWh)')
@@ -134,7 +135,7 @@ def _study(directory, inputs):
 	values['Net present value ($)'] = total('Net Present Value ($)') if len(reports) == 1 else None
 	values.update({'Islands': len(islands), 'Assigned loads': len(meters), 'Assigned critical loads': len(critical),
 		'Total fuel allowance (gal)': sum(fuel) if None not in fuel else None,
-		'Starts meeting target (of 8,760)': sum(covered) if covered is not None else None})
+		STARTS: sum(covered) if covered is not None else None})
 	warnings = directory / 'user_warnings.txt'
 	messages = warnings_by_priority(warnings.read_text()) if warnings.is_file() else {}
 	electrical = [text for text, (_, label, _) in messages.items() if label in ('Interconnection', 'Control')
@@ -152,7 +153,36 @@ def _display(value, signed=False):
 	return '+' + text if signed and value > 0 else text
 
 
-def _start_comparison(left, right):
+def _critical_demand_issue(directories, critical):
+	"""Compare adjusted meter readings, before island grouping, in bounded memory."""
+	# loads_original.csv omits growth and additional demand. Island totals can
+	# conceal equal and opposite edits to meters that move between islands.
+	a, b = (directory / 'loads.csv' for directory in directories)
+	try:
+		with a.open(encoding='utf-8-sig', newline='') as left, b.open(encoding='utf-8-sig', newline='') as right:
+			readers = [csv.reader(f, strict=True) for f in (left, right)]
+			indexes = []
+			for reader in readers:
+				header = next(reader)
+				index = {name.casefold(): i for i, name in enumerate(header)}
+				if len(index) != len(header) or not critical.issubset(index):
+					return 'A saved load file has ambiguous or missing critical meter names.'
+				indexes.append(index)
+			columns = [(name, indexes[0][name], indexes[1][name]) for name in sorted(critical)]
+			for hour in range(1, 8761):
+				x, y = next(readers[0]), next(readers[1])
+				if len(x) != len(indexes[0]) or len(y) != len(indexes[1]):
+					raise ValueError('Incomplete meter row.')
+				for name, i, j in columns:
+					if _number(x[i]) != _number(y[j]):
+						return f'Critical demand differs for meter “{name}” at hour {hour:,}.'
+			if any(next(reader, None) is not None for reader in readers):
+				raise ValueError('Extra readings.')
+	except (OSError, ValueError, StopIteration, csv.Error):
+		return 'Both studies need 8,760 valid hourly readings for each assigned critical meter.'
+
+
+def _start_comparison(left, right, directories):
 	"""Separate the shared service mission from the cost and equipment assumptions."""
 	if any(study['covered'] is None for study in (left, right)):
 		return dict(reason='Both studies need complete hourly replays for assigned critical loads.')
@@ -164,6 +194,8 @@ def _start_comparison(left, right):
 	targets = left['durations'] | right['durations']
 	if len(targets) != 1:
 		return dict(reason='The islands need a common outage target.')
+	if issue := _critical_demand_issue(directories, left['critical']):
+		return dict(reason=issue)
 	counts = {'Both meet target': 0, 'Baseline only': 0, 'Alternative only': 0, 'Neither meets target': 0}
 	changed = []
 	for i, (a, b) in enumerate(zip(left['covered'], right['covered'])):
@@ -190,9 +222,10 @@ def compare(directories, inputs):
 		paths = [folder / file for folder in directories]
 		if not all(path.is_file() for path in paths) or not filecmp.cmp(*paths, shallow=False):
 			different.append(label)
+	starts = _start_comparison(left, right, directories)
 	rows, raw = [], []
 	for key in ('Islands', 'Assigned loads', 'Assigned critical loads', 'Total fuel allowance (gal)', 'Fuel per island (gal)', 'Outage target (h)',
-			'Starts meeting target (of 8,760)', *COSTS, 'Net present value ($)', *EQUIPMENT):
+			STARTS, *COSTS, 'Net present value ($)', *EQUIPMENT):
 		if key == 'Fuel per island (gal)':
 			a, b = (study['fuel'] for study in studies)
 			rows.append((key, ', '.join(map(_display, a)), ', '.join(map(_display, b)), '—'))
@@ -203,10 +236,11 @@ def compare(directories, inputs):
 			raw.append((key, left['target'], right['target'], None))
 			continue
 		a, b = left['values'][key], right['values'][key]
-		delta = round(b - a, 4) if a is not None and b is not None else None
+		comparable = key != STARTS or 'reason' not in starts
+		delta = round(b - a, 4) if comparable and a is not None and b is not None else None
 		rows.append((key, _display(a), _display(b), _display(delta, signed=True)))
 		raw.append((key, a, b, delta))
-	return dict(studies=studies, rows=rows, raw=raw, different=different, details=details, starts=_start_comparison(*studies))
+	return dict(studies=studies, rows=rows, raw=raw, different=different, details=details, starts=starts)
 
 
 def _csv_cell(value):

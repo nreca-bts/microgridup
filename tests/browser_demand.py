@@ -12,6 +12,10 @@ def demand_preview(page):
 	curve = page.locator('#load-duration')
 	expect(loads).to_contain_text('15 of 15 circuit loads matched')
 	expect(fuel).to_contain_text('69.5 h at 2,262.2 kW')
+	windows = page.locator('#fuel-windows')
+	windows.locator('summary').click()
+	row = windows.locator('tbody tr')
+	expect(row).to_contain_text('+6,011.9')
 	curve.locator('summary').click()
 	expect(curve.locator('polyline')).to_be_visible()
 	expect(curve).to_contain_text('Average 1,492.9 kW · Minimum 789.4 kW · Load factor 55%')
@@ -34,7 +38,24 @@ def demand_preview(page):
 	expect(loads).to_contain_text('needs 8,760 hourly')
 	expect(page.locator('#project-next')).to_contain_text('Check the additional loadshape')
 	expect(fuel).not_to_contain_text('13.1 kWh/gal')
+	expect(windows).to_be_hidden()
 	extra.locator('..').get_by_role('button', name='Remove File').click()
 	expect(loads).to_contain_text('2,992.2 kW coincident peak')
 	expect(curve).to_be_visible()
-	print('Demand, load duration and fuel previews followed growth and meter changes.')
+	expect(windows).to_be_visible()
+	page.goto('/edit/lehigh1mg')
+	windows.locator('summary').click()
+	page.locator('#outageDuration').fill('24')
+	expect(row.locator('td')).to_have_text(['24', '69.5', '12,000', '3,005.9', '3,012.1', '+8,987.9'])
+	# Imported Python projects can carry a local target, even when editing
+	# the global duration. Load that record through the saved layout path.
+	page.evaluate('''() => {
+		window.createReoptParametersMVC({mg0: {parameter_overrides: {
+			reopt_inputs: {outageDuration: 48, fuelAvailable: 3000}
+		}}});
+		document.dispatchEvent(new Event('partitionschanged'));
+	}''')
+	expect(row.locator('td')).to_have_text(['48', '17.4', '3,000', '5,988.1', '5,988.1', '−2,988.1'])
+	page.locator('#outageDuration').fill('72')
+	expect(row.locator('td').first).to_have_text('48')
+	print('Demand, load duration and fuel previews followed growth, meter changes and local targets.')

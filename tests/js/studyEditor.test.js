@@ -49,3 +49,12 @@ it('warns for different effective island settings, except for a shared budget an
     defaults.set('urdbResponse', '{"name":"custom"}');
     assert.equal(differentSettings(settings, defaults, true), false);
 });
+
+it('compares actual tank allocations with each island’s highest hourly energy window', () => {
+    const overrides = {a: {reopt_inputs: {fuelAvailable: 5}}, b: {reopt_inputs: {}}};
+    const demand = ['a', 'b'].map(name => ({name, peakKw: 65, duration: 3, sizingKwh: 100, highestKwh: 150}));
+    const estimates = fuelHours(demand, fuelAllocation('site', 20, 2, overrides), overrides, {fossil: true, dieselMax: 100});
+    assert.deepEqual(estimates.map(e => e.window.margin), [5 - 150 / 13.105, 15 - 150 / 13.105]);
+    assert.equal(estimates[0].window.sizing, 100 / 13.105);
+    assert.equal(estimates[0].window.duration, 3);
+});

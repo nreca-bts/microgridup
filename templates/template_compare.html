@@ -99,8 +99,9 @@
                A dash means unavailable or inapplicable. A shared-meter NPV requires a joint dispatch and is omitted for multi-island designs.</p>
             <h2>Outage starts{% if not starts.reason %} · {{ starts.target }} h in {{ starts.year }}{% endif %}</h2>
             {% if starts.reason %}
-            <p>Start-by-start comparison unavailable. {{ starts.reason }} The table above uses each project's own settings.</p>
+            <p>Start-by-start comparison unavailable. {{ starts.reason }} The table shows each available count and omits the change.</p>
             {% else %}
+            <p>Both designs use the same outage target, load year and hourly readings for each assigned critical meter.</p>
             <dl class="starts">
                 {% for label, count in starts.counts.items() %}
                 <div><dt>{{ label }}</dt><dd>{{ '{:,}'.format(count) }}</dd></div>
