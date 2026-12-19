@@ -466,6 +466,12 @@ On the Home screen, click **+ New Project**. For a quick test, click
 circuit, selects eight critical loads and previews one microgrid.
 Review the settings in Steps 4 and 5 before clicking **Run Project**.
 
+Use **Save draft** to keep one unfinished new project, including its files,
+in this browser profile. Anyone using that profile can open it. Choose
+**Resume draft** on New Project to return. Submit the same circuit again
+to restore its critical loads and layout, then preview before running.
+**Delete draft** removes the local copy and leaves the form unchanged.
+
 The walkthrough video uses ten critical loads and compares two manual
 layouts. To reproduce that study, follow the settings in the
 [transcript](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt).
@@ -506,6 +512,14 @@ loads against bills or meter data before relying on a result.
    counts after submitting. Each circuit load needs a matching profile,
    including loads outside the proposed microgrids.
 
+Open **Load duration curve** to see how often demand reaches each level.
+The preview starts with all CSV meters. After circuit submission it uses
+the matched circuit loads. It applies global growth, then meter growth,
+then the additional profile (8,760 hourly kW values in one column without
+a heading). The peak before adjustments uses the original readings.
+Load factor is average demand divided by peak demand. Net exports count
+as zero demand.
+
 **Upload circuit from file**
 
 Choose an OpenDSS file (.dss) or a ZIP containing the circuit and every
@@ -541,11 +555,22 @@ contain at least one load.
    loads and outage location again.
 
 The Circuit Builder models balanced three-phase loads at the substation's
-line-to-line voltage. Each feeder is 1,333 ft long and uses the
+line-to-line voltage. Under each feeder’s **Advanced** settings, enter
+length in feet and normal ampacity in amps. Defaults are 1,333 ft and
+400 A. The emergency rating is 1.5 times normal. Each feeder uses the
 [OpenDSS default line impedance](https://opendss.epri.com/Line.html)
 per 1,000 ft. Check bus voltages and delivered power. A converged solution
 can still serve much less than the specified kW at low voltage. Upload
 a circuit if these assumptions do not match your system.
+
+After submitting or uploading a circuit, check the OpenDSS snapshot in
+Step 1. It uses the circuit’s own load and generator settings. The wizard
+sets each meter to its individual maximum, which can overstate simultaneous
+demand. The CSV summary shows the highest combined hourly kW alongside
+the sum of the separate peaks. Check equipment units if a rating reaches
+ten times the site peak. Warnings about thermal limits, voltage outside
+0.95–1.05 pu or a failed snapshot are advisory. They do not replace the
+hourly power flow and outage checks.
 
 Older wizard projects retain their original 660 kvar per load. To update
 one, open **Edit** and click **Use 0.95 PF for unchanged legacy loads**
@@ -561,7 +586,8 @@ a meter** to filter the list. Set the outage duration in whole hours
 from 1 through 8,760. The default is 48 hours.
 
 Check the coincident peak and energy for the selected meters. This
-estimate includes load growth and excludes any additional load profile.
+estimate includes load growth and adds the additional profile if its
+meter is critical.
 REopt sizes each microgrid for one outage around that island's own
 critical peak. Check the Overview results for other start times.
 
@@ -640,6 +666,11 @@ export terms separately. New projects assume no exports or investment
 tax credits. Enter percentages as displayed, e.g. 8.3 for an 8.3%
 discount rate or 30 for a 30% investment tax credit. See [Microgrid
 Specifications](#microgrid-specifications) for the other defaults.
+
+The diesel hours estimate divides the allocated gallons times 13.1 kWh/gal
+by that island’s peak critical kW. It assumes enough generator capacity and
+constant output. It does not model dispatch, storage or renewable generation.
+See **Critical load coverage** in the finished report for outage replay.
 
 #### Step 5. Review and run
 
@@ -725,6 +756,11 @@ outputs:
 <caption><p>Figure 1. Screenshot of sample graphs from Overview tab</p></caption>
 
 ### Map
+
+The circuit preview and Map tab include a schematic you can use without
+map tiles or online mapping libraries. Select a load to locate it on
+the circuit. The interactive map needs its online resources for editing.
+Use **Refresh report** to add the schematic to an older saved map.
 
 The Map tab includes a GIS map of modeled microgrid or network of
 microgrids, with different colors indicating distinct microgrids. This

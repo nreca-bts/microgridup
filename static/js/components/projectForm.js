@@ -265,6 +265,10 @@ function profileProblem(parser) {
     }
     const extra = document.querySelector('[name=ADDITIONAL_LOADSHAPE]')?.value ||
         document.querySelector('[name=ADDITIONAL_LOADSHAPE_NAME]:checked');
+    const profile = document.getElementById('ADDITIONAL_LOADSHAPE');
+    if (extra && profile?.validity.customError) {
+        return issue('Check the additional loadshape', profile, profile.validationMessage);
+    }
     if (extra && !document.getElementById('additionalLoadshapeMeterSelect').value) {
         return issue('Select the additional profile’s meter', '#additionalLoadshapeMeterSelect');
     }

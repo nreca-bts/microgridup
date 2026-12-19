@@ -1,3 +1,4 @@
+import { drawDuration, watchAdditional } from './loadPreview.js';
 import { getTickedCriticalLoads } from './partitionChecks.js';
 
 // Match Python's casefold equivalences (e.g. Straße and STRASSE). Unicode
@@ -16,32 +17,55 @@ export function meterMatches(loads, circuitNames) {
     };
 }
 
-// First coincident peak and a complete window, including at year boundaries.
-// REopt applies this rule independently to each island's critical load.
-export function criticalWindow(loads, selected, duration, growth = 0, specific = {}) {
-    if (!Number.isInteger(duration) || duration < 1 || duration > 8760 || !selected.length) return null;
+// Use only the requested meters. Exports offset imports in the same hour,
+// but an export-only meter contributes zero to the sum of demand peaks.
+export function meterDemand(loads, selected, growth = 0, specific = {}, additional) {
+    if (!selected.length) return null;
     const validRate = rate => Number.isFinite(rate) && rate >= -100;
     if (!validRate(growth) || !specific || typeof specific !== 'object' || Array.isArray(specific)) return null;
     const hours = new Float64Array(8760);
+    const original = growth || Object.keys(specific).length || additional ? new Float64Array(hours.length) : null;
+    let sumKw = 0;
     const wanted = new Set(selected.map(meterKey));
     // The solver keys growth by the exact CSV heading, even with aliases.
     const headings = new Set(loads.map(load => load.getProperty('name')));
     if (Object.entries(specific).some(([name, rate]) => !headings.has(name) || !validRate(rate))) return null;
+    if (additional && (!headings.has(additional.meter) || additional.values?.length !== hours.length)) return null;
     for (const load of loads) {
         const name = load.getProperty('name');
         if (!wanted.delete(meterKey(name))) continue;
         const profile = load.getProperty('loadProfile');
         const rate = Object.hasOwn(specific, name) ? specific[name] : 0;
-        const scale = (1 + growth / 100) * (1 + rate / 100);
-        for (let i = 0; i < hours.length; i++) hours[i] += profile[i] * scale;
+        const extra = additional?.meter === name ? additional.values : null;
+        let meterPeak = 0;
+        for (let i = 0; i < hours.length; i++) {
+            if (original) original[i] += profile[i];
+            // Match apply_load_growth: neither growth rate scales the additional profile.
+            const kw = profile[i] * (1 + growth / 100) * (1 + rate / 100) + (extra ? extra[i] : 0);
+            hours[i] += kw;
+            if (kw > meterPeak) meterPeak = kw;
+        }
+        sumKw += meterPeak;
     }
-    if (wanted.size) return null;
+    if (wanted.size || !Number.isFinite(sumKw)) return null;
     let peak = 0;
+    let originalPeakKw = 0;
     for (let i = 0; i < hours.length; i++) {
         if (!Number.isFinite(hours[i])) return null;
         hours[i] = Math.max(hours[i], 0);
         if (hours[i] > hours[peak]) peak = i;
+        if (original) originalPeakKw = Math.max(originalPeakKw, original[i]);
     }
+    return {hours, peak, peakKw: hours[peak], sumKw, originalPeakKw: original ? originalPeakKw : null};
+}
+
+// First coincident peak and a complete window, including at year boundaries.
+// REopt applies this rule independently to each island's critical load.
+export function criticalWindow(loads, selected, duration, growth = 0, specific = {}, additional) {
+    if (!Number.isInteger(duration) || duration < 1 || duration > 8760) return null;
+    const data = meterDemand(loads, selected, growth, specific, additional);
+    if (!data) return null;
+    const {hours, peak} = data;
     const start = Math.min(hours.length - duration, Math.max(0, peak - Math.floor(duration / 2)));
     return {peakKw: hours[peak], kwh: hours.subarray(start, start + duration).reduce((a, b) => a + b, 0)};
 }
@@ -80,46 +104,86 @@ function show(id, text, warning = false) {
     output.classList.toggle('summary-warning', warning);
 }
 
-function describeMeters(loads, names) {
+// A large installed unit can be intentional. Ask for a units check without
+// constraining equipment sizing or mistaking the limit on new builds for a rating.
+export function equipmentChecks(ratings, peakKw) {
+    if (!(peakKw > 0)) return [];
+    const checks = [];
+    for (const {name, type, kw, kwh} of ratings) {
+        if (!Number.isFinite(kw)) continue;
+        if (type === 'storage' && Number.isFinite(kwh) && ((kw === 0) !== (kwh === 0))) {
+            checks.push(`${name} has ${format.format(kw)} kW and ${format.format(kwh)} kWh`);
+        } else if (kw >= 10 * peakKw) {
+            checks.push(`${name} is rated ${format.format(kw)} kW (${format.format(kw / peakKw)}× site peak)`);
+        }
+    }
+    return checks;
+}
+
+function describeMeters(loads, names, site, problem, additional) {
     if (!loads) return show('load-summary', '');
     const info = [`${loads.length} CSV ${loads.length === 1 ? 'meter' : 'meters'} · 8,760 hours`];
-    if (!names) return show('load-summary', info[0]);
-    const {missing, extra} = meterMatches(loads, names);
-    info.push(`${names.length - missing.length} of ${names.length} circuit loads matched`);
+    const {missing, extra} = names ? meterMatches(loads, names) : {missing: [], extra: []};
+    if (names) info.push(`${names.length - missing.length} of ${names.length} circuit loads matched`);
     if (missing.length) {
         const rest = missing.length > 5 ? ` and ${missing.length - 5} more` : '';
         info.push(`Missing profiles for ${missing.slice(0, 5).join(', ')}${rest}`);
     }
     if (extra.length) info.push(`${extra.length} unused CSV ${extra.length === 1 ? 'column' : 'columns'}`);
-    show('load-summary', info.join(' · '), missing.length > 0);
+    if (problem) info.push(problem);
+    if (!problem && !site && !missing.length) info.push('Check meter profiles and load growth settings.');
+    const checks = site && names ? equipmentChecks(window.circuitInventory?.ratings ?? [], site.peakKw) : [];
+    if (site) {
+        if (!names) info.push('All CSV meters');
+        info.push(format.format(site.peakKw) + ' kW coincident peak vs ' + format.format(site.sumKw) + ' kW sum of meter peaks');
+        if (site.originalPeakKw !== null) info.push(format.format(site.originalPeakKw) + ' kW peak before adjustments');
+        if (additional) info.push(extra.includes(additional.meter)
+            ? 'Additional loadshape is on an unused meter'
+            : 'Includes additional loadshape on ' + additional.meter);
+        if (checks.length) info.push('Check equipment units. ' + checks.slice(0, 3).join(' · ')
+            + (checks.length > 3 ? ` and ${checks.length - 3} more` : ''));
+    }
+    show('load-summary', info.join(' · '), !site || checks.length > 0 || extra.includes(additional?.meter));
 }
 
-function describeDemand(loads, names) {
+function describeDemand(loads, names, selected, growth, specific, problem, additional) {
     if (!names) return show('critical-summary', '');
-    const selected = getTickedCriticalLoads();
     const count = `${selected.length} of ${names.length} critical`;
     if (!selected.length || !loads) return show('critical-summary', count);
-    let specific;
-    try {
-        specific = JSON.parse(byId('LOAD_GROWTH_SPECIFIC').value.trim() || '{}');
-    } catch {
-        return show('critical-summary', count + ' · Check meter growth settings.', true);
-    }
+    if (problem) return show('critical-summary', count + ' · ' + problem, true);
+    if (!specific || !Number.isFinite(growth)) return show('critical-summary', count + ' · Check meter growth settings.', true);
     const duration = Number(byId('outageDuration').value);
-    const growth = Number(byId('LOAD_GROWTH_PERCENT').value);
-    const data = criticalWindow(loads, selected, duration, growth, specific);
+    const data = criticalWindow(loads, selected, duration, growth, specific, additional);
+    const adjustments = [];
+    if (growth || Object.keys(specific).length) adjustments.push('load growth');
+    if (additional && selected.some(name => meterKey(name) === meterKey(additional.meter))) {
+        adjustments.push('the additional loadshape');
+    }
     if (!data) return show('critical-summary', count + ' · Check meter profiles, growth and outage duration.', true);
     const energy = data.kwh >= 1000 ? format.format(data.kwh / 1000) + ' MWh' : format.format(data.kwh) + ' kWh';
-    const extra = document.querySelector('[name=ADDITIONAL_LOADSHAPE]')?.files?.length
-        || document.querySelector('[name=ADDITIONAL_LOADSHAPE_NAME]:checked');
-    const adjusted = growth || Object.keys(specific).length ? ' Includes load growth.' : '';
     show('critical-summary', `${count} · ${format.format(data.peakKw)} kW coincident peak · ${energy} in the ${duration}-hour window around that peak.`
-        + adjusted + (extra ? ' Excludes the additional loadshape.' : ''));
+        + (adjustments.length ? ' Includes ' + adjustments.join(' and ') + '.' : ''));
+}
+
+function activeLayout(saved) {
+    const old = byId('oldPartitionDiv');
+    return old && old.style.display !== 'none' ? saved : window.previewedMicrogrids;
+}
+
+export function islandDemand(islands, loads, selected, growth, specific, ratings, additional) {
+    const critical = new Set(selected.map(meterKey));
+    const generators = new Set(ratings.filter(asset => asset.type === 'generator' && asset.kw > 0)
+        .map(asset => meterKey(asset.name)));
+    return Object.entries(islands).map(([name, island]) => {
+        const members = island.loads.filter(load => critical.has(meterKey(load)));
+        const demand = meterDemand(loads, members, growth, specific, additional);
+        const existing = island.gen_obs_existing?.some(id => generators.has(meterKey(id))) ?? false;
+        return {name, peakKw: demand?.peakKw, existing};
+    });
 }
 
 function describeUpgrades(saved) {
-    const old = byId('oldPartitionDiv');
-    const islands = old && old.style.display !== 'none' ? saved : window.previewedMicrogrids;
+    const islands = activeLayout(saved);
     if (!islands || !window.circuitVersion || !window.circuitServices) return show('cost-summary', '');
     const prices = {
         singlePhaseRelayCost: byId('singlePhaseRelayCost').value || NaN,
@@ -135,7 +199,7 @@ function describeUpgrades(saved) {
         + `= ${dollars.format(fixed + equipment)} before generation and storage.`);
 }
 
-export function initializeStudySummary(inData) {
+export function initializeStudySummary(inData, fetchProject = fetch) {
     const filter = byId('meter-filter');
     const region = byId('critLoads');
     function filterMeters() {
@@ -153,6 +217,9 @@ export function initializeStudySummary(inData) {
     // Select All may dispatch hundreds of changes in succession. Recompute
     // profiles once per frame and only for inputs affecting critical demand.
     let pending = false;
+    const profile = watchAdditional(() => fetchProject('/rfile/' + encodeURIComponent(inData.MODEL_DIR)
+        + '/additional_loadshape.csv'), refreshDemand);
+    byId('load-duration')?.addEventListener('toggle', refreshDemand);
     function refreshDemand() {
         if (pending) return;
         pending = true;
@@ -161,12 +228,30 @@ export function initializeStudySummary(inData) {
             const loads = window.csvLoadParser.getLoads();
             const names = window.circuitVersion ? window.loadsList : null;
             filter.hidden = filter.disabled || !names || names.length < 2;
-            describeMeters(loads, names);
-            describeDemand(loads, names);
+            const growth = Number(byId('LOAD_GROWTH_PERCENT').value.trim() || NaN);
+            let specific;
+            try {
+                specific = JSON.parse(byId('LOAD_GROWTH_SPECIFIC').value.trim() || '{}');
+            } catch {
+                specific = null;
+            }
+            const {problem, additional} = profile();
+            const selected = getTickedCriticalLoads();
+            const meters = names ?? loads?.map(load => load.getProperty('name'));
+            const site = loads && !problem && meterDemand(loads, meters, growth, specific, additional);
+            describeMeters(loads, names, site, problem, additional);
+            drawDuration(site);
+            describeDemand(loads, names, selected, growth, specific, problem, additional);
+            // Recalculate these only when the layout or demand changes, not on every tank edit.
+            const layout = activeLayout(inData.MICROGRIDS);
+            const detail = site && names && layout
+                ? islandDemand(layout, loads, selected, growth, specific, window.circuitInventory?.ratings ?? [], additional) : [];
+            document.dispatchEvent(new CustomEvent('islanddemand', {detail}));
         });
     }
     function describeCircuit() {
         const inventory = window.circuitVersion && window.circuitInventory;
+        show('electrical-check', inventory?.snapshot?.text || '', !!inventory?.snapshot?.warning);
         if (!inventory) return show('circuit-summary', '');
         const {location, assets} = inventory;
         const place = location ? 'Bus ' + location.name + ' at ' + Number(location.latitude).toFixed(5)
@@ -177,8 +262,7 @@ export function initializeStudySummary(inData) {
     }
     const refreshCosts = () => describeUpgrades(inData.MICROGRIDS);
     function describeIslands() {
-        const old = byId('oldPartitionDiv');
-        const islands = old && old.style.display !== 'none' ? inData.MICROGRIDS : window.previewedMicrogrids;
+        const islands = activeLayout(inData.MICROGRIDS);
         const summary = byId('island-summary');
         summary.replaceChildren();
         if (!islands) return;
@@ -200,6 +284,7 @@ export function initializeStudySummary(inData) {
         }
     }
     document.addEventListener('partitionschanged', describeIslands);
+    document.addEventListener('partitionschanged', refreshDemand);
     region.addEventListener('change', describeIslands);
     describeCircuit();
     describeIslands();
@@ -212,7 +297,7 @@ export function initializeStudySummary(inData) {
     }).observe(region, {childList: true});
     window.csvLoadParser.addObserver({handleParsedCsv: refreshDemand});
     region.addEventListener('change', refreshDemand);
-    for (const field of document.querySelectorAll('#outageDuration, #LOAD_GROWTH_PERCENT, #LOAD_GROWTH_SPECIFIC, [name=ADDITIONAL_LOADSHAPE], [name=ADDITIONAL_LOADSHAPE_NAME]')) {
+    for (const field of document.querySelectorAll('#outageDuration, #LOAD_GROWTH_PERCENT, #LOAD_GROWTH_SPECIFIC')) {
         field.addEventListener('input', refreshDemand);
         field.addEventListener('change', refreshDemand);
     }

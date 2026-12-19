@@ -20,6 +20,14 @@ Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup
 
 Use a fresh dispatch for every operation. A second rollback can swap the two versions again. Checks and rollbacks do not need a successful build of the new version.
 
+### Verify the editor
+
+The full build checks the release container in Chrome before publishing. The host command checks the service and the HTTPS sign-in challenge. It has no site password.
+
+After a successful deploy or rollback, open `/static/editor-check.html` on the site in your signed-in browser. This loads New Project, checks the name and CSV fields, opens the circuit builder and verifies that Run Project is enabled. It uses the same scripts and browser cache as a real session. It sends no files, saves no drafts and starts no study.
+
+If the project controls fail to load, **Check editor** in the error message opens the same check in a new tab. Try it in a private window too. A difference suggests stale browser data. If both fail, inspect failed script requests on New Project. On versions without the check page, open `/new` and verify the same controls manually.
+
 ## Setup for maintainers
 
 1. Protect main and review changes to deployment code. Create the [GitHub environment](https://github.com/nreca-bts/microgridup/settings/environments) `microgridup-production`, restrict it to the main branch, exclude tags and require a trusted reviewer. Confirm Actions can write to this repository's GHCR package and the host can pull it.

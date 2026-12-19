@@ -50,6 +50,7 @@ def _render(source, target):
 
 	shutil.copytree(source, target, copy_function=_stage_file)
 	os.chdir(target)
+	mgu.add_schematic('circuit_map')
 	# Only detach the pages we will write. Other subdirectories may have
 	# identically named pages that belong to a different part of the study.
 	for page in ('overview.html', 'output_final.html', 'view_inputs.html'):

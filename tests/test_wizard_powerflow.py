@@ -44,6 +44,8 @@ class WizardPowerFlowTests(unittest.TestCase):
 	def test_feeder_impedance_and_delivered_power(self):
 		self.solve()
 		dss.Lines.Name('main')
+		self.assertEqual(dss.CktElement.NormalAmps(), 400)
+		self.assertEqual(dss.CktElement.EmergAmps(), 600)
 		self.assertAlmostEqual(dss.Lines.R1() * dss.Lines.Length(), 0.058 * 1.333)
 		self.assertAlmostEqual(dss.Lines.X1() * dss.Lines.Length(), 0.1206 * 1.333)
 		dss.Circuit.SetActiveBus('main_end')
@@ -53,6 +55,34 @@ class WizardPowerFlowTests(unittest.TestCase):
 		dss.Loads.Name('hospital')
 		self.assertAlmostEqual(sum(dss.CktElement.Powers()[::2]), 200, delta=0.1)
 		self.assertAlmostEqual(sum(dss.CktElement.Powers()[1::2]), 200 * math.tan(math.acos(.95)), delta=0.1)
+
+	def test_feeder_length_and_ratings_survive_hosting_conversion(self):
+		self.elements[1].update(lengthFt='2500.5', normalAmps=650)
+		self.elements.append({'type': 'feeder', 'name': 'spur', 'parent': 'north', 'normalAmps': '125'})
+		path = self.build()
+		gui.dssConvert.dssToOmd(str(path), 'model.omd')
+		gui.dssConvert.treeToDss(gui.dssConvert.omdToTree('model.omd'), 'roundtrip.dss')
+		for circuit in (path, Path('roundtrip.dss')):
+			dss.Text.Command(f'redirect "{circuit.resolve()}"')
+			for name, length_kft, amps in [('main', 2.5005, 650), ('spur', 1.333, 125)]:
+				with self.subTest(circuit=circuit, feeder=name):
+					dss.Lines.Name(name)
+					self.assertAlmostEqual(dss.Lines.R1() * dss.Lines.Length(), 0.058 * length_kft)
+					self.assertAlmostEqual(dss.Lines.X1() * dss.Lines.Length(), 0.1206 * length_kft)
+					self.assertEqual(dss.CktElement.NormalAmps(), amps)
+					self.assertEqual(dss.CktElement.EmergAmps(), 1.5 * amps)
+
+	def test_invalid_feeder_properties_do_not_replace_the_saved_circuit(self):
+		path = self.build()
+		saved = path.read_bytes()
+		self.elements[1].update(lengthFt=1333, normalAmps=400)
+		self.assertEqual(self.build().read_bytes(), saved)
+		for key in ('lengthFt', 'normalAmps'):
+			for value in [None, True, 'nan', 'inf', 'bad', '', 0, -1]:
+				with self.subTest(key=key, value=value), patch.dict(self.elements[1], {key: value}):
+					with self.assertRaisesRegex(ValueError, 'Feeder "main"'):
+						self.build()
+					self.assertEqual(path.read_bytes(), saved)
 
 	def test_meter_power_factors_and_kvar_at_peak_and_half_load(self):
 		# Include the 35 kW example that previously received 660 kvar by default.

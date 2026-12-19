@@ -76,11 +76,11 @@ def serve(root, ready=None):
 	gui.data_dir_blueprint.static_folder = str(root / 'data')
 
 	# OMF embeds the real partition data in the preview but pulls Leaflet
-	# and tiles from a CDN. Test the generated preview without external maps.
+	# and tiles from a CDN. Allow the local schematic and block all remote assets.
 	@gui.app.after_request
 	def local_preview(response):
 		if gui.request.path.endswith('/geoJson_offline.html'):
-			response.headers['Content-Security-Policy'] = "default-src 'none'"
+			response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
 		return response
 
 	logging.getLogger('werkzeug').setLevel(logging.WARNING)
