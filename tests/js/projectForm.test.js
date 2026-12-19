@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { captureSettings, restoreSettings, wizardProperties } from '../../static/js/components/projectDraft.js';
-import { runDestination } from '../../static/js/components/projectForm.js';
+import { fetchProject, runDestination } from '../../static/js/components/projectForm.js';
 
 describe('Project draft', () => {
     it('round trips typed and unchecked values through validation without file fields', () => {
@@ -40,6 +40,23 @@ describe('Project draft', () => {
 });
 
 describe('Run handoff', () => {
+    it('keeps the retry revision on saved file and form requests only in the retry editor', t => {
+        const note = {dataset: {revision: 'abcd'}};
+        const send = t.mock.method(globalThis, 'fetch', () => {});
+        globalThis.document = {getElementById: id => id === 'retry-note' ? note : null};
+        t.after(() => { delete globalThis.document; });
+        const options = {method: 'POST'};
+        fetchProject('/rfile/west/loads_original.csv');
+        fetchProject('/run', options);
+        globalThis.document.getElementById = () => null;
+        fetchProject('/run', options);
+        assert.deepEqual(send.mock.calls.map(call => call.arguments), [
+            ['/rfile/west/loads_original.csv?retry=abcd', undefined],
+            ['/run?retry=abcd', options],
+            ['/run', options],
+        ]);
+    });
+
     it('opens a valid result immediately and rejects a different project', async () => {
         assert.equal(await runDestination(Response.json({url: '/load/site'}), 'site'), '/load/site');
         await assert.rejects(runDestination(Response.json({url: '/load/other'}), 'site'), /could not open/i);

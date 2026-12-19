@@ -132,11 +132,13 @@ header :focus-visible { outline-color: white; }
 .box .actions {
     border-top: 1px solid var(--rule);
     display: flex;
-    gap: 1.25rem;
+    flex-wrap: wrap;
+    gap: 0 1rem;
     align-items: center;
     font-size: .9375rem;
 }
 .box .actions > * { padding-block: .75rem; }
+.box .refresh:disabled { color: var(--muted); cursor: wait; }
 .box .delete { color: #974032; margin-left: auto; }
 @media (max-width: 740px) {
     #project-search { order: 1; width: 100%; }

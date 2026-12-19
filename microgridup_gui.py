@@ -135,11 +135,19 @@ def _prepare_original(project, directory, data):
 				shutil.copyfile(project / name, directory / name)
 
 
-def _run_in_staging(data, *, project, directory):
+def _run_in_staging(data, *, project, directory, retry_source=None):
 	# Only the isolated solver and its children use this root. File inputs point
-	# at the original project (reuse) or uploads (replacement), never a mixture.
-	_prepare_original(project, directory, data)
+	# at the version selected in the editor or at newly staged uploads.
+	# A stopped copy can leave the previous meters beside a new circuit.
+	# main clears this only after installing every selected source file.
+	(directory / microgridup.INPUTS_PENDING).touch()
+	_prepare_original(retry_source or project, directory, data)
 	microgridup.PROJ_DIR = str(directory.parent)
+	if retry_source == directory:
+		import microgridup_resume
+		with microgridup_resume.stage(directory):
+			microgridup.main(data)
+		return
 	microgridup.main(data)
 
 
@@ -181,6 +189,11 @@ def _publish_report(project, directory):
 			inputs[key] = str(project / Path(inputs[key]).name)
 	saved.write_text(json.dumps(inputs, indent=4))
 	(directory / 'view_inputs.html').write_text(microgridup._render_input_report(inputs, directory))
+	_swap_report(project, directory)
+
+
+def _swap_report(project, directory):
+	"""Publish a staged report under the project lock, preserving the last good copy."""
 	previous = _previous(project)
 	previous.parent.mkdir(exist_ok=True)
 	project.rename(previous)
@@ -193,19 +206,23 @@ def _publish_report(project, directory):
 	shutil.rmtree(previous, ignore_errors=True)
 
 
-def _run_project(data):
+def _run_project(data, retry_source=None):
 	from functools import partial
 	project = Path(microgridup.PROJ_DIR, data['MODEL_DIR'])
 	_restore_interrupted_publish(project)
 	pending = _pending(project)
-	if pending.is_dir():
+	if pending.is_dir() and pending != retry_source:
 		shutil.rmtree(pending)
 	# A failed first run still needs editable inputs. With a completed report,
 	# keep the entire prior study available until its replacement succeeds.
 	directory = pending if (project / 'output_final.html').is_file() else project
 	directory.mkdir(parents=True, exist_ok=True)
+	# A failure during publication can leave an unpublished final page behind.
+	# Such a page cannot be evidence of a successful retry.
+	if directory == retry_source:
+		(directory / 'output_final.html').unlink(missing_ok=True)
 	progress.clear_markers(directory)
-	solver = partial(_run_in_staging, project=project, directory=directory)
+	solver = partial(_run_in_staging, project=project, directory=directory, retry_source=retry_source)
 	try:
 		result = progress.supervise(directory, solver, data)
 		if result == 'complete' and directory != project:
@@ -228,10 +245,10 @@ class _ProjectRun:
 	def __setstate__(self, fd):
 		self.lock = os.fdopen(fd.detach(), 'ab')
 
-	def __call__(self, data):
+	def __call__(self, data, retry_source=None):
 		with self.lock:
 			try:
-				_run_project(data)
+				_run_project(data, retry_source)
 			finally:
 				self.lock.truncate(0)
 
@@ -243,7 +260,7 @@ def _reserve_projects():
 		return
 	if request.endpoint in ('run', 'uploadDss', 'wizard_to_dss'):
 		names = [request.form['MODEL_DIR']]
-	elif request.endpoint == 'delete':
+	elif request.endpoint in ('delete', 'refresh_report'):
 		names = [request.view_args['project']]
 	elif request.endpoint == 'duplicate':
 		names = [request.json.get('project'), request.json.get('new_name')]
@@ -301,8 +318,14 @@ def cancel_project(project):
 	return progress.cancel(_attempt(Path(microgridup.PROJ_DIR, project)), (request.get_json(silent=True) or {}).get('run_id'))
 
 
+def _inputs_ready(directory):
+	return (directory / 'allInputData.json').is_file() and not (directory / microgridup.INPUTS_PENDING).exists()
+
+
 def _saved_inputs(directory):
 	"""The project list and run log remain useful even after a failed save."""
+	if not _inputs_ready(directory):
+		return {}
 	try:
 		data = json.loads((directory / 'allInputData.json').read_text())
 	except (ValueError, OSError):
@@ -336,6 +359,70 @@ def _saved_form(directory, target=None):
 		# cannot be decoded. Do not write the editor defaults to the copy.
 		return {}, {}
 	return inputs, form
+
+
+def _retry_revision(directory):
+	"""Identify the saved attempt even if two runs have the same CREATION_DATE."""
+	if not _inputs_ready(directory):
+		return None
+	# main replaces allInputData.json atomically. Also notice file replacements
+	# without hashing a full year of every meter on each editor request.
+	files = []
+	for name in ('allInputData.json', 'circuit.dss', 'loads_original.csv', 'outages.csv', 'additional_loadshape.csv'):
+		try:
+			stat = (directory / name).stat()
+		except FileNotFoundError:
+			continue
+		files.append((name, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+	return sha256(str((directory, files)).encode()).hexdigest()
+
+
+def _retry_form(directory, status):
+	"""Offer a retry only for a stopped attempt with its own saved inputs."""
+	if status not in ('crashed', 'cancelled', 'interrupted'):
+		return {}
+	revision = _retry_revision(directory)
+	_, form = _saved_form(directory)
+	if form.get('MODEL_DIR') != directory.name or not form.get('MICROGRIDS'):
+		return {}
+	for key, name in [('BASE_DSS', 'circuit.dss'), ('LOAD_CSV', 'loads_original.csv'),
+			('OUTAGE_CSV', 'outages.csv'), ('ADDITIONAL_LOADSHAPE_CSV', 'additional_loadshape.csv')]:
+		if key in ('BASE_DSS', 'LOAD_CSV') or form.get(key):
+			if not (directory / name).is_file():
+				return {}
+			form[key] = str(directory / name)
+	form['retry_revision'] = revision
+	return form
+
+
+@app.before_request
+def _select_retry():
+	"""Pin all editor requests to one attempt. Writers already hold the project lock."""
+	revision = request.args.get('retry')
+	if revision is None:
+		return
+	if request.endpoint == 'rfile':
+		name = request.view_args['project']
+	elif request.endpoint in ('run', 'uploadDss', 'wizard_to_dss'):
+		name = request.form['MODEL_DIR']
+	elif request.endpoint in ('getLoadsFromExistingFile', 'previewOldPartitions', 'has_cycles'):
+		name = request.json['MODEL_DIR']
+	elif request.endpoint in ('getPartitionCounts', 'previewPartitions'):
+		name = request.json['modelDir']
+	else:
+		return
+	if not isinstance(name, str) or not re.fullmatch('[a-z0-9-]+', name):
+		raise ValueError('Invalid project name.')
+	project = Path(microgridup.PROJ_DIR, name)
+	status = _project_status(project)
+	source = _attempt(project)
+	if status not in ('crashed', 'cancelled', 'interrupted') or revision != _retry_revision(source):
+		return jsonify(message='This attempt has changed. Reopen the project to review its latest settings and files.'), 409
+	g.retry_source = source
+
+
+def _editor_directory(name):
+	return g.get('retry_source') or Path(microgridup.PROJ_DIR, name)
 
 
 def list_projects():
@@ -377,7 +464,7 @@ def healthcheck():
 
 @app.route('/rfile/<project>/<filename>')
 def rfile(project, filename):
-	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project), filename)
+	return send_from_directory(_editor_directory(project), filename)
 	
 @app.route('/rfile/<project>/<subfolder>/<filename>')
 def rnested_file(project, subfolder, filename):
@@ -433,6 +520,7 @@ def load(project):
 		return redirect(f'/data/projects/{project}/output_final.html')
 	page = render_template('template_in_progress.html', model_name=project,
 		in_data={} if status == 'starting' else _saved_inputs(_attempt(directory)),
+		can_retry=bool(_retry_form(_attempt(directory), status)),
 		status=status, crashed=status == 'crashed', has_previous=(directory / 'output_final.html').is_file() and (status == 'starting' or _pending(directory).is_dir()))
 	return (page, 409) if status == 'incomplete' else page
 
@@ -449,8 +537,18 @@ def check_status(project):
 		attempt = _attempt(Path(microgridup.PROJ_DIR, project))
 		run_id = progress.run_id(attempt)
 		if run_id:
-			payload.update(run_id=run_id, inputs_ready=(attempt / 'allInputData.json').is_file())
+			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt))
 	return jsonify(payload)
+
+
+@app.route('/retry/<project>')
+def retry(project):
+	directory = Path(microgridup.PROJ_DIR, project)
+	status = _project_status(directory)
+	form = _retry_form(_attempt(directory), status)
+	if not form:
+		return 'This attempt is no longer available. Reopen the project to check its status.', 409
+	return render_template('template_new.html', in_data=form, iframe_mode=False, editing=True)
 
 
 @app.route('/edit/<project>')
@@ -871,7 +969,7 @@ def _copy_upload_files(directory, dss_path):
 def getLoadsFromExistingFile():
 	request_json = request.get_json()
 	model_dir = request_json['MODEL_DIR']
-	path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss'
+	path = str(_editor_directory(model_dir) / 'circuit.dss')
 	loads = getLoads(path)
 	critical = {name.casefold() for name in request_json.get('CRITICAL_LOADS', [])}
 	return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
@@ -884,20 +982,27 @@ def _circuit_version(path):
 
 
 def _stale_circuit(path, version):
-	# Older clients do not include a version. Check current previews and runs.
-	if version is not None and (not Path(path).is_file() or _circuit_version(path) != version):
+	# Older clients do not include a version. The retry editor always must.
+	if (version is not None or 'retry_source' in g) and (not Path(path).is_file() or _circuit_version(path) != version):
 		return jsonify(message='The circuit changed after it was selected. Upload or submit the intended circuit again before running.'), 409
+
+
+def _preview_directory(name):
+	# Opening the last successful study in another tab must not overwrite the
+	# retry editor's map between creating the preview and loading the iframe.
+	root = Path('static', 'preview_partition_maps', name)
+	return str(root / 'retry' if 'retry_source' in g else root)
 
 
 @app.route('/previewOldPartitions', methods=['POST'])
 def previewOldPartitions():
 	request_json = request.get_json()
 	model_dir = request_json['MODEL_DIR']
-	filename = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss'
+	filename = str(_editor_directory(model_dir) / 'circuit.dss')
 	MICROGRIDS = request_json['MICROGRIDS']
 	CRITICAL_LOADS = request_json['CRITICAL_LOADS']
 	# Convert to omd to give coordinates to important grid items. Save in static directory.
-	output_dir = os.path.join('static', 'preview_partition_maps', model_dir)
+	output_dir = _preview_directory(model_dir)
 	os.makedirs(output_dir, exist_ok=True)
 	omd_path = os.path.join(output_dir, 'preview_old_partitions_omd.omd')
 	# - The saved microgrids get the checks and the warnings of a new preview, on the circuit prepared the same way. A saved circuit never passed
@@ -915,13 +1020,12 @@ def previewOldPartitions():
 	critical_loads_as_tuple = tuple(CRITICAL_LOADS)
 	out = microgridup.colorby_mgs(omd_path, microgrids_as_mapping_proxy_type, critical_loads_as_tuple)
 	# Need to reopen omd from file since saved file is different from return variable.
-	omd_from_file = json.load(open(omd_path))
+	omd_from_file = json.loads(Path(omd_path).read_text())
 	omd_from_file['attachments'] = out
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
 	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
-	map_html_file = os.path.join(output_dir, 'geoJson_offline.html')
-	map_url = url_for('static', filename=f'preview_partition_maps/{model_dir}/{os.path.basename(map_html_file)}')
+	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
 # - The seconds that a partition method may run, as a guard against a method that never returns on some circuit. gunicorn ends a request after 100
@@ -1243,8 +1347,10 @@ def _posted_circuit_path(request_json):
 	:rtype: str
 	'''
 	circuit_path = request_json['fileName']
+	if 'retry_source' in g and circuit_path not in ('circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{g.retry_source.name}'):
+		raise ValueError('Select the saved circuit or upload a new one before previewing.')
 	if not circuit_path.startswith('/'):
-		circuit_path = str(Path(microgridup.PROJ_DIR).resolve(True) / request_json['modelDir'] / circuit_path)
+		circuit_path = str(_editor_directory(request_json['modelDir']) / circuit_path)
 	return circuit_path
 
 @app.route('/getPartitionCounts', methods=['POST'])
@@ -1288,7 +1394,7 @@ def previewPartitions():
 	# - A project can't run without a critical load, so a preview is refused without one too
 	microgridup_validation.raise_for_no_critical_loads(CRITICAL_LOADS)
 	# Convert to omd to give coordinates to important grid items. Save in static directory.
-	output_dir = os.path.join('static', 'preview_partition_maps', MODEL_DIR)
+	output_dir = _preview_directory(MODEL_DIR)
 	os.makedirs(output_dir, exist_ok=True)
 	omd_path = os.path.join(output_dir, 'preview_partitions_omd.omd')
 	# - _get_microgrids() makes the microgrids of a run with the same function, so a preview and a run make the same microgrids
@@ -1305,13 +1411,12 @@ def previewPartitions():
 	critical_loads_as_tuple = tuple(CRITICAL_LOADS)
 	out = microgridup.colorby_mgs(omd_path, microgrids_as_mapping_proxy_type, critical_loads_as_tuple)
 	# Need to reopen omd from file since saved file is different from return variable.
-	omd_from_file = json.load(open(omd_path))
+	omd_from_file = json.loads(Path(omd_path).read_text())
 	omd_from_file['attachments'] = out
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
 	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
-	map_html_file = os.path.join(output_dir, 'geoJson_offline.html')
-	map_url = url_for('static', filename=f'preview_partition_maps/{MODEL_DIR}/{os.path.basename(map_html_file)}')
+	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
 @app.route('/has_cycles', methods=['GET','POST'])
@@ -1321,7 +1426,7 @@ def has_cycles():
 	if dss_path_indicator == 'DIRECT TO UPLOADS FOLDER':
 		dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}' # New circuit uploaded/created.
 	elif dss_path_indicator == 'circuit.dss':
-		dss_path = f'{microgridup.PROJ_DIR}/{model_dir}/circuit.dss' # Reusing circuit.dss in project directory.
+		dss_path = str(_editor_directory(model_dir) / 'circuit.dss')
 	else:
 		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
 	# - The Go button of Load Grouping asks the loop check that its preview and its run make, on the circuit prepared the same way. A loop stops
@@ -1331,8 +1436,8 @@ def has_cycles():
 
 @app.route('/run', methods=["POST"])
 def run():
-	absolute_model_directory = f'{microgridup.PROJ_DIR}/{request.form["MODEL_DIR"]}'
 	model_name = request.form['MODEL_DIR']
+	absolute_model_directory = str(_editor_directory(model_name))
 	print(f'-------------------------------Running {model_name}.-------------------------------')
 	data = {**request.form}
 	if data.pop('onEditFlow', None) == 'false' and Path(absolute_model_directory).exists():
@@ -1398,7 +1503,8 @@ def run():
 	del data['PARTITION_PARAMS']
 	# Kickoff the run
 	lock = g.project_locks[model_name]
-	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=(data,))
+	args = (data, g.retry_source) if 'retry_source' in g else (data,)
+	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=args)
 	lock.write(b'run')
 	lock.flush()
 	try:
@@ -1629,6 +1735,20 @@ def getLoads(path):
 def _tests():
 	from tests.smoke_gui import check_gui
 	return check_gui()
+
+
+@app.post('/refresh_report/<project>')
+def refresh_report(project):
+	"""Rebuild a completed study without changing its source data or solver results."""
+	from microgridup_reports import rebuild
+	source = Path(microgridup.PROJ_DIR, project)
+	if _project_status(source) != 'complete':
+		return jsonify(message='Only a completed study can be refreshed.'), 409
+	with TemporaryDirectory(dir=source.parent, prefix='.refresh-') as staging:
+		target = Path(staging, project)
+		rebuild(source, target)
+		_swap_report(source, target)
+	return jsonify(url=url_for('load', project=project))
 
 
 # Helper app to redirect http -> https

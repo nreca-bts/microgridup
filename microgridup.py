@@ -25,6 +25,7 @@ if MGU_DIR == '/':
 	# - Workaround for docker root installs
 	MGU_DIR = ''
 PROJ_DIR = f'{MGU_DIR}/data/projects'
+INPUTS_PENDING = '.inputs-pending'
 
 
 def main(data, invalidate_cache=True, open_results=False):
@@ -148,6 +149,8 @@ def main(data, invalidate_cache=True, open_results=False):
 		for key in ('OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
 			if inputs[key]:
 				_copy_files_from_uploads_into_model_dir(immutable_data[key], inputs[key], logger)
+		# The GUI can now offer these inputs for retry even if validation fails.
+		Path(INPUTS_PENDING).unlink(missing_ok=True)
 		# - Check the inputs before anything runs. An error crashes the run, warnings are passed on to the user
 		for warning in microgridup_validation.raise_for_invalid_inputs(immutable_data, include_warnings=True):
 			_warn_user(warning, logger)
@@ -207,48 +210,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		# Build Final report
 		stats, add_cost_rows = _project_summary(mg_names_sorted)
 		names_and_folders, central_available, economic_available = _comparison_folders(immutable_data, logger, invalidate_cache)
-		service = _service_screen(mg_names_sorted, central_available, logger)
-		current_time = datetime.datetime.now()
-		warnings = "None"
-		if os.path.exists("user_warnings.txt"):
-			with open("user_warnings.txt") as myfile:
-				warnings = myfile.read()
-		# generate a decent chart of additional generation.
-		chart_html = summary_charts(stats)
-		# Write out overview iframe
-		with open(f'{MGU_DIR}/templates/template_overview.html') as file:
-			over_template = j2.Template(file.read())
-		over = over_template.render(
-			chart_html=chart_html,
-			service=service,
-			control_completed=control_completed,
-			summary=stats,
-			central_available=central_available,
-			economic_available=economic_available,
-			comparison=_central_comparison(mg_names_sorted) if central_available else None,
-			economic=_economic_comparison() if economic_available else None,
-			add_cost_rows = add_cost_rows,
-			warnings = warnings,
-			now=current_time,
-			inputs=inputs) #TODO: we will generate a frozen view of the input screen instead of just dumping inputs here.
-		with open('overview.html', 'w') as overfile:
-			overfile.write(over)
-		with open('view_inputs.html', 'w') as f:
-			f.write(_render_input_report(inputs, Path(absolute_model_directory)))
-		# Write full output
-		with open(f'{MGU_DIR}/templates/template_output.html') as file:
-			template = j2.Template(file.read())
-		out = template.render(
-			raw_files = _report_files(immutable_data, names_and_folders, control_completed),
-			model_name =  data['MODEL_DIR'],
-			mg_names_and_reopt_folders = names_and_folders,
-			central_available=central_available,
-			economic_available=economic_available,
-			resilience_show = bool(immutable_data['OUTAGE_CSV']),
-			timeseries_gen_csv_plot_html_show = os.path.isfile('timeseries_gen.csv.plot.html'),
-			timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
-		with open('output_final.html','w') as outFile:
-			outFile.write(out)
+		_write_reports(inputs, stats, add_cost_rows, names_and_folders, central_available, economic_available, control_completed, logger)
 		if open_results:
 			os.system(f'open output_final.html')
 	except Exception as e:
@@ -260,6 +222,56 @@ def main(data, invalidate_cache=True, open_results=False):
 		_close_project_log()
 		os.chdir(curr_dir)
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
+
+
+def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_available, economic_available,
+		control_completed, logger, *, refreshed=False):
+	"""Build presentation pages from saved data, without invoking a solver."""
+	mg_names_sorted = sorted(inputs['MICROGRIDS'])
+	service = _service_screen(mg_names_sorted, central_available, logger)
+	current_time = datetime.datetime.now()
+	warnings = "None"
+	if os.path.exists("user_warnings.txt"):
+		with open("user_warnings.txt") as myfile:
+			warnings = myfile.read()
+		if refreshed:
+			warnings = "\n".join(dict.fromkeys(warnings.splitlines()))
+	# generate a decent chart of additional generation.
+	chart_html = summary_charts(stats)
+	# Write out overview iframe
+	with open(f'{MGU_DIR}/templates/template_overview.html') as file:
+		over_template = j2.Template(file.read())
+	over = over_template.render(
+		chart_html=chart_html,
+		service=service,
+		control_completed=control_completed,
+		summary=stats,
+		central_available=central_available,
+		economic_available=economic_available,
+		comparison=_central_comparison(mg_names_sorted) if central_available else None,
+		economic=_economic_comparison() if economic_available else None,
+		add_cost_rows = add_cost_rows,
+		warnings = warnings,
+		now=current_time,
+		inputs=inputs, refreshed=refreshed)
+	with open('overview.html', 'w') as overfile:
+		overfile.write(over)
+	with open('view_inputs.html', 'w') as f:
+		f.write(_render_input_report(inputs, Path.cwd()))
+	# Write full output
+	with open(f'{MGU_DIR}/templates/template_output.html') as file:
+		template = j2.Template(file.read())
+	out = template.render(
+		raw_files = _report_files(inputs, names_and_folders, control_completed),
+		model_name = inputs['MODEL_DIR'],
+		mg_names_and_reopt_folders = names_and_folders,
+		central_available=central_available,
+		economic_available=economic_available,
+		resilience_show = bool(inputs['OUTAGE_CSV']),
+		timeseries_gen_csv_plot_html_show = os.path.isfile('timeseries_gen.csv.plot.html'),
+		timeseries_control_csv_plot_html_show = os.path.isfile('timeseries_control.csv.plot.html'))
+	with open('output_final.html','w') as outFile:
+		outFile.write(out)
 
 
 # - The name of MicrogridUP's copy of an upload's notes in a project folder, and after the project's name beside the staged circuit in uploads/.
@@ -431,13 +443,16 @@ def _report_files(data, folders, control_completed):
 	return sorted(files)
 
 
-def _project_summary(names):
+def _project_summary(names, *, verify_names=False):
 	"""Read just this run's reports, keeping DSS IDs and island names as text."""
 	reports, upgrades = [], []
 	for name, circuit in _island_circuits(names):
 		reports.append(pd.read_csv(f'ultimate_rep_{circuit}.csv',
 			converters={'Microgrid Name': str, 'Generation Bus': str}))
 		costs = pd.read_csv(f'mg_add_cost_{name}.csv', converters={'Microgrid': str, 'Location': str})
+		if verify_names and (reports[-1]['Microgrid Name'].tolist() != [name] or
+				not costs['Microgrid'].eq(name).all()):
+			raise ValueError(f'The saved design or costs do not match {name}.')
 		upgrades.extend(costs.values.tolist())
 	return summary_stats(pd.concat(reports).to_dict(orient='list')), upgrades
 

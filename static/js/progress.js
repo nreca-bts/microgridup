@@ -86,14 +86,18 @@ export function monitorRun(project, view, request = requestJson, schedule = setT
     return poll();
 }
 
-export function showProgress(project, hasInputs) {
+export function showProgress(project, hasInputs, initialStatus) {
     const byId = id => document.getElementById(id);
     const cancel = byId('cancel-run');
     const logs = byId('logs-container');
     const header = byId('header-text');
     monitorRun(project, {
         open(url) { location.replace(url); },
-        needsInputs(state) { return !hasInputs && state.inputs_ready; },
+        needsInputs(state) {
+            // Only a stopped attempt can offer saved files for a retry.
+            return (!hasInputs && state.inputs_ready) ||
+                (state.status !== initialStatus && ['crashed', 'cancelled', 'interrupted'].includes(state.status));
+        },
         refresh() { location.reload(); },
         notice(text) { byId('run-notice').textContent = text; },
         running(state) {
