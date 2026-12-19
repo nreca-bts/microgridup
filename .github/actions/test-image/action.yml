@@ -10,25 +10,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Select backend checks
-      id: suite
-      shell: bash
-      env:
-        GROUP: ${{ inputs.group }}
-        BENCHMARK: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[full-ci]') && contains(github.event.pull_request.title, '[parallel-benchmark]') }}
-      run: |
-        # On benchmark PRs only, use the Lehigh runner for both groups.
-        case "$BENCHMARK/$GROUP" in
-          true/lehigh) GROUP=parallel ;;
-          true/mackelroy) echo 'Both groups run on the Lehigh runner.'; GROUP=skip ;;
-        esac
-        echo "group=$GROUP" >> "$GITHUB_OUTPUT"
     - name: JavaScript regression tests
       if: inputs.group != 'mackelroy'
       shell: bash
       run: node --test tests/js/*.test.js
     - name: Build Docker image
-      if: steps.suite.outputs.group != 'skip'
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
       with:
         context: .
@@ -48,18 +34,18 @@ runs:
       shell: bash
       run: docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 mguim -m tests -j 4
     - name: REopt design checks
-      if: steps.suite.outputs.group != 'lehigh' && steps.suite.outputs.group != 'skip'
+      if: inputs.group != 'lehigh'
       shell: bash
       # Julia HTTP exceptions can contain the complete weather request URL.
       run: |
         set -o pipefail
         docker run --rm mguim -m tests.smoke design 2>&1 | sed -uE 's/(api_key=)[^&"[:space:]]+/\1[redacted]/g'
-    - name: Benchmark both backend groups on one image
-      if: steps.suite.outputs.group == 'parallel'
+    - name: Run Lehigh and Mackelroy on the release image
+      if: inputs.group == 'all'
       shell: bash
       run: bash .github/scripts/test-backend.sh
     - name: Full backend scenarios
-      if: steps.suite.outputs.group != 'skip' && steps.suite.outputs.group != 'parallel'
+      if: inputs.group != 'all'
       shell: bash
       env:
         GROUP: ${{ inputs.group }}

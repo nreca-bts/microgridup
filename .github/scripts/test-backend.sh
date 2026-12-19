@@ -16,8 +16,9 @@ image=$(docker image inspect mguim --format '{{.Id}}')
 memory_mb=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
 share_mb=$(( (memory_mb - 2048) / 2 ))
 if (( share_mb < 3072 )); then
-    echo 'Insufficient memory for the parallel benchmark.' >&2
-    exit 1
+    echo 'Less than 8 GiB of RAM. Running both groups serially.'
+    check_group all --init "$image"
+    exit 0
 fi
 prefix="mgu-test-$$"
 trap 'docker rm -f "$prefix-lehigh" "$prefix-mackelroy" >/dev/null 2>&1 || true; exit 1' INT TERM
