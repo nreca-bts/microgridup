@@ -1,0 +1,285 @@
+/* Project list and editor. Keep the header the same height in both screens. */
+:root {
+    --topNavHeight: 64px;
+    --gutter: clamp(1rem, 2.5vw, 2.25rem);
+    --green: #237344;
+    --rule: #d6dcd8;
+    --muted: #505a54;
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    color: #171a18;
+    font: 1rem/1.4 Arial, sans-serif;
+    accent-color: var(--green);
+}
+header {
+    position: fixed;
+    inset: 0 0 auto;
+    height: var(--topNavHeight);
+    z-index: 100;
+}
+.js-nav--topNav {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    background: black;
+}
+nav.js-nav--topNav a {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    color: white;
+    text-decoration: none;
+}
+nav.js-nav--topNav a:hover { text-decoration: underline; }
+nav.js-nav--topNav span.span--sectionTitle { font-size: clamp(1.05rem, 3.1vw, 1.65rem); }
+nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: 1.1rem; }
+.js-nav--topNav svg { width: 1.55rem; height: 1.55rem; }
+header + main { padding-top: var(--topNavHeight); }
+:focus-visible {
+    outline: 2px solid #1763a3;
+    outline-offset: 3px;
+}
+header :focus-visible { outline-color: white; }
+@media (max-width: 400px) {
+    nav.js-nav--topNav div:last-child .span--sectionTitle { font-size: .95rem; }
+    nav.js-nav--topNav svg { display: none; }
+}
+
+/* Home */
+#container {
+    max-width: 100rem;
+    margin: 0 auto;
+    padding: 1.5rem var(--gutter);
+}
+#sorting-control {
+    display: flex;
+    gap: .75rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 1.25rem;
+}
+#sorting-control label { display: flex; align-items: center; gap: .5rem; }
+#sorting-control :is(input, select, .new-project) {
+    font: inherit;
+    min-height: 2.5rem;
+    padding: .45rem .8rem;
+    border: 1px solid #adb6af;
+    border-radius: 5px;
+    color: inherit;
+    background: white;
+}
+#sorting-control .new-project {
+    border-color: transparent;
+    background: seagreen;
+    color: white;
+    text-decoration: none;
+    margin-right: auto;
+    font-weight: bold;
+}
+#sorting-control .new-project:hover { background: var(--green); }
+#project-search { width: min(19rem, 100%); }
+#box-container {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(21rem, 100%), 1fr));
+    gap: 1rem;
+}
+.box {
+    border: 1px solid #c4ccc7;
+    border-radius: 8px;
+    box-shadow: 0 2px 4px rgb(25 42 32 / 7%);
+    padding: 1rem 1.125rem 0;
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+    overflow-wrap: anywhere;
+}
+.box[hidden] { display: none; }
+.box:focus-within, .box:hover { border-color: #7c9585; }
+.box a, .box button {
+    font: inherit;
+    color: var(--green);
+    text-decoration: none;
+    border: none;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+}
+.box a:hover, .box button:hover { text-decoration: underline; }
+.box .project-name {
+    display: flex;
+    gap: .6rem;
+    align-items: center;
+    font-size: 1.35rem;
+    font-weight: bold;
+    line-height: 1.25;
+}
+.project-name svg { flex: none; width: 2rem; height: 2rem; fill: seagreen; }
+.box p { margin: 0; }
+.box .description { font-size: .95rem; }
+.box .metadata {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .25rem .5rem;
+    color: var(--muted);
+    font-size: .875rem;
+    margin-top: auto;
+    padding: .5rem 0 .25rem;
+    font-variant-numeric: tabular-nums;
+}
+.box .actions {
+    border-top: 1px solid var(--rule);
+    display: flex;
+    gap: 1.25rem;
+    align-items: center;
+    font-size: .9375rem;
+}
+.box .actions > * { padding-block: .75rem; }
+.box .delete { color: #974032; margin-left: auto; }
+@media (max-width: 740px) {
+    #project-search { order: 1; width: 100%; }
+}
+
+/* Editor. The read-only Inputs frame does not have its own header. */
+main > .step {
+    max-width: 100rem;
+    padding: 0 var(--gutter);
+    margin: 0 auto;
+    overflow-wrap: anywhere;
+}
+.step :is(h3, h5, form, p, #stepThree, #submitEverything) { margin-left: 0; }
+.step h3 {
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: .5rem;
+    margin: 1.5rem 0 .75rem;
+    font-size: 1.2rem;
+}
+.step h5 {
+    font-size: .95rem;
+    margin: .6rem 0 .125rem;
+}
+.step :is(.chunk, .desc) {
+    background: #f0f2f1;
+    padding: .5rem .625rem;
+    max-width: 100%;
+}
+#modelInfoForm {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .3rem .75rem;
+}
+#modelInfoForm > * { min-width: 0; }
+#modelInfoForm > br { display: none; }
+#modelInfoForm > :not(.chunk) { grid-column: 1 / -1; }
+#modelInfoForm > h5:first-child { margin-top: 0; }
+#modelInfoForm > .chunk,
+#csvLoadParserView, #outageLocationInputInsert > .div--modal {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .375rem .625rem;
+    margin: 0;
+    font-size: .9375rem;
+}
+#modelInfoForm > .chunk > :is(.div--modalBanner, #csvLoadParserView, #outageLocationInputInsert) {
+    width: 100%;
+}
+#modelInfoForm > .chunk > :is(input, textarea),
+#csvLoadParserView > input, #outageLocationInputInsert .div--modal > select {
+    flex: 1 0 7rem;
+    min-width: 0;
+    margin: 0;
+}
+#modelInfoForm input[type=file] { flex-basis: 10.5rem; }
+#characterCount { color: var(--muted); margin: 0; font-size: .8rem; }
+.step :is(input, select, textarea) {
+    font: inherit;
+    max-width: 100%;
+    vertical-align: middle;
+    scroll-margin-top: calc(var(--topNavHeight) + 2rem);
+}
+.step :is(input:not([type=radio], [type=checkbox], [type=file], [type=submit]), select, textarea) {
+    padding: .3rem .4rem;
+    min-height: 2rem;
+    border-radius: 4px;
+    border: 1px solid #acb6af;
+    background-color: white;
+    font-variant-numeric: tabular-nums;
+}
+.step textarea { resize: vertical; }
+.step input:is([type=radio], [type=checkbox]) { width: 1rem; height: 1rem; }
+.step input::file-selector-button {
+    border: 1px solid #acb6af;
+    border-radius: 4px;
+    background: white;
+    cursor: pointer;
+    color: #171a18;
+    font: inherit;
+    padding: .3rem .45rem;
+}
+.step input[type=file] { font-size: .875rem; }
+.step input::file-selector-button:hover { background: #e0e5e1; }
+.step :is(button, input[type=submit], label.fileButton) {
+    padding: .5rem .75rem;
+    font: inherit;
+    font-size: .9375rem;
+}
+.step :is(button:hover, input[type=submit]:hover, label.fileButton:hover) { background: var(--green); }
+.step :is(button, input[type=submit], label.fileButton)[disabled] {
+    background: #d6ded9;
+    color: #49554e;
+    cursor: not-allowed;
+}
+.step :is(input, select, textarea):disabled { color: #545e58; opacity: 1; }
+.step .caution { color: #912e16; background: #fff1d4; padding: .25rem; }
+.step a.toggle {
+    display: inline-block;
+    color: var(--green);
+    padding: .1rem 0;
+    font-size: .9rem;
+}
+.step a.toggle::before { content: "+ "; font-weight: bold; }
+.step a.toggle.hide::before { content: "− "; }
+.step #submitEverything { font-weight: bold; margin-block: 1rem 2rem; }
+.step .tooltip { border-color: #718276; }
+.step .tooltip .classic { display: none; }
+.step .tooltip:is(:hover, :has(+ :focus-visible)) .classic {
+    display: block;
+    position: absolute;
+    z-index: 20;
+    top: 1.4em;
+    left: 0;
+    margin: 0;
+    padding: .625rem .75rem;
+    border-radius: 5px;
+    background: #26372d;
+    color: white;
+    font: .9rem/1.45 Arial, sans-serif;
+    width: min(20rem, 80vw);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 15%);
+}
+.step .tooltip .classic a { color: white; text-decoration: underline; }
+.step :is(fieldset, .advanced) { min-width: 0; max-width: 100%; }
+.step :is(#circuitTableView, #reoptParametersMVC) { overflow-x: auto; }
+.step .div--modalUserInputRow { flex-wrap: wrap; gap: .5rem; }
+.step #criticalLoadsSelect label { padding-block: .25rem; }
+#stepThree:has(iframe), #oldPartitionDiv { width: 100%; }
+#reoptParametersModal.div--modal { max-width: 100%; }
+#partitionsPreviewDiv iframe, #oldPartitionPreview {
+    width: 100%;
+    max-width: 100%;
+    height: clamp(20rem, 70vh, 48rem);
+    display: block;
+    margin-top: .75rem;
+}
+@media (max-width: 1130px) {
+    #modelInfoForm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 740px) {
+    #modelInfoForm { grid-template-columns: minmax(0, 1fr); }
+    .step :is(input, select, textarea) { font-size: 1rem; }
+    .step .multiSelectPanel { max-width: calc(100vw - 4rem); }
+    .step .multiSelectOption { white-space: normal; }
+}

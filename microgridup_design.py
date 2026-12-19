@@ -7,6 +7,7 @@ from types import MappingProxyType
 from pathlib import Path
 import jinja2 as j2
 import plotly.graph_objects as go
+from microgridup_plot import style_chart
 import numpy as np
 import pandas as pd
 import microgridup
@@ -1516,6 +1517,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 			if k == 'Storage Charge Source':
 				fig.update_yaxes(title_text='kW')
 			fig.update_yaxes(rangemode="tozero")
+			style_chart(fig)
 			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
 			all_html = all_html + fig_html
 		except Exception as e:
@@ -1545,6 +1547,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 	max_ = df.max().max()
 	if 'fuelUsedDieselRounded1' in allOutData:
 		generation_fig.add_annotation(x=4, y=(max_ * 1.2), text=f'Annual diesel use (thousand gal): {allOutData["fuelUsedDieselRounded1"] / 1000.0}', showarrow=False, xanchor="left")
+	style_chart(generation_fig)
 	generation_fig_html = generation_fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
 	all_html = generation_fig_html + all_html
 	# Make financial overview chart
@@ -1580,6 +1583,7 @@ def _microgrid_design_output(reopt_dirname, logger):
 			color="black"
 		)
 	)
+	style_chart(fin_fig)
 	fin_fig_html = fin_fig.to_html(full_html=False, include_plotlyjs=True, default_height='600px')
 	all_html = fin_fig_html + all_html
 	# Nice input display

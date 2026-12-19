@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>MicrogridUP &raquo; New</title>
 	<link rel="stylesheet" href="/static/js/components/modal.css">
 	<link rel="stylesheet" href="/static/js/components/circuitBuilder/circuitBuilder.css">
@@ -8,7 +10,6 @@
 	<script src="/static/js/libraries/graphology-library.js"></script>
 	<script src="/static/js/libraries/graphology.js"></script>
 	<script src="/static/js/libraries/papaparse.js"></script>
-	<script src="https://kit.fontawesome.com/92028f16c4.js" crossorigin="anonymous"></script>
 	<style type="text/css">
 		:root {
 			--topNavHeight: 64px;
@@ -302,6 +303,7 @@
 			color: #7a4b00;
 		}
 	</style>
+    <link rel="stylesheet" href="/static/projects.css">
 </head>
 <body>
     {% if not iframe_mode %}
@@ -309,7 +311,7 @@
         <nav class="js-nav--topNav">
             <div>
                 <a href="/">
-                    <span class="span--sectionTitle" style="padding-left: 1rem;">MicrogridUp &raquo; {% if editing %}Edit Project{% else %}New{% endif %}</span>
+                    <span class="span--sectionTitle" style="padding-left: 1rem;">MicrogridUP &raquo; {% if editing %}Edit Project{% else %}New{% endif %}</span>
                 </a>
             </div>
             <div style="padding-right: 1rem; margin-left: auto;">
@@ -407,12 +409,12 @@
                 <div id="outageDuration"></div>
 				<div class="chunk">
                     {% if in_data.get('OUTAGE_CSV') %}
-                        <label class="tooltip" for="HISTORICAL_OUTAGES">Historical Outage Data (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
+                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
 						{% set outages_path_as_list = in_data.get('OUTAGE_CSV').split('/') %}
                         <input type="text" name="HISTORICAL_OUTAGES" value="{{ outages_path_as_list[-1] }}" class="file-input" readonly>
                         <button type="button" class="remove-btn">Remove File</button>
                     {% else %}
-                        <label class="tooltip" for="HISTORICAL_OUTAGES">Historical Outage Data (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
+                        <label class="tooltip" for="HISTORICAL_OUTAGES">Outage history (.csv)<span class="classic">Please upload a .csv file representing historical outages. See Appendix A in the help for formatting details.</span></label>
                         <input type="file" name="HISTORICAL_OUTAGES" class="file-input" accept=".csv">
                         <button type="button" class="remove-btn">Remove File</button>
                     {% endif %}

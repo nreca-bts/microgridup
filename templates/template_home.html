@@ -2,295 +2,16 @@
 <html lang="en">
 <head>
     <title>MicrogridUP &raquo; Home</title>
-    <style>
-        /* SEMANTIC ELEMENTS */
-        :root {
-            /* Heading div was moved into top nav */
-            /*--headingDivHeight: 3rem;*/
-            --mobileToDesktopBreakpointWidth: 977px;
-            --sideNavTransitionTime: 0.3s;
-            --sideNavWidth: 272px;
-            --topNavHeight: 64px;
-        }
-        @media screen and (min-width: 977px) {
-            article {
-                margin: 0;
-                transition: margin-left var(--sideNavTransitionTime);
-            }
-            article.compressed {
-                margin-left: var(--sideNavWidth);
-                transition: margin-left var(--sideNavTransitionTime);
-            }
-        }
-        body {
-            margin: 0;
-            background: white;
-        }
-        body.loading {
-            overflow-y: hidden;
-        }
-        header {
-            height: var(--topNavHeight);
-            position: fixed;
-            top: 0;
-            width: 100%;
-            z-index: 100;
-        }
-        header span {
-            color: white;
-        }
-        iframe {
-            border: 0;
-            width: 100%;
-            height: calc(99.5vh - var(--topNavHeight));
-            /*height: calc(99vh - var(--topNavHeight) - var(--headingDivHeight));*/
-        }
-        main {
-            height: calc(100% - var(--topNavHeight));
-            padding: var(--topNavHeight) 0px 0px 0px;
-        }
-        main.loading {
-            padding: initial;
-        }
-        /* No longer used
-        div.div--spanDisplay {
-            align-items: center;
-            display: flex;
-            height: var(--headingDivHeight);
-        } */
-        section.hidden {
-            display: none;
-        }
-        section.loading {
-            visibility: hidden;
-        }
-        span.span--sectionTitle {
-            font-family: sans-serif;
-            font-size: 2rem;
-        }
-        div > span.span--sectionTitle:nth-child(2) {
-            padding-left: .5rem;
-        }
-        /* TOP NAV */
-        nav.js-nav--topNav {
-            background: black;
-            display: flex;
-            height: 100%;
-        }
-        /* TOP NAV ANCHORS */
-        nav.js-nav--topNav a {
-            text-decoration: none;
-        }
-        /* TOP NAV BUTTONS */
-        nav.js-nav--topNav button {
-            border: 0;
-            background-color: transparent;
-            cursor: pointer;
-            padding: 14px;
-            width: var(--topNavHeight);
-        }
-        nav.js-nav--topNav button:hover {
-            background-color: gray;
-            transition: background-color 0.2s ease-out;
-        }
-        /* TOP NAV SPANS */
-        nav.js-nav--topNav div {
-            align-items: center;
-            display: flex;
-        }
-        /* TOP NAV SVGS */
-        nav.js-nav--topNav svg {
-            fill: white;
-        }
-        nav.js-nav--sideNav {
-            /*background-clip: content-box;*/
-            background-color: white;
-            box-shadow: inset -1px 0px darkgray;
-            font-family: sans-serif;
-            height: 100%;
-            overflow-y: auto;
-            position: fixed;
-            transform: translate(calc(var(--sideNavWidth) * -1), 0px);
-            transition: transform var(--sideNavTransitionTime);
-            width: var(--sideNavWidth);
-            z-index: 1;
-        }
-        nav.js-nav--sideNav.open {
-            transform: translate(0px, 0px);
-        }
-        /* SIDE NAV BUTTONS */
-        nav.js-nav--sideNav button {
-            /*background-clip: content-box;*/
-            align-items: center;
-            background-color: white;
-            box-shadow: inset -1px 0px darkgray;
-            border: 0;
-            cursor: pointer;
-            display: flex;
-            height: 6em;
-            padding: 10px 0 10px 10px;
-            width: 100%;
-        }
-        nav.js-nav--sideNav button:hover {
-            background-color: lightgray;
-        }
-        /* Safari workaround for missing :focus implementation */
-        nav.js-nav--sideNav button.focused {
-            /*background-clip: content-box;*/
-            box-shadow: inset 0 0 0 1px darkgray;
-        }
-        nav.js-nav--sideNav button.focused > span {
-            font-weight: bold;
-        }
-        /* SIDE NAV COVER */
-        div.js-div--sideNavCover {
-            display: none;
-        }
-        div.js-div--sideNavCover.loading {
-            align-items: center;
-            background-color: rgba(189, 189, 189, 0.6);
-            display: flex;
-            height: 100%;
-            justify-content: space-around; 
-            position: fixed;
-            width: 100%;
-        }
-        @media screen and (max-width: 976px) {
-            div.js-div--sideNavCover.open {
-                background-color: rgba(189, 189, 189, 0.6);
-                display: initial;
-                height: 100%;
-                position: fixed;
-                width: 100%;
-            }
-        }
-        /* SIDE NAV BUTTON DIVS */
-        div.js-div--dropdownContainer {
-            max-height: 0;
-            overflow: hidden;
-            transition: max-height 0.25s;
-        }
-        div.js-div--dropdownContainer.expanded {
-            max-height: 500px;
-            /* TODO: fix box shadow with scroll bar */
-            overflow: auto;
-        }
-        /* SIDE NAV BUTTON SPANS */
-        nav.js-nav--sideNav * span {
-            color: black;
-            margin: auto 0 auto 1rem;
-            font-size: 1.6rem;
-        }
-        div.js-div--dropdownContainer > * > span {
-            font-size: 1.35rem;
-            margin: auto 0 auto 2rem;
-        }
-        div.js-div--dropdownContainer > div.js-div--dropdownContainer > * > span {
-            font-size: 1rem;
-            margin: auto 0 auto 3rem;
-        }
-        /* SIDE NAV SVGS */
-        nav.js-nav--sideNav svg {
-            transform: rotate(0deg);
-            transition: transform 0.25s;
-            transform-box: fill-box;
-            transform-origin: center;
-            width: 20%;
-        }
-        nav.js-nav--sideNav svg.rotated {
-            transform: rotate(90deg);
-        }
-        /* HOMEPAGE */
-        div.box {
-            width:400px;
-            height:300px;
-            background:white;
-            border:1px black solid;
-            display:inline-block;
-            text-align:left;
-            margin:5px;
-            padding:5px;
-            overflow: hidden;
-            border-radius: 8px;
-            box-shadow: 0 0.15rem 0.5rem 0 rgba(58, 59, 69, 0.15) !important;
-            position: relative;
-        }
-        div.box a {
-            color: mediumseagreen;
-            font-family: sans-serif;
-            text-decoration: none;
-        }
-        div.clickable-container {
-            display: flex;
-            align-items: center;
-            cursor: pointer;
-            margin-bottom: 4px;
-        }
-        div.clickable-container .project-name {
-            font-size: 32px;
-            margin-left: 52px;
-            margin-top: 7px;
-            display: inline-block;
-            max-width: calc(100% - 60px);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        div.clickable-container svg {
-            position: absolute;
-            top: 10px;
-            left: 10px;
-            width: 40px;
-            height: 40px;
-            fill: mediumseagreen;
-        }
-        div.box p {
-            font-family: sans-serif;
-            text-decoration: none;
-        }
-        div.box p.description {
-            color: seagreen;
-            font-size: 65%;
-        }
-        div.box p.timestamp {
-            color: mediumseagreen;
-            font-size: 60%;
-        }
-        div.box p.status {
-            color: rgb(66, 66, 66);
-            font-size: 60%;
-        }
-        div.box a:visited {
-            color: seagreen;
-            text-decoration: none;
-        }
-        div.clickable-container a:visited svg {
-            fill: seagreen;
-        }
-        #container {
-            display:inline;
-            width:auto;
-            float:left;
-            text-align:center;
-            font-size:25px;
-        }
-        #newModelBox a:hover {
-            color:mediumseagreen;
-        }
-        #sorting-control {
-            text-align: right;
-            margin-right: 80px;
-            font-size: 65%;
-            font-family: sans-serif;
-        }
-    </style>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/projects.css">
 </head>
 <body>
     <header>
         <nav class="js-nav--topNav">
             <div>
                 <a href="/">
-                    <span class="span--sectionTitle" style="padding-left: 1rem;">MicrogridUp &raquo; Home</span>
+                    <span class="span--sectionTitle" style="padding-left: 1rem;">MicrogridUP &raquo; Home</span>
                 </a>
             </div>
             <div style="padding-right: 1rem; margin-left: auto;">
@@ -309,69 +30,94 @@
         </nav>
     </header>
     <main>
-        <div id='container' style='margin-top:10px'>
+        <div id="container">
             <div id="sorting-control">
-                <label for="sort-by">Sort by:</label>
-                <select id="sort-by">
-                    <option value="" disabled selected>Select method</option>
-                    <option value="name">Project Name</option>
-                    <option value="date">Last Updated</option>
-                </select>
+                <a class="new-project" href="/new">+ New Project</a>
+                <input id="project-search" type="search" placeholder="Search projects" aria-label="Search project names and descriptions">
+                <label for="sort-by">Sort by
+                    <select id="sort-by">
+                        <option value="" disabled selected>Default</option>
+                        <option value="name">Project name</option>
+                        <option value="date">Last updated</option>
+                    </select>
+                </label>
             </div>
+            <p role="status" id="empty-results"{% if projects %} hidden{% endif %}>No projects yet.</p>
             <div id="box-container">
             {% for project in projects %}
-                <div class='box'>
+                <div class="box" data-project="{{project}}">
                     <div class="clickable-container">
                         <a class="project-name" href='load/{{project}}'>
                             <svg xmlns="http://www.w3.org/2000/svg"  viewBox="0 0 48 48" width="44px" height="44px"><path d="M 8.5 8 C 6.0324991 8 4 10.032499 4 12.5 L 4 35.5 C 4 37.967501 6.0324991 40 8.5 40 L 39.5 40 C 41.967501 40 44 37.967501 44 35.5 L 44 17.5 C 44 15.032499 41.967501 13 39.5 13 L 24.042969 13 L 19.572266 9.2753906 C 18.584055 8.4521105 17.339162 8 16.052734 8 L 8.5 8 z M 8.5 11 L 16.052734 11 C 16.638307 11 17.202555 11.205358 17.652344 11.580078 L 21.15625 14.5 L 17.652344 17.419922 C 17.202555 17.794642 16.638307 18 16.052734 18 L 7 18 L 7 12.5 C 7 11.653501 7.6535009 11 8.5 11 z M 24.042969 16 L 39.5 16 C 40.346499 16 41 16.653501 41 17.5 L 41 35.5 C 41 36.346499 40.346499 37 39.5 37 L 8.5 37 C 7.6535009 37 7 36.346499 7 35.5 L 7 21 L 16.052734 21 C 17.339162 21 18.584055 20.547889 19.572266 19.724609 L 24.042969 16 z"/></svg>
                             {{project}}
                         </a>
                     </div>
-                    <a href='javascript:duplicate("{{project}}")'>[dup]</a>
-                    <a href='edit/{{project}}'>[edit]</a>
-                    <a href='delete/{{project}}' onclick='return confirmDelete(event)'>[del]</a>
-                    {% if project in project_timestamps %}
-                    <p class="timestamp">Last updated: {{ project_timestamps[project].strftime('%Y-%m-%d %H:%M:%S') }}</p>
-                    {% endif %}
                     {% if project in project_descriptions %}
-                    <p class="description">Description: {{ project_descriptions[project] }}</p>
+                    <p class="description">{{ project_descriptions[project] }}</p>
                     {% endif %}
-                    <p class="status">Checking status...</p>
+                    <div class="metadata">
+                        <p class="status">Checking status…</p>
+                        {% if project in project_timestamps %}
+                        <time class="timestamp" datetime="{{ project_timestamps[project].isoformat() }}"
+                              title="Last updated {{ project_timestamps[project] }}">{{ project_timestamps[project].strftime('%Y-%m-%d %H:%M') }}</time>
+                        {% endif %}
+                    </div>
+                    <div class="actions">
+                        <a href="edit/{{project}}" aria-label="Edit {{project}}">Edit</a>
+                        <button type="button" class="duplicate" aria-label="Duplicate {{project}}">Duplicate</button>
+                        <button type="button" class="delete" aria-label="Delete {{project}}">Delete</button>
+                    </div>
                 </div>
-                {% endfor %}
-            </div>            
-            <div class="box" id="newModelBox" style="border:1px black dashed">
-                <a href='/new' style="font-size:50px">+</a>
+            {% endfor %}
             </div>
         </div>
     </main>
     <script>
+        const projectSearch = document.getElementById('project-search');
+        const cards = document.querySelectorAll('#box-container .box');
+        function filterProjects() {
+            const query = projectSearch.value.trim().toLowerCase();
+            let matches = 0;
+            for (const card of cards) {
+                const description = card.querySelector('.description')?.textContent || '';
+                card.hidden = ![card.dataset.project, description].some(value => value.toLowerCase().includes(query));
+                if (!card.hidden) matches++;
+            }
+            const empty = document.getElementById('empty-results');
+            empty.hidden = matches !== 0;
+            empty.textContent = query ? 'No matching projects.' : 'No projects yet.';
+        }
+        projectSearch.addEventListener('input', filterProjects);
+        window.addEventListener('pageshow', filterProjects);
+        for (const card of cards) {
+            const project = card.dataset.project;
+            card.querySelector('.duplicate').addEventListener('click', () => duplicate(project));
+            card.querySelector('.delete').addEventListener('click', () => {
+                if (confirm(`Permanently delete ${project} and its results?`)) {
+                    location.assign('/delete/' + encodeURIComponent(project));
+                }
+            });
+        }
+
         // Sorts box elements by project name.
         function sortByProjectName() {
             const boxContainer = document.getElementById('box-container');
             const boxes = Array.from(boxContainer.getElementsByClassName('box'));
             boxes.sort((a, b) => {
-                const nameA = a.querySelector('.project-name').textContent.toLowerCase();
-                const nameB = b.querySelector('.project-name').textContent.toLowerCase();
+                const nameA = a.querySelector('.project-name').textContent.trim().toLowerCase();
+                const nameB = b.querySelector('.project-name').textContent.trim().toLowerCase();
                 return nameA.localeCompare(nameB);
             });
             boxes.forEach((box) => boxContainer.appendChild(box));
         }
 
-        // Sorts 'box' elements by creation date.
+        // Compare ISO timestamps directly. Keep undated projects at the bottom.
         function sortByCreationDate() {
             const boxContainer = document.getElementById('box-container');
             const boxes = Array.from(boxContainer.getElementsByClassName('box'));
-            boxes.sort((a, b) => {
-                const timestampElementA = a.querySelector('.timestamp');
-                const timestampA = timestampElementA ? timestampElementA.textContent : 0; // If no timestamp is found, set to 0.
-                const timestampElementB = b.querySelector('.timestamp');
-                const timestampB = timestampElementB ? timestampElementB.textContent : 0;
-                const dateA = new Date(timestampA);
-                const dateB = new Date(timestampB);
-                return dateB - dateA;
-            });
-            boxes.forEach((box) => boxContainer.appendChild(box));
+            const updated = box => box.querySelector('.timestamp')?.dateTime ?? '';
+            boxes.sort((a, b) => updated(b).localeCompare(updated(a)));
+            boxes.forEach(box => boxContainer.appendChild(box));
         }
 
         async function duplicate(project) {
@@ -406,13 +152,6 @@
                 }
             } catch (error) { 
                 alert(error); // Likely only in the event of network errors.
-            }
-        }
-
-        function confirmDelete(event) {
-            var confirmed = confirm("Are you sure you want to delete?");
-            if (!confirmed) {
-                event.preventDefault();
             }
         }
 
