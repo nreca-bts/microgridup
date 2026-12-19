@@ -275,7 +275,7 @@ class CsvLoadParser {
         label.textContent = 'Load Data (.csv) ';
         const span = document.createElement('span');
         span.classList.add('classic');
-        span.textContent = 'Please upload a .csv file representing the hourly load shape. See https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md for formatting details.';
+        span.textContent = 'Use one column per meter with 8,760 hourly kW readings. Match column names to the circuit loads.';
         label.append(span);
         modal.divElement.append(label);
         const input = document.createElement('input');

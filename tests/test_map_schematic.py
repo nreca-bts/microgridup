@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from xml.etree import ElementTree
 
 from microgridup_map import _with_schematic, add_schematic
 
@@ -28,6 +29,7 @@ class SchematicTests(unittest.TestCase):
 			self.assertIn('leaflet.js', rest)
 			self.assertIn('function setupMap(', rest)
 			drawing = html.split('id="circuit-schematic"')[1]
+			self.assertNotIn('id="show-partitions"', drawing)
 			self.assertIn('<line ', drawing)
 			self.assertIn('<circle ', drawing)
 			for group in ('mg0', 'mg1', 'mg2', 'mg3'):
@@ -42,11 +44,15 @@ class SchematicTests(unittest.TestCase):
 			'geometry': {'type': 'Point', 'coordinates': [None, None]},
 			'properties': {'attachments': {'coloringFiles': {'microgridColoring.csv': {'csv': coloring}}}}
 		}]
-		for name in ('Clinic, <a>', 'radio'):
+		for i, name in enumerate(('Clinic, <a>', 'radio')):
 			features.append({
-				'geometry': {'type': 'Point', 'coordinates': [0, 0]},
+				'geometry': {'type': 'Point', 'coordinates': [i, 0]},
 				'properties': {'treeProps': {'object': 'load', 'name': name}}
 			})
+		features.append({
+			'geometry': {'type': 'LineString', 'coordinates': [[0, 0], [1, 0]]},
+			'properties': {'treeProps': {'object': 'transformer', 'name': 'Sub<a>', 'to': 'radio'}}
+		})
 		html = ('<html><head></head><body><main></main><script>const gFeatureCollection = ' +
 			json.dumps({'features': features}) + ';</script><script>main()</script></body></html>')
 		drawing = _with_schematic(html).split('id="circuit-schematic"')[1]
@@ -54,6 +60,19 @@ class SchematicTests(unittest.TestCase):
 		self.assertIn('◎ Clinic, &lt;a&gt;</button>', drawing)
 		self.assertIn('>Outside microgrids</div>', drawing)
 		self.assertIn('>radio</button>', drawing)
+
+		# An upstream-facing transformer can be colored outside by OMF. Its
+		# marker and line must still match the microgrid it disconnects.
+		drawing = _with_schematic(html, switches={'0': 'sub<a>'}).split('id="circuit-schematic"')[1]
+		self.assertIn('<strong>1 microgrid</strong>', drawing)
+		self.assertIn('id="show-partitions"', drawing)
+		self.assertIn('data-switch="sub&lt;a&gt;"', drawing)
+		self.assertIn('>0<span> · 1 load</span>', drawing)
+		self.assertIn('>Outside microgrids<span> · 1 load</span>', drawing)
+		svg = ElementTree.fromstring(drawing[drawing.index('<svg'):drawing.index('</svg>') + len('</svg>')])
+		color = svg.find('circle').get('fill')
+		self.assertEqual(svg.find('line').get('stroke'), color)
+		self.assertEqual(svg.find('path').get('stroke'), color)
 
 	def test_unrecognized_map_is_left_alone(self):
 		page = '<html><head></head><body>Another map format</body></html>'

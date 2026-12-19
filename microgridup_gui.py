@@ -692,6 +692,7 @@ def _stage_named_project(source, staged, target, rename):
 		html = (source / 'output_final.html').read_text(encoding='utf-8')
 		for template in ('<title>MicrogridUP &raquo; {}</title>',
 			'<span class="span--sectionTitle">MicrogridUp &raquo; {} &raquo;</span>',
+			'<span class="span--sectionTitle">MicrogridUP &raquo; {} &raquo;</span>',
 			'href="/edit/{}"', '/rfile/{}/'):
 			html = html.replace(template.format(model_name), template.format(new_name))
 		report.write_text(html, encoding='utf-8')
@@ -1168,6 +1169,13 @@ def _preview_directory(name):
 	return str(root / 'retry' if 'retry_source' in g else root)
 
 
+def _preview_map(omd_path, output_dir, microgrids):
+	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
+	switches = {group: microgridup_validation._microgrid_switch(mg) for group, mg in microgrids.items()}
+	microgridup.add_schematic(output_dir, switches=switches)
+	return url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
+
+
 @app.route('/previewOldPartitions', methods=['POST'])
 def previewOldPartitions():
 	request_json = request.get_json()
@@ -1198,9 +1206,7 @@ def previewOldPartitions():
 	omd_from_file['attachments'] = out
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
-	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
-	microgridup.add_schematic(output_dir)
-	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
+	map_url = _preview_map(omd_path, output_dir, MICROGRIDS)
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
 # - The seconds that a partition method may run, as a guard against a method that never returns on some circuit. gunicorn ends a request after 100
@@ -1590,9 +1596,7 @@ def previewPartitions():
 	omd_from_file['attachments'] = out
 	with open(omd_path, 'w+') as out_file:
 		json.dump(omd_from_file, out_file, indent=4)
-	geo.map_omd(omd_path, output_dir, open_browser=False, showAddNewObjectsButton=False, showAttachmentsButton=False, showAddGeojsonButton=False)
-	microgridup.add_schematic(output_dir)
-	map_url = url_for('static', filename=Path(output_dir, 'geoJson_offline.html').relative_to('static').as_posix())
+	map_url = _preview_map(omd_path, output_dir, MICROGRIDS)
 	return jsonify({'map_url': map_url, 'MICROGRIDS': MICROGRIDS, 'warnings': warnings})
 
 @app.route('/has_cycles', methods=['GET','POST'])

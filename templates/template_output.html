@@ -18,11 +18,10 @@
     @media screen and (min-width: 977px) {
         article {
             margin: 0;
-            transition: margin-left var(--sideNavTransitionTime);
+            transition: margin-right var(--sideNavTransitionTime);
         }
         article.compressed {
-            margin-left: var(--sideNavWidth);
-            transition: margin-left var(--sideNavTransitionTime);
+            margin-right: var(--sideNavWidth);
         }
     }
     body {
@@ -69,49 +68,48 @@
     span.span--sectionTitle {
         font: normal clamp(1.05rem, 3.1vw, 1.65rem)/1.2 Arial, sans-serif;
     }
-    div > span.span--sectionTitle:nth-child(2) {
-        padding-left: .5rem;
-    }
     /* TOP NAV */
-    nav.js-nav--topNav {
+    .js-nav--topNav {
         background: black;
         display: flex;
+        gap: .5rem;
         height: 100%;
+        padding: 0 .5rem 0 1rem;
     }
-    /* TOP NAV ANCHORS */
-    nav.js-nav--topNav a {
-        text-decoration: none;
-    }
-    /* TOP NAV BUTTONS */
-    nav.js-nav--topNav button {
-        border: 0;
-        background-color: transparent;
-        cursor: pointer;
-        padding: 14px;
-        width: var(--topNavHeight);
-    }
-    nav.js-nav--topNav button:hover {
-        background-color: gray;
-        transition: background-color 0.2s ease-out;
-    }
-    /* TOP NAV SPANS */
-    nav.js-nav--topNav div {
+    .js-nav--topNav div {
         align-items: center;
         display: flex;
+        min-width: 0;
     }
-    /* TOP NAV SVGS */
-    nav.js-nav--topNav svg {
-        fill: white;
+    .js-nav--topNav a {
+        min-width: 0;
+        text-decoration: none;
     }
-    .js-nav--topNav > button { flex: none; }
-    .js-nav--topNav div, .js-nav--topNav a { min-width: 0; }
-    .js-nav--topNav div:last-child { flex: none; padding-left: 1rem; }
-    .js-nav--topNav div:last-child a {
-        display: inline-flex;
+    @media (min-width: 977px) {
+        .js-nav--topNav div > span {
+            flex: none;
+            max-width: 50%;
+            padding-left: .5rem;
+        }
+    }
+    .report-actions {
+        flex: none;
+        margin-left: auto;
+    }
+    .report-actions a, .report-actions button {
         align-items: center;
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+        display: inline-flex;
         gap: .35rem;
+        height: 100%;
+        padding: 0 .75rem;
     }
-    .js-nav--topNav div:last-child svg { width: 1.55rem; height: 1.55rem; }
+    .report-actions :is(a, button):hover, .report-actions button[aria-expanded=true] {
+        background: #333;
+    }
+    .report-actions svg { fill: white; width: 1.55rem; height: 1.55rem; }
     .js-nav--topNav .span--sectionTitle {
         display: block;
         white-space: nowrap;
@@ -122,25 +120,31 @@
         outline: 2px solid white;
         outline-offset: -2px;
     }
-    @media (max-width: 740px) {
+    @media (max-width: 976px) {
         .js-nav--topNav div:first-of-type {
             flex-direction: column;
             justify-content: center;
             align-items: stretch;
         }
-        .js-nav--topNav div:first-of-type > span.span--sectionTitle { padding-left: 0; font-weight: bold; }
-        .js-nav--topNav div:last-child span { display: none; }
+        .js-nav--topNav div:first-of-type > span.span--sectionTitle { font-weight: bold; }
+        .report-actions .span--sectionTitle { display: none; }
+        .report-actions a, .report-actions button {
+            justify-content: center;
+            padding: 0;
+            width: 44px;
+        }
     }
     nav.js-nav--sideNav {
         background-color: white;
-        box-shadow: inset -1px 0 #ccd4cf;
+        box-shadow: inset 1px 0 #ccd4cf;
+        right: 0;
         top: var(--topNavHeight);
         bottom: 0;
         visibility: hidden;
         max-width: 90vw;
         overflow-y: auto;
         position: fixed;
-        transform: translate(calc(var(--sideNavWidth) * -1), 0px);
+        transform: translateX(100%);
         transition: transform var(--sideNavTransitionTime);
         width: var(--sideNavWidth);
         z-index: 1;
@@ -195,10 +199,9 @@
     @media screen and (max-width: 976px) {
         div.js-div--sideNavCover.open {
             background-color: rgba(189, 189, 189, 0.6);
-            display: initial;
-            height: 100%;
+            display: block;
+            inset: var(--topNavHeight) 0 0;
             position: fixed;
-            width: 100%;
         }
     }
     .js-div--dropdownContainer:not(.expanded) { display: none; }
@@ -211,6 +214,55 @@
     @media (prefers-reduced-motion: reduce) {
         :root { --sideNavTransitionTime: 0s; }
         body #loading_indicator { animation: none; }
+    }
+    /* Files */
+    .report-files {
+        font: 1rem/1.4 Arial, sans-serif;
+        padding: 1rem clamp(1rem, 3vw, 3rem);
+    }
+    .report-files label {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: .75rem;
+        color: #415049;
+    }
+    .report-files input {
+        border: 1px solid #97a59e;
+        border-radius: .3rem;
+        font: inherit;
+        padding: .5rem .75rem;
+        width: min(24rem, 100%);
+    }
+    .report-files ul {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr));
+        column-gap: 1.5rem;
+        list-style: none;
+        padding: 0;
+    }
+    .report-files li { border-top: 1px solid #dde4df; }
+    .report-files a {
+        align-items: center;
+        display: flex;
+        gap: .65rem;
+        box-sizing: border-box;
+        min-height: 44px;
+        scroll-margin-top: var(--topNavHeight);
+        overflow-wrap: anywhere;
+        padding: .25rem;
+        text-decoration: none;
+    }
+    .report-files a:not(.disabled-link) { color: #185933; }
+    .report-files a:is(:hover, :focus-visible) { background: #f1f6f3; }
+    .report-files a:is(:hover, :focus-visible) .file-name { text-decoration: underline; }
+    .report-files .file-type {
+        background: #edf1ef;
+        border-radius: .25rem;
+        color: #405249;
+        font: bold .75rem/2 Arial, sans-serif;
+        text-align: center;
+        flex: 0 0 3rem;
     }
     /* Loading Indicator */
     #loading_indicator   {
@@ -230,17 +282,18 @@
   <body class="loading">
     <header>
         <nav class="js-nav--topNav">
-            <button aria-label="Reports" aria-expanded="false" aria-controls="reports">
-                <svg width="100%" height="100%" viewBox="-2.5 -2.5 15 15"><path d="M0,1L10,1v1h-10v-1M0,5.5L10,5.5v-1h-10v1M0,9L10,9v-1h-10v1"/></svg> 
-            </button>
             <div>
                 <a href="/">
                     <span class="span--sectionTitle">MicrogridUP &raquo; {{model_name}} &raquo;</span>
                 </a>
                 <span class="span--sectionTitle">Overview</span>
             </div>
-            <div style="padding-right: 1rem; margin-left: auto;">
-                <a aria-label="Edit" href="/edit/{{model_name}}" style="margin-right: 2rem">
+            <div class="report-actions">
+                <button aria-label="Reports" title="Reports" aria-expanded="false" aria-controls="reports">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v2H2zm0 7h20v2H2zm0 7h20v2H2z"/></svg>
+                    <span class="span--sectionTitle">Reports</span>
+                </button>
+                <a aria-label="Edit" title="Edit" href="/edit/{{model_name}}">
                     <svg width="32px" height="32px" viewBox="0 0 24 21">
                         <path fill-rule="evenodd" clip-rule="evenodd" d="M21.1213 2.70705C19.9497 1.53548 18.0503 1.53547 16.8787 2.70705L15.1989
                         4.38685L7.29289 12.2928C7.16473 12.421 7.07382 12.5816 7.02986 12.7574L6.02986 16.7574C5.94466 17.0982 6.04451 17.4587 6.29289
@@ -255,7 +308,7 @@
                     </svg>
                     <span class="span--sectionTitle">Edit</span>
                 </a>
-                <a aria-label="Help" href="/doc" target="_blank">
+                <a aria-label="Help" title="Help" href="/doc" target="_blank" rel="noopener">
                     <svg width="32px" height="32px" viewBox="1 5 22 10">
                         <path fill-rule="evenodd" clip-rule="evenodd" d="M12 19.5C16.1421 19.5 19.5 16.1421 19.5 12C19.5 7.85786 16.1421 4.5 12
                         4.5C7.85786 4.5 4.5 7.85786 4.5 12C4.5 16.1421 7.85786 19.5 12 19.5ZM12 21C16.9706 21 21 16.9706 21 12C21 7.02944 16.9706 3 12
@@ -485,10 +538,20 @@
                 <iframe data-src="{{folder|urlencode}}/cleanMicrogridDesign.html"></iframe>
             </section>
             {% endfor %}
-            <section class="hidden" data-content="Files">
-                <ul style="font-family:sans-serif; column-width: 400px; margin-right: 12px;">
+            <section class="hidden report-files" data-content="Files">
+                <label>
+                    <input type="search" aria-label="Filter files" placeholder="Filter by file or folder">
+                    <span role="status"></span>
+                </label>
+                <ul>
                     {% for file_name in raw_files %}
-                    <li><a href='/rfile/{{model_name}}/{{file_name|urlencode}}' target="_blank">{{file_name|e}}</a></li>
+                    {% set folder, _, name = file_name.rpartition('/') %}
+                    <li>
+                        <a href="/rfile/{{model_name}}/{{file_name|urlencode}}" target="_blank" rel="noopener">
+                            <span class="file-type" aria-hidden="true">{{name.rpartition('.')[2]|upper|e or 'FILE'}}</span>
+                            <span class="file-name">{% if folder %}{{folder|e}}/<wbr>{% endif %}{{name|e}}</span>
+                        </a>
+                    </li>
                     {% endfor %}
                 </ul>
             </section>
@@ -505,7 +568,26 @@
     function main() {
         setupSideNav();
         setupTopNav();
+        setupFiles();
         loadPage();
+    }
+
+    function setupFiles() {
+        const files = document.querySelector('.report-files');
+        const filter = files.querySelector('input');
+        const rows = files.querySelectorAll('li');
+        function update() {
+            const query = filter.value.trim().toLowerCase();
+            let count = 0;
+            for (const row of rows) {
+                row.hidden = !row.querySelector('.file-name').textContent.toLowerCase().includes(query);
+                if (!row.hidden) count++;
+            }
+            files.querySelector('[role=status]').textContent = count ? count + (count === 1 ? ' file' : ' files') :
+                (query ? 'No matching files' : 'No files');
+        }
+        filter.addEventListener('input', update);
+        update();
     }
 
     function setupSideNav() {
@@ -630,7 +712,7 @@
         for (const link of document.querySelectorAll('ul li a')) {
             link.classList.toggle('disabled-link', !online);
         }
-        for (const span of document.querySelectorAll('.span--sectionTitle')) {
+        for (const span of document.querySelectorAll('a .span--sectionTitle')) {
             span.classList.toggle('disabled-span', !online);
             span.closest('a')?.classList.toggle('disabled-parent', !online);
         }

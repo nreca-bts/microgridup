@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import microgridup as mgu
 import microgridup_hosting_cap as hosting
@@ -58,6 +59,21 @@ class ProjectSummaryTests(unittest.TestCase):
 		self.assertEqual(stats['Net Present Value ($)'], [50, 50, 50, 50, None])
 		self.assertIsNone(stats['Average Outage Survived (h)'][0])
 		self.assertEqual([row[:2] for row in costs], [[name, '00017'] for name in names])
+
+	def test_single_island_charts_omit_only_the_aggregate(self):
+		self.island('Summary', 'small', .4, 100, last=True)
+		Path('reopt_Summary/allInputData.json').write_text('{}')
+		stats, _ = mgu._project_summary(['Summary'])
+		with patch.object(mgu.go.Figure, 'to_html', autospec=True, return_value='') as render:
+			mgu.summary_charts(stats)
+		self.assertEqual(render.call_count, 5)
+		for call in render.call_args_list:
+			for bar in call.args[0].data:
+				self.assertEqual(list(bar.x), ['Summary'])
+				self.assertEqual(len(bar.y), 1)
+		# The overview table still needs the complete portfolio statistics.
+		self.assertEqual(stats['Microgrid Name'], ['Summary', 'Portfolio Summary'])
+		self.assertEqual(stats['CapEx ($)'], [1250, 1250])
 
 	def test_fractional_purchases_reach_the_island_and_portfolio_totals(self):
 		for name, meter in [('a', 'small'), ('b', 'large')]:

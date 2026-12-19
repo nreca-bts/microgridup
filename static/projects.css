@@ -45,7 +45,57 @@ header + main { padding-top: var(--topNavHeight); }
 }
 header :focus-visible { outline-color: white; }
 @media (max-width: 400px) {
-    nav.js-nav--topNav svg { display: none; }
+    nav.js-nav--topNav:not(.editor-nav) svg { display: none; }
+}
+
+/* Keep actions in reach while reviewing a long project. */
+.editor-nav { padding-inline: 1rem .75rem; justify-content: space-between; }
+.project-actions { flex: none; gap: .5rem; }
+.editor-nav .project-actions > :is(button, a) {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    margin: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: white;
+}
+.editor-nav .project-actions > :is(button:enabled, a):hover { background: #333; }
+.editor-nav #submitEverything { background: seagreen; }
+.editor-nav #submitEverything:enabled:hover { background: var(--green); }
+.editor-nav button:disabled { opacity: .55; }
+nav.editor-nav .project-actions svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.project-actions [role=tooltip] { display: none; }
+.project-actions > :is(:hover, :focus-visible):not(.dismissed) [role=tooltip],
+#draft-status.notice {
+    display: block;
+    position: fixed;
+    top: calc(var(--topNavHeight) + .25rem);
+    z-index: 99;
+    right: .75rem;
+    max-width: min(20rem, 92vw);
+    padding: .5rem .75rem;
+    border-radius: 5px;
+    background: #26372d;
+    color: white;
+    font: .9rem/1.4 Arial, sans-serif;
+    text-align: left;
+    pointer-events: none;
+}
+@media (max-width: 420px) {
+    .editor-nav { padding-inline: .5rem .25rem; }
+    .project-actions { gap: 0; }
+}
+@media (max-width: 350px) {
+    .editor-nav .project-actions > :is(button, a) { width: 39px; }
 }
 
 /* Home */
@@ -94,6 +144,7 @@ header :focus-visible { outline-color: white; }
     font-weight: bold;
 }
 #sorting-control .new-project:hover { background: var(--green); }
+#sorting-control :is(input, select) { height: 2.5rem; }
 #project-search { width: min(19rem, 100%); }
 #box-container {
     display: grid;
@@ -166,7 +217,7 @@ main > .step {
     margin: 0 auto;
     overflow-wrap: anywhere;
 }
-.step :is(h3, h5, form, p, #stepThree, #submitEverything) { margin-left: 0; }
+.step :is(h3, h5, form, p, #stepThree) { margin-left: 0; }
 .step h3 {
     border-bottom: 1px solid var(--rule);
     padding-bottom: .5rem;
@@ -259,10 +310,14 @@ main > .step {
 }
 .step a.toggle::before { content: "+ "; font-weight: bold; }
 .step a.toggle.hide::before { content: "− "; }
-.step #submitEverything { font-weight: bold; margin-block: 1rem 2rem; }
+#project-next { margin-bottom: 2rem; }
+#test-files-status:empty, #draft-controls:has(#resume-draft[hidden]):has(#draft-status:empty) { display: none; }
+.step .tooltip:focus-visible { outline: 2px solid #1763a3; }
 .step .tooltip { border-color: #718276; }
 .step .tooltip .classic { display: none; }
-.step .tooltip:is(:hover, :has(+ :focus-visible)) .classic {
+.step .tooltip:is(:hover, :focus-visible, :has(+ :focus-visible:not([aria-invalid]))) .classic,
+.step :is(label, summary):focus-visible .tooltip .classic,
+.step input:focus-visible + .tooltip .classic {
     display: block;
     position: absolute;
     z-index: 20;
@@ -276,6 +331,16 @@ main > .step {
     font: .9rem/1.45 Arial, sans-serif;
     width: min(20rem, 80vw);
     box-shadow: 0 2px 6px rgb(0 0 0 / 15%);
+}
+.step .tooltip[for=partitionMethod] .classic:has(.active) .method-help { display: none; }
+/* Keep tips inside the column and clear of its input. Anchor wrapped choices to the row. */
+.step :is(.field-grid, #modelInfoForm, details) > .chunk { position: relative; }
+.step :is(.field-grid, #modelInfoForm, details) > .chunk .tooltip { position: static; }
+.step :is(.field-grid, #modelInfoForm, details) > .chunk .classic { top: 100%; max-width: 100%; }
+@media (max-width: 740px) {
+    .step :is(.technologies, .circuit-choices) { position: relative; }
+    .step :is(.technologies, .circuit-choices) .tooltip { position: static; }
+    .step :is(.technologies, .circuit-choices) .classic { top: 100%; }
 }
 /* Keep the wrapped Rename button reachable while the name field has focus. */
 .step .tooltip:has(+ #MODEL_DIR[data-saved-name]:focus) .classic { display: none; }

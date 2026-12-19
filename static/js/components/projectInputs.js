@@ -87,7 +87,7 @@ function addOutageDuration(parameters) {
             'Outage Duration (hours)',
             'MicrogridUp:outageDuration',
             'outageDuration',
-            'Please enter a number 1-8760 to specify the duration of the added major outage in hours.',
+            'Enter 1–8,760 hours. Sizing centers the outage on each microgrid’s own critical peak.',
             8760,
             1));
 }
@@ -170,7 +170,7 @@ function initializeValidation(in_data) {
             'Project Name',
             'MicrogridUp:MODEL_DIR',
             'MODEL_DIR',
-            'A project name must be unique and can only include (1) lowercase letters (a-z), (2) digits (0-9), and (3) hyphens ("-"). Underscores and spaces are not allowed.',
+            'Use a unique name with lowercase letters, digits and hyphens.',
             /^[a-z0-9\-]+$/));
     validationMg.addReoptParameter(
         'MicrogridUp:LOAD_GROWTH_PERCENT',
