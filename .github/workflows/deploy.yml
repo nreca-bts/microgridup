@@ -7,8 +7,8 @@ on:
         description: Deploy the tested main image, check the current service, or restore the previous image
         type: choice
         required: true
-        default: deploy
-        options: [deploy, check, rollback]
+        default: check
+        options: [check, deploy, rollback]
 
 permissions: {}
 concurrency:

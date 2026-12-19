@@ -19,7 +19,7 @@ The same suite runs partitioning, wizard, resilience, control and hosting capaci
 
 ## Integration checks
 
-For the full Docker checks before merge, include `[full-ci]` in the PR title when opening it or pushing an update. Changing the title alone does not start a run. Manual **build-and-test** runs also run both scenario groups. Every upstream push to `main` runs the full suite on the exact image before publication, including live REopt, all six backend runs and the container health check.
+For changes to optimization, solver integration or engineering calculations, include `[full-ci]` in the PR title when opening it or pushing an update. Changing the title alone does not start a run. Manual **build-and-test** runs also run both scenario groups. Every upstream push to `main` starts the full suite on the exact image before publication, including live REopt, all six backend runs and the container health check. A newer push cancels the previous build. See [release instructions](../docs/deployment.md) for the two manual release options.
 
 Use a fresh container for each command below. These tests write project outputs, and some use the same sample projects. The design and full backend checks run Julia and REopt and may require external data services.
 
@@ -33,6 +33,12 @@ docker run --rm mguim -m tests.backend_full
 The backend command runs all six scenarios. Each must produce a complete control report for the coincident peak window. The checks reconcile voltage readings with the Control table, dispatch with meter demand, capacities and costs with the island CSVs, and individual and joint survival counts with the Overview. A time-limited but feasible design may pass. An incomplete simulation or missing result fails the checks even if the final page was written. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Full PR and manual runs require both parallel groups to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
 
 Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. The Docker jobs read the layer cache populated on `main`.
+
+## CodeQL
+
+Keep GitHub's default setup for JavaScript/TypeScript, Python and Actions. After merging the [configuration file](../.github/codeql/codeql-config.yml), set the [repository property](https://docs.github.com/en/code-security/concepts/code-scanning/repository-properties) `github-codeql-config-file` to `./.github/codeql/codeql-config.yml` for this repository only. If the property is absent, an organization owner can define it as an optional text property without an organization-wide default.
+
+Committing the file alone does not activate it. Check the next CodeQL initialization log for the configured path. The JavaScript extractor should still read `templates/` and `static/js/` while skipping the saved HTML reports in `data/projects/` and `scratch/iowa240/`.
 
 ## Browser checks
 

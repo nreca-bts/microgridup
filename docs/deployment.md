@@ -1,6 +1,16 @@
-# Release MicrogridUP on the shared host
+# Release MicrogridUP
 
-Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup/actions/workflows/deploy.yml) → Run workflow**. Use `main`. Confirm the commit and operation when reviewing the production request.
+Each push to `main` starts a full build. A newer push cancels the previous build if it is still running. A successful build publishes the tested image to GHCR as `sha-<commit>` and records its registry digest. Merging alone changes neither the desktop tag nor the live site.
+
+Both releases use that digest. Wait for **build-and-test** on the current `main` commit. If the release record is missing or expired, rerun the **push** build for that commit. PRs and manual test runs do not publish release images.
+
+## Desktop and Docker users
+
+Run **Actions → [Promote desktop image](https://github.com/nreca-bts/microgridup/actions/workflows/docker-image.yml) → Run workflow** on `main`. The workflow updates `ghcr.io/nreca-bts/microgridup:main` and verifies that its digest matches the tested image. Desktop users get it on their next pull. This step does not rebuild the image or touch the shared host.
+
+## Shared host
+
+Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup/actions/workflows/deploy.yml) → Run workflow** on `main`. Run `check` (the default) first. If it succeeds, start a new run and choose `deploy`. Confirm the commit and operation when reviewing the production request.
 
 | Operation | Result |
 | --- | --- |
@@ -8,9 +18,7 @@ Open **Actions → [Deploy MicrogridUP](https://github.com/nreca-bts/microgridup
 | `deploy` | Release the image tested by the successful push build for the selected main commit. The site briefly returns 503 while the host snapshots data and replaces the service. |
 | `rollback` | Switch to the previous local image digest after another snapshot. Keep the current project files. Use only for data-compatible versions. |
 
-Each push to this repository's main branch runs the existing tests. A successful build publishes that same image to GHCR under a commit tag and records its registry digest. A merge alone never deploys. Pull requests, forks and manual test runs cannot publish through this path. The manual [desktop publisher](../.github/workflows/docker-image.yml) continues to manage `:main` independently.
-
-The workflow rejects stale dispatches, missing or expired release records, and unsuccessful builds. If the build is pending, wait for it. For a missing record, rerun the **push** build for the current main commit, then start a new dispatch. Use a fresh dispatch for every operation. A second rollback can swap the two versions again.
+Use a fresh dispatch for every operation. A second rollback can swap the two versions again. Checks and rollbacks do not need a successful build of the new version.
 
 ## Setup for maintainers
 

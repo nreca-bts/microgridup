@@ -50,6 +50,32 @@ class Deployment(unittest.TestCase):
         with patch("subprocess.run", return_value=CompletedProcess([], 1)), self.assertRaises(SystemExit):
             deploy.tested_digest(SHA)
 
+    @patch("subprocess.check_output")
+    @patch("subprocess.run")
+    @patch.object(deploy, "api", return_value={"object": {"sha": SHA}})
+    @patch.object(deploy, "tested_digest", return_value=DIGEST)
+    def test_desktop_promotes_only_the_tested_digest(self, select, api, copy, inspect):
+        image = "docker://ghcr.io/nreca-bts/microgridup"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "GITHUB_SHA": SHA, "GITHUB_STEP_SUMMARY": tmp + "/summary",
+        }):
+            inspect.return_value = DIGEST + "\n"
+            deploy.promote_desktop()
+            select.assert_called_once_with(SHA)
+            api.assert_called_once_with("git/ref/heads/main")
+            copy.assert_called_once_with(["skopeo", "copy", "--all", "--preserve-digests",
+                                          f"{image}@{DIGEST}", f"{image}:main"], check=True)
+            self.assertEqual(inspect.call_args.args[0][-1], f"{image}:main")
+            self.assertIn(DIGEST, Path(tmp, "summary").read_text())
+            inspect.return_value = "sha256:" + "c" * 64
+            with self.assertRaisesRegex(SystemExit, "Desktop tag"):
+                deploy.promote_desktop()
+            copy.reset_mock()
+            api.return_value = {"object": {"sha": "a" * 40}}
+            with self.assertRaisesRegex(SystemExit, "main moved"):
+                deploy.promote_desktop()
+            copy.assert_not_called()
+
     def test_target_and_control_operations(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "GITHUB_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": tmp+"/out",

@@ -1,4 +1,4 @@
-"""Select a successful main build and invoke the platform's single-app SSM document."""
+"""Release a tested main image to desktop users or the shared host."""
 import json
 import os
 from pathlib import Path
@@ -39,6 +39,24 @@ def tested_digest(sha):
     return record[1]
 
 
+def require_current_main(sha):
+    require(api("git/ref/heads/main")["object"]["sha"] == sha, "main moved. Start a new dispatch.")
+
+
+def promote_desktop():
+    sha = os.environ["GITHUB_SHA"]
+    digest = tested_digest(sha)
+    require_current_main(sha)
+    image = f"docker://ghcr.io/{REPO}"
+    subprocess.run(["skopeo", "copy", "--all", "--preserve-digests",
+                    f"{image}@{digest}", f"{image}:main"], check=True)
+    published = subprocess.check_output(["skopeo", "inspect", "--no-tags", "--format",
+                                         "{{.Digest}}", f"{image}:main"], text=True).strip()
+    require(published == digest, f"Desktop tag resolved to {published}, expected {digest}.")
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"Verified `ghcr.io/{REPO}:main` for `{sha}` · `{digest}`", file=summary)
+
+
 def target():
     try:
         config = json.loads(os.environ.get("TARGET", ""))
@@ -60,7 +78,7 @@ def plan(config):
     require(env["GITHUB_RUN_ATTEMPT"] == "1", "Use a new dispatch. Replaying a rollback can reverse it.")
     op, sha = env["OPERATION"], env["GITHUB_SHA"]
     require(op in ("deploy", "check", "rollback"), "Unknown operation.")
-    require(api("git/ref/heads/main")["object"]["sha"] == sha, "main moved. Start a new dispatch.")
+    require_current_main(sha)
     release = tested_digest(sha) if op == "deploy" else op
     with open(env["GITHUB_OUTPUT"], "a") as output:
         print(f"role={config['role']}\nrelease={release}", file=output)
@@ -101,13 +119,14 @@ def execute(config, release, run_id):
 
 
 if __name__ == "__main__":
-    config = target()
-    if sys.argv[1:] == ["plan"]:
-        plan(config)
+    if sys.argv[1:] == ["desktop"]:
+        promote_desktop()
+    elif sys.argv[1:] == ["plan"]:
+        plan(target())
     elif sys.argv[1:] == ["execute"]:
         try:
-            execute(config, os.environ["RELEASE"], os.environ["GITHUB_RUN_ID"])
+            execute(target(), os.environ["RELEASE"], os.environ["GITHUB_RUN_ID"])
         except subprocess.TimeoutExpired:
             sys.exit("AWS request timed out. Check SSM before retrying.")
     else:
-        sys.exit("Expected plan or execute.")
+        sys.exit("Expected desktop, plan or execute.")

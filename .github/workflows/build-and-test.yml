@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# Supersede stale PR checks without cancelling any release builds.
+# A new push replaces the previous build for that branch. Keep PRs separate
+# and manual tests independent. Retrying an old run must not cancel a new one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.run_attempt == '1' }}
 
 jobs:
   resolve_omf:
