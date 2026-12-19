@@ -74,11 +74,19 @@ def _warn_dispatch_tracking(tree, logger, steps=None):
 		profile = objects.get(f'loadshape.{shape}', {})
 		# Generated profiles are in kW for generators and per-unit for storage.
 		stem = _profile_stem(name)
-		if (not re.fullmatch(re.escape(stem) + r'(?:_dispatch_\d+)?_shape', shape or '')
-				or profile.get('useactual') != ('no' if storage else 'yes') or profile.get('interval') != '1'):
+		if not re.fullmatch(re.escape(stem) + r'(?:_dispatch_\d+)?_shape', shape or ''):
+			continue
+		# Exclude uploaded shapes in other units or intervals. A missing
+		# reference for a generated name must still be reported below.
+		if profile and (profile.get('useactual') != ('no' if storage else 'yes') or profile.get('interval') != '1'):
 			continue
 		schedule = microgridup_control._parse_mult_field([profile], shape)
-		if schedule is None or len(schedule) != 8760:
+		# Validate the full generated year even when only a few hours were
+		# simulated. NaN errors never exceed the comparison tolerance below.
+		if (schedule is None or len(schedule) != 8760 or not np.isfinite(schedule).all()
+				or str(profile.get('npts', '8760')) != '8760'):
+			microgridup._warn_user(f'Grid-connected dispatch for {name} is unverified. '
+				f'Expected 8760 finite hourly values in loadshape.{shape}.', logger)
 			continue
 		if samples is None:
 			samples = {}

@@ -836,6 +836,18 @@ def _validate_financials(results, outputs):
 		'energyCostBAU1': tariff['lifecycle_energy_cost_after_tax_bau'],
 		'energyCost1': tariff['lifecycle_energy_cost_after_tax'],
 	}
+	# Keep the before-tax bill separate from the export credit in the pro forma.
+	# Older OMF runs only include the gross bill.
+	for scenario, suffix in (('', '1'), ('_bau', 'BAU1')):
+		bill = 'year_one_bill_before_tax' + scenario
+		credit = 'year_one_export_benefit_before_tax' + scenario
+		if 'yearOneBill' + suffix in outputs:
+			amounts['yearOneBill' + suffix] = tariff[bill]
+		if 'netYearOneBill' + suffix in outputs:
+			amounts['yearOneExportBenefit' + suffix] = tariff[credit]
+			amounts['netYearOneBill' + suffix] = tariff[bill] - tariff[credit]
+	if 'fuelUsedDieselRounded1' in outputs:
+		amounts['fuelUsedDieselRounded1'] = round(results['Generator']['annual_fuel_consumption_gal'])
 	for key, expected in amounts.items():
 		reported = outputs[key]
 		if (type(reported) not in (int, float) or type(expected) not in (int, float)
@@ -844,6 +856,23 @@ def _validate_financials(results, outputs):
 	# REopt rounds the difference of the two lifecycle costs to cents.
 	if not np.isclose(financial['lcc_bau'] - financial['lcc'], financial['npv'], rtol=0, atol=.01):
 		raise ValueError('Net present value differs from the change in lifecycle cost.')
+	# Free cash flows include year zero. The project series is incremental,
+	# while freeCashFlows1 is the site's entire proposed operating scenario.
+	if 'offtaker_annual_free_cashflows' in financial or 'freeCashFlows1' in outputs:
+		years = int(outputs['analysisYears1']) + 1
+		def cash_flow(source, key):
+			values = np.asarray(source[key], dtype=float)
+			if values.shape != (years,) or not np.isfinite(values).all():
+				raise ValueError(f'Incomplete annual cash flow: {key}.')
+			return values
+
+		proposed = cash_flow(financial, 'offtaker_annual_free_cashflows')
+		if not np.array_equal(proposed, cash_flow(outputs, 'freeCashFlows1')):
+			raise ValueError('Site cash flows differ from REopt.')
+		if 'projectFreeCashFlows1' in outputs:
+			baseline = cash_flow(financial, 'offtaker_annual_free_cashflows_bau')
+			if not np.allclose(proposed - baseline, cash_flow(outputs, 'projectFreeCashFlows1'), rtol=0, atol=.005):
+				raise ValueError('Project cash flows differ from annual savings against the baseline.')
 
 
 def _validate_solver_prices(folder, inputs, scenario):
