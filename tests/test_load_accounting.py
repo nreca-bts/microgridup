@@ -44,6 +44,22 @@ class LoadAccountingTests(unittest.TestCase):
 		rows['Net Present Value ($)'] = 42
 		return rows.to_dict(orient='list')
 
+	def test_report_counts_each_assigned_meter_once(self):
+		self.prepare(['mg_a'])
+		data = mgu.get_immutable_dict({'MICROGRIDS': {'mg_a': {'loads': ['A', 'a', 'lights']}}})
+		series = hosting._get_microgrid_load_series(data, 'mg_a', 'reopt_mg_a', self.logger)
+		self.assertEqual(list(series), [4, 2] * 12)
+		self.assertFalse(Path('user_warnings.txt').exists())
+
+	def test_report_never_uses_partial_meter_totals(self):
+		self.prepare(['mg_a'])
+		for partial in ({'A': [3, 1] * 12}, {'A': [3, 1] * 12, 'lights': [1, None] * 12}):
+			with self.subTest(columns=partial.keys()), self.assertLogs(self.logger, 'WARNING'):
+				pd.DataFrame(partial).to_csv('loads.csv', index=False)
+				series = hosting._get_microgrid_load_series(self.data, 'mg_a', 'reopt_mg_a', self.logger)
+				self.assertEqual(list(series), [4, 2] * 12)
+				self.assertIn('Falling back to loadShape.csv', Path('user_warnings.txt').read_text())
+
 	def test_coincident_peaks_and_no_shared_bill_npv(self):
 		rows = self.prepare(['mg_a', 'mg_b'])
 		a = json.loads(Path('reopt_mg_a/allInputData.json').read_text())

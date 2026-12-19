@@ -15,7 +15,7 @@ Python discovers every `tests/test_*.py` module and runs up to four worker proce
 
 For just the six backend scenarios, run `python3 -m unittest tests.test_backend_inputs`. The tests pass the real Lehigh and Mackelroy cases through MicrogridUP and OMF, intercepting the request before Julia launches. They check island switches, meter assignments, all 8,760 hours of load and critical load per island, and the 48-hour outage windows. They cannot verify optimizer feasibility or cost.
 
-The same suite runs partitioning, wizard, resilience, control and hosting capacity checks. Each writable example gets its own temporary copy. Keep the saved `lehigh1mg` and `lehigh4mgs` projects and the inputs in `tests/fixtures/` available.
+The same suite runs partitioning, wizard, resilience, control and hosting capacity checks. Each writable example gets its own temporary copy. The saved Lehigh run checks OpenDSS voltage minima, the 48-hour outage dispatch, equipment purchases and project financials. Its historical normal demand is site-wide, so only the full scenarios compare all 8,760 hours of dispatch with the assigned meters. Keep the saved `lehigh1mg` and `lehigh4mgs` projects and the inputs in `tests/fixtures/` available.
 
 ## Integration checks
 
@@ -30,7 +30,7 @@ docker run --rm mguim -m tests.smoke design
 docker run --rm mguim -m tests.backend_full
 ```
 
-The backend command runs all six scenarios. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Full PR and manual runs require both parallel groups to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
+The backend command runs all six scenarios. Each must produce a complete control report for the coincident peak window. The checks reconcile voltage readings with the Control table, dispatch with meter demand, capacities and costs with the island CSVs, and individual and joint survival counts with the Overview. A time-limited but feasible design may pass. An incomplete simulation or missing result fails the checks even if the final page was written. To run just the five Lehigh cases (one to four islands and automatic partitioning), append `lehigh`. Append `mackelroy` for the larger feeder. Full PR and manual runs require both parallel groups to pass. The older project matrix is available separately via `python3 -m tests.smoke legacy`.
 
 Docker defaults to OMF's `master` branch. Passing the current commit as above invalidates cached layers when OMF changes. To reproduce a CI run, use the SHA logged by `resolve_omf` as `OMF_REV`. The Docker jobs read the layer cache populated on `main`.
 

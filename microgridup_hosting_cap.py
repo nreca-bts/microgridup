@@ -15,7 +15,8 @@ import omf.models
 import microgridup
 import microgridup_control
 from microgridup_qsts import (
-	apply_load_edit, clear_optional_monitors, device_phases, fixed_reactive_load, load_kvar_profile, monitor_convergence, normalize_monitors,
+	apply_load_edit, clear_optional_monitors, complete_hours, device_phases, fixed_reactive_load,
+	load_kvar_profile, monitor_convergence, normalize_monitors, terminal_nodes,
 )
 import microgridup_validation
 
@@ -57,7 +58,7 @@ def _profile_stem(name):
 	return re.sub(r'[\s,]', '_', name.lower())
 
 
-def _warn_dispatch_tracking(tree, logger):
+def _warn_dispatch_tracking(tree, logger, steps=None):
 	"""Compare signed AC schedules to the power OpenDSS actually accepted."""
 	objects = {row.get('object'): row for row in tree if row.get('!CMD') == 'new'}
 	samples = None
@@ -79,18 +80,29 @@ def _warn_dispatch_tracking(tree, logger):
 		if schedule is None or len(schedule) != 8760:
 			continue
 		if samples is None:
-			samples = pd.read_csv('timeseries_gen.csv')
-		rows = samples[samples.Name == f'mongenerator-{key}']
-		if rows.empty:
-			rows = samples[samples.Name == f'mongenerator-{name}']
-		if rows.empty:
+			samples = {}
+			if path.isfile('timeseries_gen.csv'):
+				monitors = pd.read_csv('timeseries_gen.csv')
+				samples = {monitor: group for monitor, group in monitors.groupby('Name', sort=False)}
+		rows = samples.get(f'mongenerator-{key}', samples.get(f'mongenerator-{name}'))
+		if rows is None or not complete_hours(rows.hour, steps if steps is not None else len(rows)):
+			microgridup._warn_user(f'Grid-connected dispatch for {name} is unverified. '
+				'Expected one monitor reading per simulated hour.', logger)
+			continue
+		# Ignore phases absent from this device, but never compare a partial
+		# sum to the full requested power. All-blank live phases also matter.
+		power = rows.filter(items=['P1(kW)', 'P2(kW)', 'P3(kW)']).dropna(axis=1, how='all')
+		required = {f'P{n}(kW)' for n in terminal_nodes(unit) if n != '0'} if 'bus1' in unit else set()
+		if power.empty or not required.issubset(power) or not np.isfinite(power.to_numpy()).all():
+			microgridup._warn_user(f'Grid-connected dispatch for {name} is unverified. '
+				'The monitor lacks finite power readings on one or more connected phases.', logger)
 			continue
 		hours = rows.hour.to_numpy(dtype=int)
 		request = schedule[(hours - 1) % len(schedule)]
 		if storage:
 			request *= float(unit['kwrated'])
 		# Monitors count power into the device as positive.
-		actual = -rows.filter(items=['P1(kW)', 'P2(kW)', 'P3(kW)']).sum(axis=1, min_count=1).to_numpy()
+		actual = -power.sum(axis=1).to_numpy()
 		error = np.abs(actual - request)
 		# Allow for solver convergence and rounded OpenDSS exports.
 		missed = np.flatnonzero(error > .01 + .001 * np.abs(request))
@@ -113,11 +125,12 @@ def gen_powerflow_results(YEAR, QSTS_STEPS, logger):
 		opendss.newQstsPlot(CIRCUIT_FILE, stepSizeInMinutes=60, numberOfSteps=QSTS_STEPS,
 			keepAllFiles=False, actions=actions, filePrefix='timeseries')
 	tree = dssConvert.dssToTree(CIRCUIT_FILE)
-	normalize_monitors('timeseries', tree)
+	expected_loads = normalize_monitors('timeseries', tree)
+	_warn_dispatch_tracking(tree, logger, QSTS_STEPS)
 	if os.path.exists(f'timeseries_gen.csv'):
-		_warn_dispatch_tracking(tree, logger)
 		_make_chart('timeseries_gen.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Generator Output", "Average hourly kW")
-	_make_chart('timeseries_load.csv', 'Name', 'hour', ['V1(PU)','V2(PU)','V3(PU)'], YEAR, QSTS_STEPS, "Load Voltage", "PU", ansi_bands = True)
+	_make_chart('timeseries_load.csv', 'Name', 'hour', ['V1(PU)','V2(PU)','V3(PU)'], YEAR, QSTS_STEPS,
+		"Load Voltage", "PU", ansi_bands=True, expected=expected_loads)
 	_make_chart('timeseries_source.csv', 'Name', 'hour', ['P1(kW)','P2(kW)','P3(kW)'], YEAR, QSTS_STEPS, "Voltage Source Output", "Average hourly kW")
 	if os.path.exists('timeseries_control.csv'):
 		_make_chart('timeseries_control.csv', 'Name', 'hour', ['Tap(pu)'], YEAR, QSTS_STEPS, "Tap Position", "PU")
@@ -1021,20 +1034,17 @@ def _get_microgrid_load_series(data, mg_name, reopt_dirname, logger):
 		load_df = pd.read_csv('loads.csv')
 		# Selecting the assigned meter names excludes any hour index.
 		load_df.columns = load_df.columns.str.casefold()
-		mg_loads = [str(load_name).casefold() for load_name in data['MICROGRIDS'][mg_name].get('loads', []) if load_name]
-		resolved_loads = [load_name for load_name in mg_loads if load_name in load_df.columns]
-		if resolved_loads:
-			load_series = load_df[resolved_loads].apply(sum, axis=1).clip(lower=0)
-			return load_series.astype(np.float64)
-		missing = [load_name for load_name in mg_loads if load_name not in load_df.columns]
+		mg_loads = list(dict.fromkeys(str(name).casefold() for name in data['MICROGRIDS'][mg_name].get('loads', []) if name))
+		missing = [name for name in mg_loads if name not in load_df.columns]
 		if missing:
-			msg = f'Could not find these microgrid load columns in loads.csv for {mg_name}: {missing}. Falling back to loadShape.csv.'
-			print(msg)
-			logger.warning(msg)
-	except Exception as e:
-		msg = f'Failed to calculate microgrid-specific load series for {mg_name}: {e}. Falling back to loadShape.csv.'
-		print(msg)
-		logger.warning(msg)
+			raise ValueError(f'Missing load columns in loads.csv: {missing}')
+		if mg_loads:
+			load_series = load_df[mg_loads].astype(np.float64).sum(axis=1, skipna=False)
+			if not np.isfinite(load_series).all():
+				raise ValueError('Missing or nonfinite load readings in loads.csv')
+			return load_series.clip(lower=0)
+	except (OSError, KeyError, ValueError, TypeError) as e:
+		microgridup._warn_user(f'Failed to calculate microgrid-specific load series for {mg_name}: {e}. Falling back to loadShape.csv.', logger)
 	return pd.read_csv(reopt_dirname + '/loadShape.csv', header=None, dtype=np.float64)[0]
 
 
@@ -1291,7 +1301,7 @@ def _warn_voltage_excursions(samples, channels, low, high):
 		f"of {samples.hour.nunique()} simulated hours ({', '.join(details)}).", logging.getLogger(__name__))
 
 
-def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name, y_axis_name, ansi_bands=False):
+def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name, y_axis_name, ansi_bands=False, expected=None):
 	''' Charting outputs.
 	y_list is a list of column headers from csvName including all possible phases
 	category_name is the column header for the names of the monitoring object in csvName
@@ -1308,7 +1318,8 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 	# Use the channels OpenDSS actually measured. The implicit circuit
 	# source need not appear in the input tree, and missing phases are NaN.
 	data = []
-	unavailable = []
+	expected = expected or {}
+	unavailable = sorted(expected.keys() - set(gen_data[category_name]))
 	for ob_name, this_series in gen_data.groupby(category_name, sort=False):
 		times = pd.to_datetime(this_series[x] - 1, unit='h', origin=start)
 		is_cap = capacitors and this_series['Type'].iloc[0] == 'Capacitor'
@@ -1318,7 +1329,11 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 			this_series = this_series.rename(columns={'Tap(pu)': 'Step_1'})
 			channels = [col for col in this_series if col.startswith('Step_')]
 		channels = [col for col in channels if col in this_series and this_series[col].notna().any()]
-		if not channels:
+		# OMF intentionally leaves other phases empty. A gap within a
+		# measured channel, a lost live phase, or a repeated hour is different.
+		if (not channels or not complete_hours(this_series[x], qsts_steps)
+				or not expected.get(ob_name, set()).issubset(channels)
+				or not np.isfinite(this_series[channels].to_numpy()).all()):
 			unavailable.append(ob_name)
 		for y_name in channels:
 			values = this_series[y_name]
@@ -1342,10 +1357,10 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 		else:
 			layout.update(title='Capacitor steps', yaxis=state)
 	if unavailable:
-		microgridup._warn_user(f'{chart_name} readings are unavailable for ' + ', '.join(unavailable) + '.',
+		microgridup._warn_user(f'{chart_name} readings are incomplete or unavailable for ' + ', '.join(unavailable) + '.',
 			logging.getLogger(__name__))
 		count = len(unavailable)
-		note = f"{count} monitor{'s' if count > 1 else ''} unavailable. See Overview for details."
+		note = f"{count} monitor{'s' if count > 1 else ''} incomplete or unavailable. See Overview for details."
 		layout.update(title=f'{layout.title.text}<br><sup>{note}</sup>')
 	fig = go.Figure(data, layout)
 

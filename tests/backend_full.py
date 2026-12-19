@@ -4,11 +4,17 @@ Full solver and power-flow scenarios. Run from the repository root with python -
 
 
 import argparse
-import os, sys
+from pathlib import Path
 from omf.solvers.opendss import dssConvert
 import microgridup_gen_mgs as gmg
 import microgridup
 import microgridup_gui
+from tests.backend_results import check_project
+
+
+def _run_case(data):
+	microgridup.main(data, invalidate_cache=False, open_results=False)
+	check_project(Path(microgridup.PROJ_DIR, data['MODEL_DIR']), data)
 
 
 def test_1mg():
@@ -26,10 +32,7 @@ def test_1mg():
 		'parameter_overrides': {'reopt_inputs': {}},
 		'switch': '650632'
 	}}
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)
+	_run_case(data)
 
 
 def test_2mg():
@@ -137,10 +140,7 @@ def test_2mg():
 		'ADDITIONAL_LOADSHAPE_CSV': None,
 		'ADDITIONAL_LOADSHAPE_METER': '',
 	}
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)	
+	_run_case(data)
 
 
 def test_3mg():
@@ -265,10 +265,7 @@ def test_3mg():
 		'ADDITIONAL_LOADSHAPE_CSV': None,
 		'ADDITIONAL_LOADSHAPE_METER': ''
 	}
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)	
+	_run_case(data)
 
 
 def _lehigh_four_islands():
@@ -417,10 +414,7 @@ def _lehigh_four_islands():
 
 def test_4mg():
 	data = _lehigh_four_islands()
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)	
+	_run_case(data)
 
 
 def test_auto3mg():
@@ -514,10 +508,7 @@ def test_auto3mg():
 		'ADDITIONAL_LOADSHAPE_CSV': None,
 		'ADDITIONAL_LOADSHAPE_METER': ''
 	}
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)	
+	_run_case(data)
 
 
 def test_mackelroy():
@@ -939,10 +930,7 @@ def test_mackelroy():
 		"ADDITIONAL_LOADSHAPE_CSV": None,
 		"ADDITIONAL_LOADSHAPE_METER": ""
 	}
-	# Run model.
-	microgridup.main(data, invalidate_cache=False, open_results=False)
-	if os.path.isfile(f'{microgridup.PROJ_DIR}/{data["MODEL_DIR"]}/0crashed.txt'):
-		sys.exit(1)
+	_run_case(data)
 
 def main():
 	groups = {

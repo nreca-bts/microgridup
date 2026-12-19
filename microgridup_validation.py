@@ -2607,9 +2607,9 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	# - Names that aren't in the circuit
 	unknown_meters = {meter for meters in outages['Meters Affected'] for meter in meters.split() if meter.casefold() not in load_names}
 	if unknown_meters:
-		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which aren\'t loads in the circuit, so the '
-			'resilience results count them as noncritical loads outside every microgrid. Meter names must match the circuit\'s load names and be '
-			'separated by spaces.')
+		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which are missing from the circuit. '
+			'The history lists these meters but both scenarios exclude them from counts, outage minutes and reliability indices. '
+			'Match circuit load names and separate them with spaces.')
 	branches = _outage_branches(omd)
 	component_names = _outage_component_aliases(branches)
 	from collections import Counter
@@ -2621,7 +2621,7 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
 	if unknown_components:
 		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t branches in the '
-			'circuit, so the resilience results treat those outages as outside every microgrid and shorten or remove them for critical microgrid loads.')
+			'circuit. These outages receive no backup credit. Check the component names.')
 	return warnings
 
 

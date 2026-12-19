@@ -185,6 +185,8 @@ class RunTests(unittest.TestCase):
 			response = self.client.post('/run', data=form)
 		self.assertEqual(response.status_code, 302, response.data)
 		worker.assert_called_once()
+		data, = worker.call_args.kwargs['args']
+		gui._prepare_original(self.project, self.project, data)
 
 	def test_the_run_keeps_the_original_and_the_notes_beside_the_circuit(self):
 		response = self.client.post('/uploadDss', data=dict(MODEL_DIR='west', onEditFlow='false', BASE_DSS_NAME=(BytesIO(SCHOOL.encode()), 'school.dss')))

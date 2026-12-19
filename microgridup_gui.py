@@ -14,6 +14,7 @@ from omf.solvers.opendss import dssConvert
 from microgridup_gen_mgs import partition_omd, form_microgrids, form_mg_groups, move_switches_off_sets, get_count_partitions, get_bottom_up_missing_counts, SwitchNotFoundError, CycleDetectedError, InsufficientBranchPointsError
 # from microgridup_gen_mgs import new_nx_group_branch # Add to above imports when transitioning to new_nx_group_branch().
 import microgridup_validation
+import microgridup_progress as progress
 import microgridup
 
 app = Flask(__name__)
@@ -113,6 +114,109 @@ def verify_password(username, password):
 	else:
 		return username
 	
+def _pending(project):
+	"""A replacement report lives on the same filesystem as the published one."""
+	return project.parent / '.runs' / project.name
+
+
+def _attempt(project):
+	pending = _pending(project)
+	return pending if pending.is_dir() else project
+
+
+def _prepare_original(project, directory, data):
+	"""Only a launched worker can replace the upload and its import notes."""
+	staged = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{project.name}'
+	if data['BASE_DSS'] == staged:
+		_copy_upload_files(directory, staged)
+	elif project != directory:
+		for name in ('circuit_original.dss', 'circuit_original.zip', microgridup.IMPORT_WARNING_FILE):
+			if (project / name).is_file():
+				shutil.copyfile(project / name, directory / name)
+
+
+def _run_in_staging(data, *, project, directory):
+	# Only the isolated solver and its children use this root. File inputs point
+	# at the original project (reuse) or uploads (replacement), never a mixture.
+	_prepare_original(project, directory, data)
+	microgridup.PROJ_DIR = str(directory.parent)
+	microgridup.main(data)
+
+
+def _previous(project):
+	return project.parent / '.previous' / project.name
+
+
+def _restore_interrupted_publish(project):
+	"""Under the project lock, recover an interrupted pair of directory renames."""
+	previous = _previous(project)
+	if previous.is_dir():
+		if project.exists():
+			shutil.rmtree(previous)
+		else:
+			previous.rename(project)
+
+
+def _recover_report(project):
+	"""Recover on first access after a server restart, never during a live swap."""
+	if project.exists() or not _previous(project).is_dir():
+		return
+	import fcntl
+	uploads = Path(microgridup.MGU_DIR) / 'uploads'
+	uploads.mkdir(exist_ok=True)
+	with (uploads / f'.project-{project.name}').open('ab') as lock:
+		try:
+			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		except BlockingIOError:
+			return
+		_restore_interrupted_publish(project)
+
+
+def _publish_report(project, directory):
+	"""Swap complete reports under the project lock. Roll back even on I/O errors."""
+	saved = directory / 'allInputData.json'
+	inputs = json.loads(saved.read_text())
+	for key in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+		if inputs.get(key):
+			inputs[key] = str(project / Path(inputs[key]).name)
+	saved.write_text(json.dumps(inputs, indent=4))
+	(directory / 'view_inputs.html').write_text(microgridup._render_input_report(inputs, directory))
+	previous = _previous(project)
+	previous.parent.mkdir(exist_ok=True)
+	project.rename(previous)
+	try:
+		directory.rename(project)
+	except BaseException:
+		previous.rename(project)
+		raise
+	# An interrupted cleanup can be retried on the next write.
+	shutil.rmtree(previous, ignore_errors=True)
+
+
+def _run_project(data):
+	from functools import partial
+	project = Path(microgridup.PROJ_DIR, data['MODEL_DIR'])
+	_restore_interrupted_publish(project)
+	pending = _pending(project)
+	if pending.is_dir():
+		shutil.rmtree(pending)
+	# A failed first run still needs editable inputs. With a completed report,
+	# keep the entire prior study available until its replacement succeeds.
+	directory = pending if (project / 'output_final.html').is_file() else project
+	directory.mkdir(parents=True, exist_ok=True)
+	progress.clear_markers(directory)
+	solver = partial(_run_in_staging, project=project, directory=directory)
+	try:
+		result = progress.supervise(directory, solver, data)
+		if result == 'complete' and directory != project:
+			_publish_report(project, directory)
+	except Exception:
+		(directory / '0crashed.txt').touch()
+		with (directory / 'logs.log').open('a') as log:
+			traceback.print_exc(file=log)
+		raise
+
+
 class _ProjectRun:
 	"""Keep the same project lock across Process.start(), including on macOS spawn."""
 	def __init__(self, lock):
@@ -127,7 +231,7 @@ class _ProjectRun:
 	def __call__(self, data):
 		with self.lock:
 			try:
-				microgridup.main(data)
+				_run_project(data)
 			finally:
 				self.lock.truncate(0)
 
@@ -154,7 +258,7 @@ def _reserve_projects():
 	uploads.mkdir(exist_ok=True)
 	g.project_locks = {}
 	for name in names:
-		if not isinstance(name, str) or not name or name in ('.', '..') or Path(name).name != name:
+		if not isinstance(name, str) or not name or name.startswith('.') or Path(name).name != name:
 			raise ValueError('Invalid project name.')
 		if name in g.project_locks:
 			continue
@@ -163,6 +267,7 @@ def _reserve_projects():
 		try:
 			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 			lock.truncate(0)  # Discard any launch flag left by a killed worker.
+			_restore_interrupted_publish(Path(microgridup.PROJ_DIR, name))
 		except BlockingIOError:
 			return jsonify(message=f'Project "{name}" is busy. Wait until it finishes before changing it.'), 409
 
@@ -176,14 +281,25 @@ def _release_projects(error):
 
 @app.route('/get_logs/<model_name>')
 def get_logs(model_name):
-    # Read the logs from the corresponding log file.
-    log_file = os.path.join(microgridup.PROJ_DIR, model_name, 'logs.log')
-    if os.path.exists(log_file) and not _starting_run(Path(microgridup.PROJ_DIR, model_name)):
-        with open(log_file, 'r') as file:
-            logs = file.readlines()
-    else:
-        logs = []
-    return jsonify({"logs": logs})
+	project = Path(microgridup.PROJ_DIR, model_name)
+	directory = _attempt(project)
+	if _project_status(project) == 'starting':
+		return jsonify(logs=[], offset=0, file_id='', reset=True) if 'offset' in request.args else jsonify(logs=[])
+	if 'offset' in request.args:
+		return jsonify(progress.log_page(directory, request.args))
+	try:
+		with (directory / 'logs.log').open(errors='replace') as log:
+			return jsonify(logs=log.readlines())
+	except FileNotFoundError:
+		return jsonify(logs=[])
+
+
+@app.route('/cancel/<project>', methods=['POST'])
+def cancel_project(project):
+	if not re.fullmatch('[a-z0-9-]+', project):
+		raise ValueError('Invalid project name.')
+	return progress.cancel(_attempt(Path(microgridup.PROJ_DIR, project)), (request.get_json(silent=True) or {}).get('run_id'))
+
 
 def _saved_inputs(directory):
 	"""The project list and run log remain useful even after a failed save."""
@@ -223,9 +339,13 @@ def _saved_form(directory, target=None):
 
 
 def list_projects():
+	root = Path(microgridup.PROJ_DIR)
+	for previous in (root / '.previous').glob('*'):
+		if previous.is_dir():
+			_recover_report(root / previous.name)
 	projects, project_timestamps, project_descriptions = [], {}, {}
 	for folder in Path(microgridup.PROJ_DIR).iterdir():
-		if folder.name.startswith('.copy-') or not folder.is_dir():
+		if folder.name.startswith('.') or not folder.is_dir():
 			continue
 		projects.append(folder.name)
 		data = _saved_inputs(folder)
@@ -258,8 +378,6 @@ def rnested_file(project, subfolder, filename):
 
 def _starting_run(directory):
 	"""The GUI handed off this project, but main has not published its run marker."""
-	if (directory / '0running.txt').is_file():
-		return False
 	try:
 		with (Path(microgridup.MGU_DIR) / 'uploads' / f'.project-{directory.name}').open('rb') as lock:
 			if lock.read() != b'run':
@@ -277,12 +395,20 @@ def _starting_run(directory):
 
 
 def _project_status(directory):
+	_recover_report(directory)
+	attempt = _attempt(directory)
+	state = progress.status(attempt)
+	if state in ('in_progress', 'cancelling'):
+		return state
 	if _starting_run(directory):
 		return 'starting'
+	if state:
+		return state
+	if attempt != directory:
+		# The supervisor disappeared before publishing a complete report.
+		return 'interrupted'
 	if not directory.is_dir():
 		return None
-	if (directory / '0crashed.txt').is_file():
-		return 'crashed'
 	if (directory / '0running.txt').is_file():
 		return 'in_progress'
 	if (directory / 'output_final.html').is_file():
@@ -298,9 +424,10 @@ def load(project):
 		return 'Project not found.', 404
 	if status == 'complete':
 		return redirect(f'/data/projects/{project}/output_final.html')
-	if status == 'incomplete':
-		return 'This project has no active run or completed report. Check the saved inputs using Edit on the home page.', 409
-	return render_template('template_in_progress.html', model_name=project, in_data={} if status == 'starting' else _saved_inputs(directory), crashed=status == 'crashed')
+	page = render_template('template_in_progress.html', model_name=project,
+		in_data={} if status == 'starting' else _saved_inputs(_attempt(directory)),
+		status=status, crashed=status == 'crashed', has_previous=(directory / 'output_final.html').is_file() and (status == 'starting' or _pending(directory).is_dir()))
+	return (page, 409) if status == 'incomplete' else page
 
 
 @app.route('/check_status/<project>')
@@ -310,7 +437,13 @@ def check_status(project):
 		return jsonify(message='Project not found.'), 404
 	if status == 'complete':
 		return jsonify(status=status, url=f'/data/projects/{project}/output_final.html')
-	return jsonify(status='in_progress' if status == 'starting' else status)
+	payload = {'status': 'in_progress' if status == 'starting' else status}
+	if status in ('in_progress', 'cancelling'):
+		attempt = _attempt(Path(microgridup.PROJ_DIR, project))
+		run_id = progress.run_id(attempt)
+		if run_id:
+			payload.update(run_id=run_id, inputs_ready=(attempt / 'allInputData.json').is_file())
+	return jsonify(payload)
 
 
 @app.route('/edit/<project>')
@@ -336,6 +469,9 @@ def delete(project):
 	full_path = f'{microgridup.PROJ_DIR}/{project}'
 	if os.path.exists(full_path) and os.path.isdir(full_path):
 		shutil.rmtree(full_path)
+		pending = _pending(Path(full_path))
+		if pending.is_dir():
+			shutil.rmtree(pending)
 	else:
 		return 'Directory does not exist or is not a directory.'
 	return redirect(url_for('home'))
@@ -1253,11 +1389,6 @@ def run():
 	del data['mgQuantity']
 	del data['mgParameterOverrides']
 	del data['PARTITION_PARAMS']
-	# - A new circuit from uploads/ brings its original upload and importWarning.txt into the project folder, where they stay beside circuit.dss. A
-	#   run that reuses the project's circuit keeps the project's own
-	staged_circuit = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}'
-	if data['BASE_DSS'] == staged_circuit:
-		_copy_upload_files(absolute_model_directory, staged_circuit)
 	# Kickoff the run
 	lock = g.project_locks[model_name]
 	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=(data,))

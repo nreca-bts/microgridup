@@ -7,10 +7,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 
 import microgridup as mgu
 from tests import backend_full as examples
+from tests import backend_results
 
 
 class ServiceCoverageTests(unittest.TestCase):
@@ -54,6 +56,27 @@ class ServiceCoverageTests(unittest.TestCase):
 		self.assertIn('99.99%', page)
 		self.assertIn('no completed electrical control simulation', page)
 
+	def test_backend_requires_a_successful_control_run_even_with_a_final_report(self):
+		Path('output_final.html').write_text('<iframe src="output_control.html"></iframe>')
+		Path('output_control.html').write_text('<h1>Error</h1>Control simulation failed.')
+		with self.assertRaisesRegex(AssertionError, 'failed 48-hour control'):
+			backend_results.check_project(Path.cwd(), examples._lehigh_four_islands())
+
+	def test_backend_rejects_incorrect_joint_coverage_in_rendered_table(self):
+		a = np.arange(8760) != 0
+		b = np.arange(8760) != 1
+		self.write_island('a', 48, (a * 48).tolist())
+		self.write_island('b', 48, (b * 48).tolist())
+		rows = mgu._service_screen(['a', 'b'], False, self.logger)
+		template = Path(mgu.MGU_DIR or '/') / 'templates/template_overview.html'
+		page = mgu.j2.Template(template.read_text()).render(service=rows, control_completed=True,
+			inputs={}, summary={'Microgrid Name': []})
+		Path('overview.html').write_text(page)
+		backend_results.check_coverage(Path.cwd(), {'a': a, 'b': b})
+		Path('overview.html').write_text(page.replace('8,758 /', '8,759 /'))
+		with self.assertRaisesRegex(AssertionError, 'All islands together'):
+			backend_results.check_coverage(Path.cwd(), {'a': a, 'b': b})
+
 	def test_missing_replay_cannot_be_replaced_by_average_or_other_island(self):
 		self.write_island('a', 48, [48] * 8760)
 		self.write_island('b', 48, None)
@@ -80,7 +103,7 @@ class ServiceCoverageTests(unittest.TestCase):
 		self.assertEqual(mgu._control_window(['b']), (2, 3))
 
 	def test_lehigh_uses_same_mission_and_explicitly_sheds_unassigned_residences(self):
-		with patch.object(examples.microgridup, 'main') as run, patch.object(examples.os.path, 'isfile', return_value=False):
+		with patch.object(examples, '_run_case') as run:
 			examples.test_1mg()
 		central = run.call_args.args[0]
 		islands = examples._lehigh_four_islands()

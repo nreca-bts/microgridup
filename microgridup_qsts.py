@@ -1,5 +1,6 @@
 """Conversions shared by the grid-connected and islanded OpenDSS studies."""
 import math
+import re
 from contextlib import contextmanager
 from uuid import uuid4
 from pathlib import Path
@@ -38,6 +39,11 @@ def load_kvar_profile(load, kw_series):
 	return '[' + ','.join(str(float(kw) * ratio) for kw in kw_series) + ']'
 
 
+def complete_hours(hours, steps, offset=0):
+	"""Hourly OpenDSS solves advance the clock once before the first sample."""
+	return np.array_equal(hours, np.arange(offset + 1, offset + steps + 1))
+
+
 @contextmanager
 def monitor_convergence(steps, study, logger, actions=None):
 	"""Check all earlier solves. OMF already checks the last one."""
@@ -59,7 +65,10 @@ def monitor_convergence(steps, study, logger, actions=None):
 		try:
 			export, = folder.glob(f'*{name}*.csv')
 			samples = pd.read_csv(export, usecols=['hour', 'Converged'])
-			if (len(samples) != steps - 1 or samples.hour.isna().any()
+			# The outage warm-up can start in December and continue beyond 8760.
+			initial = re.search(r'(?im)^\s*set\s+hour\s*=\s*(\d+)\b', schedule[1])
+			offset = int(initial[1]) if initial else 0
+			if (not complete_hours(samples.hour, steps - 1, offset)
 					or not samples.Converged.isin([0, 1]).all()):
 				raise ValueError('Incomplete OpenDSS solution monitor.')
 		except (ValueError, OSError):
@@ -116,6 +125,20 @@ def apply_load_edit(load, edit):
 		load[key] = value
 
 
+def terminal_nodes(device):
+	bus = next((device[key] for key in reversed(device) if key and 'bus1'.startswith(key)), '')
+	nodes = bus.strip("'\"").split('.')[1:]
+	phases = device_phases(device)
+	# OpenDSS fills omitted phases by position. Any extra return
+	# conductor defaults to ground, not the next phase. In particular,
+	# a two-phase delta at b.1.2 has branches 1-2 and 2-0, not 2-3.
+	nodes = nodes[:min(3, phases + 1)]
+	nodes.extend(str(n + 1) for n in range(len(nodes), phases))
+	if phases < 3 and len(nodes) == phases:
+		nodes.append('0')
+	return nodes
+
+
 def _load_voltages(loads, tree):
 	"""Keep OMF's measured phase channels and add actual line-to-line load voltages."""
 	settings = {}
@@ -127,9 +150,13 @@ def _load_voltages(loads, tree):
 		cmd = row.get('!CMD', 'new')
 		if cmd == 'new':
 			settings[name] = {}
+		if cmd in ('enable', 'disable') and name in settings:
+			settings[name]['enabled'] = 'yes' if cmd == 'enable' else 'no'
 		if cmd in ('new', 'edit') and name in settings:
 			for key, value in row.items():
-				if key == 'like':
+				if key and 'enabled'.startswith(key):
+					settings[name]['enabled'] = value
+				elif key == 'like':
 					# LIKE copies the terminal configuration, not the bus.
 					source = settings.get('monload-' + value.strip("'\"").lower())
 					if source:
@@ -150,16 +177,8 @@ def _load_voltages(loads, tree):
 		kv = float(sample.get('kv', load.get('kv', 0)))
 		if not math.isfinite(kv) or kv <= 0:
 			continue
-		bus = next((load[key] for key in reversed(load) if key and 'bus1'.startswith(key)), '')
-		nodes = bus.strip("'\"").split('.')[1:]
+		nodes = terminal_nodes(load)
 		phases = device_phases(load)
-		# OpenDSS fills omitted phases by position. Any extra return
-		# conductor defaults to ground, not the next phase. In particular,
-		# a two-phase delta at b.1.2 has branches 1-2 and 2-0, not 2-3.
-		nodes = nodes[:min(3, phases + 1)]
-		nodes.extend(str(n + 1) for n in range(len(nodes), phases))
-		if phases < 3 and len(nodes) == phases:
-			nodes.append('0')
 		line_to_line = (phases > 1 and device_delta(load)) or (
 			phases == 1 and all(n in ('1', '2', '3') for n in nodes))
 		if line_to_line:
@@ -191,13 +210,25 @@ def _load_voltages(loads, tree):
 			for n in (a, b))
 		loads.loc[rows, f'V{a}-{b}(PU)'] = (va - vb).abs() / names[rows].map(ratings)
 
+	# A monitor can be missing entirely, or one connected phase can be
+	# blank in every sample. A grounded neutral needs no channel.
+	expected = {name: {f'V{n}(PU)' for n in terminal_nodes(load) if n != '0'}
+		for name, load in settings.items()
+		if load.get('enabled', 'yes').strip("'\"").lower().startswith(('y', 't'))}
+	for (a, b), ratings in pair_bases.items():
+		for name in ratings:
+			if name in expected:
+				expected[name].add(f'V{a}-{b}(PU)')
+	return expected
+
 
 def normalize_monitors(prefix, tree):
 	"""Recover terminal voltage pu and signed source output kW from OMF's raw phasors."""
+	expected = {}
 	load_file = Path(f'{prefix}_load.csv')
 	if load_file.exists():
 		loads = pd.read_csv(load_file)
-		_load_voltages(loads, tree)
+		expected = _load_voltages(loads, tree)
 		loads.to_csv(load_file, index=False)
 	source_file = Path(f'{prefix}_source.csv')
 	if source_file.exists():
@@ -210,3 +241,4 @@ def normalize_monitors(prefix, tree):
 			angle = np.deg2rad(sources[f'VAngle{n}'] - sources[f'IAngle{n}'])
 			sources[f'P{n}(kW)'] = -sources[f'V{n}'] * sources[f'I{n}'] * np.cos(angle) / 1000
 		sources.to_csv(source_file, index=False)
+	return expected

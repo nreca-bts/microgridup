@@ -895,8 +895,10 @@ at the fault's starting month, day and hour. Overlapping external faults
 affecting different meters in the same island share the first fault’s
 backup window. A nonleap load year maps February 29 to February 28.
 A leap load year includes February 29 and ends on December 30, so a
-December 31 start receives no credit. Unknown and blank component IDs
-are assumed external. A fault inside an island receives no local generation credit. Older runs
+December 31 start receives no credit. A fault inside an island or a fault
+with an unknown or blank component ID receives no local generation credit.
+The history lists unmatched meter IDs. Both scenarios exclude these meters
+from counts, outage minutes and reliability indices. Older runs
 without an hourly survival series use their reported mean and the report
 identifies those cases. Check unknown component warnings before relying
 on the comparison.

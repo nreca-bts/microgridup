@@ -139,7 +139,8 @@ def main(data, invalidate_cache=True, open_results=False):
 	# Track file preparation too. A missing upload must not leave an old run marked complete.
 	try:
 		Path('0running.txt').touch()
-		Path('0crashed.txt').unlink(missing_ok=True)
+		for marker in ('0crashed.txt', '0interrupted.txt', '0cancelled.txt'):
+			Path(marker).unlink(missing_ok=True)
 		_copy_files_from_uploads_into_model_dir(immutable_data['BASE_DSS'], inputs['BASE_DSS'], logger)
 		_prepare_load_files(immutable_data['LOAD_CSV'], absolute_model_directory, logger)
 		for key in ('OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
@@ -418,7 +419,7 @@ def _report_files(data, folders, control_completed):
 			# A skipped or failed comparison may still have an old results folder.
 			subdirs[:] = [d for d in subdirs if not d.startswith('reopt_') or d in folders.values()]
 			for name in filenames:
-				if name in excluded or (not control_completed and name.startswith('timezcontrol_')):
+				if name.startswith('.') or name in excluded or (not control_completed and name.startswith('timezcontrol_')):
 					continue
 				if name.startswith(('circuit_plus_', 'ultimate_rep_circuit_plus_', 'mg_add_cost_')) or name.endswith('_gen_load_storage.plot.html'):
 					if name not in current:

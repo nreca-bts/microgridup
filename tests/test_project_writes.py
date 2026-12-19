@@ -42,7 +42,7 @@ class ProjectWriteTests(unittest.TestCase):
 			self.addCleanup(change.stop)
 		self.client = gui.app.test_client()
 
-	def submit(self, kw):
+	def submit(self, kw, **overrides):
 		reopt = dict(self.inputs['REOPT_INPUTS'], batterySocMinFraction=0.2, urdbResponse='')
 		form = {k: json.dumps(v) if isinstance(v, bool) else str(v) for k, v in reopt.items()}
 		form.update(MODEL_DIR='west', DESCRIPTION='', QSTS_STEPS='10', singlePhaseRelayCost='300',
@@ -50,6 +50,7 @@ class ProjectWriteTests(unittest.TestCase):
 			DSS_PATH='circuit.dss', FAULTED_LINES='', CRITICAL_LOADS='["school"]',
 			MG_DEF_METHOD='', mgQuantity='1', PARTITION_PARAMS=json.dumps(self.inputs['MICROGRIDS']),
 			mgParameterOverrides='{}', LOAD_CSV=(BytesIO(('school\n' + f'{kw}\n' * 8760).encode()), 'loads.csv'))
+		form.update(overrides)
 		return self.client.post('/run', data=form)
 
 	def upload(self, name):
@@ -110,6 +111,12 @@ class ProjectWriteTests(unittest.TestCase):
 		(self.project / '0crashed.txt').touch()
 		with self.subTest(previous='crashed'):
 			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+		(self.project / '0crashed.txt').unlink()
+		(self.project / '.mgu-run').write_text('a' * 32)
+		(self.project / '0running.txt').touch()
+		with self.subTest(previous='interrupted'):
+			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
+			self.assertEqual(self.client.get('/get_logs/west').get_json(), {'logs': []})
 		self.project.rename(self.root / 'saved')
 		with self.subTest(previous='new'):
 			self.assertEqual(self.client.get('/check_status/west').get_json(), {'status': 'in_progress'})
@@ -143,3 +150,18 @@ class ProjectWriteTests(unittest.TestCase):
 			process.return_value.start.side_effect = None
 			self.assertEqual(self.submit(200).status_code, 302)
 			self.assertEqual(process.return_value.start.call_count, 2)
+
+	def test_launch_failure_does_not_publish_new_upload_or_reserve_name(self):
+		self.assertEqual(self.upload('west').status_code, 200)
+		(self.project / 'circuit_original.dss').write_text('last successful upload')
+		staged = self.root / 'uploads' / 'BASE_DSS_west'
+		fields = dict(DSS_PATH='Direct to uploads folder.', circuit_version=gui._circuit_version(str(staged)))
+		with patch.object(gui.multiprocessing, 'Process') as worker:
+			worker.return_value.start.side_effect = ValueError('unavailable')
+			self.assertEqual(self.submit(100, onEditFlow='true', **fields).status_code, 400)
+			self.assertEqual((self.project / 'circuit_original.dss').read_text(), 'last successful upload')
+			self.project.rename(self.root / 'previous')
+			self.assertEqual(self.submit(100, onEditFlow='false', **fields).status_code, 400)
+			self.assertFalse(self.project.exists())
+			worker.return_value.start.side_effect = None
+			self.assertEqual(self.submit(100, onEditFlow='false', **fields).status_code, 302)

@@ -140,6 +140,34 @@ class FeederAuditTests(unittest.TestCase):
 		self.assertIn('1 of 2 hours', warning)
 		self.assertIn('scheduled 30.00, simulated 20.00', warning)
 
+	def test_dispatch_check_requires_complete_live_channels_and_hours(self):
+		profile = {'!CMD': 'new', 'object': 'loadshape.solar_a_shape', 'interval': '1',
+			'useactual': 'yes', 'mult': [10] * 8760}
+		asset = {'!CMD': 'new', 'object': 'generator.solar_a', 'yearly': 'solar_a_shape',
+			'bus1': 'site.2.0', 'phases': '1'}
+		path = Path('timeseries_gen.csv')
+		samples = pd.DataFrame({'Name': ['mongenerator-solar_a'] * 3, 'hour': [1, 2, 3],
+			'P1(kW)': np.nan, 'P2(kW)': -10, 'P3(kW)': np.nan})
+		def check(frame, valid):
+			if frame is not None:
+				frame.to_csv(path, index=False)
+			with patch.object(hosting.microgridup, '_warn_user') as warn:
+				hosting._warn_dispatch_tracking([profile, asset], self.logger, 3)
+				if valid:
+					warn.assert_not_called()
+				else:
+					self.assertEqual(warn.call_count, 1)
+					self.assertIn('solar_a is unverified', warn.call_args.args[0])
+
+		check(None, False)
+		check(samples, True)  # Unused phases are all NaN by design.
+		check(samples.iloc[:2], False)
+		check(samples.assign(hour=[1, 1, 3]), False)
+		check(samples.assign(Name='mongenerator-solar_b'), False)
+		check(samples.assign(**{'P2(kW)': [-10, np.nan, -10]}), False)
+		asset.update(bus1='site.2.3', phases='2')
+		check(samples, False)  # The third phase now needs readings.
+
 	def test_optimization_uses_the_final_coordinates_of_the_selected_bus(self):
 		self.circuit('new load.clinic bus1=site kv=4.16 kw=50 pf=1')
 		with Path('circuit.dss').open('a') as dss_file:
