@@ -14,6 +14,19 @@
     color: #405348;
     font-size: .9rem;
 }
+#circuitTableView details.feeder-settings {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+#circuitTableView .feeder-settings > :is(summary, small) {
+    display: block;
+    margin-inline: min(4rem, 5vw);
+    font-size: .875rem;
+}
+#circuitTableView .feeder-settings > summary {
+    display: list-item;
+}
 #circuitTableView td:nth-child(3) {
     width: 15rem;
 }

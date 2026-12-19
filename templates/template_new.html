@@ -15,6 +15,8 @@
     {% endif %}
     <link rel="stylesheet" href="/static/projectEditor.css">
     <link rel="stylesheet" href="/static/projects.css">
+    {% if not iframe_mode %}<link rel="stylesheet" href="/static/buildingProfiles.css">
+    <link rel="stylesheet" href="/static/amiImport.css">{% endif %}
 </head>
 <body>
     {% if not iframe_mode %}
@@ -57,6 +59,14 @@
                     retry.textContent = 'Reload controls';
                     retry.addEventListener('click', () => location.reload());
                     message.append(retry);
+                    if (window.self === window.top) {
+                        const check = document.createElement('a');
+                        check.href = '/static/editor-check.html';
+                        check.target = '_blank';
+                        check.rel = 'noopener';
+                        check.textContent = 'Check editor';
+                        message.append(' ', check);
+                    }
                 });
             </script>
             {% endif %}
@@ -66,6 +76,13 @@
                 <div class="sample-row">
                     <button type="button" id="load-test-files" disabled>Load Lehigh test files</button>
                     <small id="test-files-status" role="status">Quick test · 8 critical loads · 1 microgrid</small>
+                </div>
+                <div class="sample-row" id="draft-controls">
+                    <button type="button" id="save-draft" disabled>Save draft</button>
+                    <button type="button" id="resume-draft" hidden>Resume draft</button>
+                    <button type="button" id="delete-draft" hidden>Delete draft</button>
+                    <small>One draft with files, stored only in this browser. Anyone using this profile can open it.</small>
+                    <small role="status" id="draft-status"></small>
                 </div>
                 {% endif %}
             <form id="modelInfoForm" enctype="multipart/form-data"{% if in_data.edit_revision %} data-edit-revision="{{ in_data.edit_revision }}"{% endif %}>
@@ -85,9 +102,85 @@
                         <div id='csvLoadParserInsert'></div>
                     {% endif %}
                 </div>
+                {% if not iframe_mode %}
+                <details id="ami-import">
+                    <summary>Import interval data</summary>
+                    <div class="ami-controls"></div>
+                    <p class="hint" role="status"></p>
+                </details>
+                <input type="hidden" readonly id="BUILDING_ESTIMATES" name="BUILDING_ESTIMATES"
+                    value='{% if in_data.get("BUILDING_ESTIMATES") %}{{ in_data.BUILDING_ESTIMATES | tojson }}{% endif %}'>
+                <details id="building-estimator">
+                    <summary>Estimate loads by building</summary>
+                    <p class="hint">Choose a similar climate and one building per meter. Use floor area for a first estimate, or enter annual kWh or peak kW from a bill.</p>
+                    <div class="estimate-controls" hidden>
+                        <div class="sample-row">
+                            <label>Reference climate <select class="climate"></select></label>
+                            <label hidden><input type="checkbox" class="keep-meters" checked> <span></span></label>
+                            <button type="button" class="circuit-meters" hidden>Use circuit meter names</button>
+                        </div>
+                        <template>
+                            <div class="building">
+                                <label>Meter name<input class="meter" type="text" autocomplete="off" spellcheck="false"></label>
+                                <label>Building type<select class="kind"></select></label>
+                                <label>Scale by<select class="unit">
+                                    <option value="area">Floor area (ft²)</option>
+                                    <option value="energy">Annual kWh</option>
+                                    <option value="peak">Peak kW</option>
+                                </select></label>
+                                <label>Value<input class="size" type="text" inputmode="decimal" autocomplete="off"></label>
+                                <button type="button">Remove</button>
+                                <small></small>
+                            </div>
+                        </template>
+                        <div class="buildings"></div>
+                        <div class="sample-row"><button type="button" class="add-building">Add building</button></div>
+                        <div class="estimate-preview" hidden>
+                            <svg viewBox="0 0 272 83" role="img" aria-label="Average hourly demand on weekdays and weekends">
+                                <path d="M44 6H264 M44 49H264" fill="none" stroke="var(--rule)"/>
+                                <polyline stroke="var(--green)" stroke-width="2" fill="none"/>
+                                <polyline stroke="#986022" stroke-dasharray="4 2" stroke-width="2" fill="none"/>
+                                <g text-anchor="end"><text x="40" y="10"></text><text x="40" y="50">0</text></g>
+                                <g text-anchor="middle"><text x="45" y="62">0h</text><text x="102" y="62">6h</text>
+                                    <text x="159" y="62">12h</text><text x="216" y="62">18h</text><text x="264" y="62">23h</text></g>
+                                <path d="M16 77h18" stroke="var(--green)" stroke-width="2"/><text x="39" y="81">Weekday</text>
+                                <path d="M111 77h18" stroke="#986022" stroke-dasharray="4 2" stroke-width="2"/><text x="134" y="81">Weekend</text>
+                                <text x="269" y="81" text-anchor="end">Avg. kW</text>
+                            </svg>
+                            <strong class="estimate-totals"></strong>
+                        </div>
+                        <div class="sample-row">
+                            <button type="button" class="apply-loads" disabled>Use these loads</button>
+                            <button type="button" class="download-loads" disabled>Download CSV</button>
+                        </div>
+                    </div>
+                    <p role="status" class="hint">Loading reference buildings…</p>
+                    <p class="hint">Synthetic 8,760-hour profiles from
+                        <a href="https://github.com/NatLabRockies/REopt.jl/tree/9dafc721f85ea7a383183faa2f5d9a30bc8e4b0a/data/load_profiles" target="_blank" rel="noopener">REopt</a>
+                        and <a href="https://www.energy.gov/cmei/buildings/commercial-reference-buildings" target="_blank" rel="noopener">DOE reference buildings</a>.
+                        Buildings of the same type share a schedule. Verify against metered usage before design.</p>
+                </details>
+                <small id="estimate-selection" class="hint"></small>
+                {% endif %}
                 <div id="year"></div>
                 <p class="hint">Use lowercase letters, digits and hyphens for the name. Supply 8,760 hourly kW readings per meter and check the load year.</p>
                 <div id="load-summary" class="study-summary" role="status"></div>
+                <details id="load-duration" hidden>
+                    <summary>Load duration curve</summary>
+                    <p id="load-stats" class="hint"></p>
+                    <svg viewBox="0 0 564 174" role="img" aria-label="Hourly demand ranked from highest to lowest" aria-describedby="load-stats">
+                        <path d="M92 16 H556 M92 78 H556 M92 140 H556" fill="none" stroke="var(--rule)"/>
+                        <polyline fill="none" stroke="var(--green)" stroke-width="2"/>
+                        <g text-anchor="end">
+                            <text x="84" y="21"></text>
+                            <text x="84" y="83"></text>
+                            <text x="84" y="145">0 kW</text>
+                        </g>
+                        <text x="92" y="166">1</text>
+                        <text x="324" y="166" text-anchor="middle">Hours at or above demand</text>
+                        <text x="556" y="166" text-anchor="end">8,760</text>
+                    </svg>
+                </details>
                 <details{% if in_data.DESCRIPTION %} open{% endif %}><summary>Project description</summary>
                 <div class="chunk">
                     <label class="tooltip" for="DESCRIPTION">Description<span class="classic">Include an optional description of the project. Max 140 characters.</span></label>
@@ -97,16 +190,38 @@
                 </details>
                 <details{% if in_data.LOAD_GROWTH_PERCENT or in_data.LOAD_GROWTH_SPECIFIC or in_data.ADDITIONAL_LOADSHAPE_CSV %} open{% endif %}>
                     <summary>Load growth and additional profiles</summary>
-                    <div class="field-grid">
+                    <div class="field-grid load-adjustments">
                         <div id="LOAD_GROWTH_PERCENT"></div>
+                        {% if iframe_mode %}
                         <div id="LOAD_GROWTH_SPECIFIC"></div>
+                        {% else %}
+                        <div id="meter-growth" class="chunk">
+                            <span id="meter-growth-label">Meter growth (%)</span>
+                            <select aria-labelledby="meter-growth-label" disabled><option value="">Choose a load CSV first</option></select>
+                            <small class="hint">Applied after global growth. Negative values reduce demand.</small>
+                            <div class="growth-rates"></div>
+                            <template>
+                                <div>
+                                    <span></span>
+                                    <input type="text" inputmode="decimal">
+                                    <button type="button">Remove</button>
+                                    <small></small>
+                                </div>
+                            </template>
+                            <details>
+                                <summary>Edit as JSON</summary>
+                                <div id="LOAD_GROWTH_SPECIFIC"></div>
+                            </details>
+                        </div>
+                        {% endif %}
                         <div class="chunk">
-                            <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Upload a CSV file with a single column of values to add to a specific meter's load profile. Must have the same number of rows as your load data (typically 8760 for one year of hourly data).</span></label>
+                            <label class="tooltip" for="ADDITIONAL_LOADSHAPE">Additional Loadshape (.csv)<span class="classic">Use one column of 8,760 hourly kW values without a header. These values are added to the chosen meter after growth.</span></label>
                             {% if in_data.get('ADDITIONAL_LOADSHAPE_CSV') %}
                             <label><input type="checkbox" name="ADDITIONAL_LOADSHAPE_NAME" value="additional_loadshape.csv"{% if not in_data.get('legacy_adjusted_loads') %} checked{% endif %}>
                                 Reuse additional_loadshape.csv unless replaced</label>
                             {% endif %}
-                            <input type="file" id="ADDITIONAL_LOADSHAPE" name="ADDITIONAL_LOADSHAPE" accept=".csv">
+                            <input type="file" id="ADDITIONAL_LOADSHAPE" name="ADDITIONAL_LOADSHAPE" class="file-input" accept=".csv">
+                            <button type="button" class="remove-btn">Remove File</button>
                         </div>
                         <div class="chunk">
                             <label class="tooltip" for="additionalLoadshapeMeterSelect">Meter for Additional Loadshape<span class="classic">Select which meter to apply the additional loadshape to. The dropdown populates automatically based on the meters in your load CSV.</span></label>
@@ -175,6 +290,7 @@
                 </div>
             </div>
             <div id="circuit-summary" class="study-summary" role="status"></div>
+            <div id="electrical-check" class="study-summary" role="status"></div>
 
         </section>
 
@@ -316,6 +432,21 @@
                         <div id="fuelAvailable"></div><div id="dieselFuelCostGal"></div>
                     </div>
                     <p id="fuel-summary" class="study-summary" role="status"></p>
+                    <details id="fuel-windows" hidden>
+                        <summary>Fuel for critical loads by microgrid</summary>
+                        <div tabindex="0" role="region" aria-label="Estimated diesel by microgrid">
+                            <table>
+                                <thead><tr>
+                                    <th scope="col">Microgrid</th><th scope="col">Target (h)</th><th scope="col">At peak (h)</th>
+                                    <th scope="col">Tank (gal)</th><th scope="col">Sizing (gal)</th>
+                                    <th scope="col">Highest (gal)</th><th scope="col">Margin (gal)</th>
+                                </tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <p class="hint">Sizing centers the target window on the first critical peak and keeps it within the year. Highest shows the most fuel needed across all 8,760 starts, including windows across New Year. Margin is tank inventory minus highest use.</p>
+                        <p class="hint">Diesel-only estimate at 13.1 kWh/gal for microgrids with critical demand and an existing or allowed generator. Generator capacity, dispatch, solar and storage affect actual outage coverage.</p>
+                    </details>
                     <p class="hint">Enter usable diesel inventory for existing and new generators. Preview the layout to set individual tank limits.</p>
                     <details id="tank-limits" hidden>
                         <summary>Edit tank limits by microgrid</summary>
@@ -879,8 +1010,8 @@
 				fileInput.value = '';
 				event.target.style.display = 'none';
 				toggleRemoveButton(chunk);
-				if (fileInputName === 'HISTORICAL_OUTAGES') {
-					document.getElementById('HISTORICAL_OUTAGES').dispatchEvent(new Event('change', {bubbles: true}));
+				if (fileInputName === 'HISTORICAL_OUTAGES' || fileInputName === 'ADDITIONAL_LOADSHAPE') {
+					document.getElementById(fileInputName).dispatchEvent(new Event('change', {bubbles: true}));
 				}
 				if (fileInputName === 'LOAD_CSV' || fileInputName === 'LOAD_CSV_NAME') {
 					window.csvLoadParser.clear();
@@ -1104,7 +1235,15 @@
 		// A damaged draft or a missing progress badge must not disable Run.
 		try {
 			watchSteps();
-			finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
+			if (!(location.hash === '#editor-check' && window.self !== window.top)) {
+				finishDraft = watchDraft(in_data.retry_revision ?? in_data.edit_revision ?? in_data.CREATION_DATE);
+				if (document.getElementById('draft-controls')) {
+					// Local storage is optional. Failure must never disable the editor.
+					import('/static/js/components/localDraft.js')
+						.then(module => module.initializeLocalDraft(overrides, finishDraft))
+						.catch(() => document.getElementById('draft-status').textContent = 'Draft storage unavailable.');
+				}
+			}
 			status.remove();
 		} catch (error) {
 			console.warn('Could not initialize project helpers', error);
@@ -1115,7 +1254,7 @@
 		{% endif %}
 		for (const initialize of [initializeStudyEditor, initializeStudySummary]) {
 			try {
-				initialize(in_data);
+				initialize(in_data, fetchProject);
 			} catch (error) {
 				console.warn('Could not initialize ' + initialize.name, error);
 			}
@@ -1128,6 +1267,66 @@
 	// Module scripts run after parsing. Initialize in order, even if the
 	// browser has already fired DOMContentLoaded.
 	initializeEditor();
+
+	const ami = document.getElementById('ami-import');
+	ami?.addEventListener('toggle', async () => {
+		if (!ami.open || ami.dataset.started) return;
+		ami.dataset.started = 'yes';
+		try {
+			const module = await import('/static/js/components/amiImport.js');
+			await module.initializeAmiImport(ami);
+		} catch {
+			delete ami.dataset.started;
+			ami.querySelector('[role=status]').textContent = 'Interval importer unavailable. Reopen to retry or use an hourly CSV.';
+		}
+	});
+
+	// An unavailable reference library must never block the regular CSV editor.
+	const estimator = document.getElementById('building-estimator');
+	if (estimator) {
+		// Keep the saved assumptions attached only to the CSV they generated,
+		// even when the estimator has never been opened in this tab.
+		const assumptions = document.getElementById('BUILDING_ESTIMATES');
+		const year = document.getElementById('year');
+		function describeEstimates() {
+			const label = document.getElementById('estimate-selection');
+			label.textContent = '';
+			if (!assumptions.value) return;
+			const applied = JSON.parse(assumptions.value);
+			if (!applied?.buildings?.length) {
+				assumptions.value = '';
+				return;
+			}
+			const n = applied.buildings.length;
+			label.textContent = n + (n === 1 ? ' estimated meter' : ' estimated meters') + ' · ' + applied.city + ' · ' + applied.year
+				+ (Number(year.value) === applied.year ? '' : '. Reapply estimates to align with the new load year.');
+		}
+		function clearEstimates() {
+			assumptions.value = '';
+			describeEstimates();
+		}
+		document.addEventListener('change', event => {
+			if (event.target.id === 'LOAD_CSV') clearEstimates();
+		}, true);
+		document.addEventListener('click', event => {
+			if (event.target.closest('button.remove-btn')?.closest('.chunk')?.querySelector('#LOAD_CSV, #LOAD_CSV_NAME')) clearEstimates();
+		}, true);
+		assumptions.addEventListener('change', describeEstimates);
+		year.addEventListener('input', describeEstimates);
+		year.addEventListener('change', describeEstimates);
+		describeEstimates();
+	}
+	estimator?.addEventListener('toggle', async () => {
+		if (!estimator.open || estimator.dataset.started) return;
+		estimator.dataset.started = 'yes';
+		try {
+			const module = await import('/static/js/components/buildingProfiles.js');
+			await module.initializeEstimator(estimator);
+		} catch {
+			delete estimator.dataset.started;
+			estimator.querySelector('[role=status]').textContent = 'Building library unavailable. Reopen to retry or use a CSV.';
+		}
+	});
 
 	{% if iframe_mode %}
 	window.disableInputs = function() {

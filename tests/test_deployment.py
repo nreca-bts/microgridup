@@ -91,6 +91,10 @@ class Deployment(unittest.TestCase):
                 os.environ["OPERATION"] = op
                 deploy.plan(TARGET)
                 self.assertIn("release=" + op, Path(tmp, "out").read_text().splitlines())
+                summary = Path(tmp, "summary").read_text()
+                self.assertIn("/static/editor-check.html", summary)
+                for private_value in TARGET.values():
+                    self.assertNotIn(private_value, summary)
             with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), self.assertRaises(SystemExit):
                 deploy.plan(TARGET)
             api.return_value = {"object": {"sha": "d"*40}}
@@ -105,8 +109,8 @@ class Deployment(unittest.TestCase):
             aws.reset_mock()
             aws.side_effect = [CompletedProcess([], 0, '"cmd"'),
                                CompletedProcess([], 1, "", "InvocationDoesNotExist"),
-                               CompletedProcess([], 0, '["InProgress",-1]'),
-                               CompletedProcess([], 0, '["Success",0]')]
+                               CompletedProcess([], 0, '["InProgress",-1,""]'),
+                               CompletedProcess([], 0, '["Success",0,""]')]
             deploy.execute(TARGET, release, "33")
             send, *polls = aws.call_args_list
             self.assertEqual(send.kwargs["env"]["AWS_MAX_ATTEMPTS"], "1")
@@ -124,8 +128,8 @@ class Deployment(unittest.TestCase):
         aws.assert_not_called()
         for replies in ([CompletedProcess([], 1, "", "raw-Sensitive-SSM-message")],
                         [CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 1, "", "raw-Sensitive-SSM-message")],
-                        [CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 0, '["Failed",1]')],
-                        [CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 0, '["Success",1]')]):
+                        [CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 0, '["Failed",1,""]')],
+                        [CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 0, '["Success",1,""]')]):
             aws.side_effect = replies
             with redirect_stdout(io.StringIO()) as logs, self.assertRaises(SystemExit) as err:
                 deploy.execute(TARGET, "rollback", "1")
@@ -133,3 +137,41 @@ class Deployment(unittest.TestCase):
         with patch("time.monotonic", side_effect=[0, 4000]), self.assertRaisesRegex(SystemExit, "Timed out"):
             aws.side_effect = [CompletedProcess([], 0, '"cmd"')]
             deploy.execute(TARGET, "check", "1")
+
+    def test_retry_same_operator_and_main_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "GITHUB_SHA": SHA, "GITHUB_RUN_ATTEMPT": "2", "GITHUB_OUTPUT": tmp+"/out",
+            "GITHUB_STEP_SUMMARY": tmp+"/summary", "GITHUB_ACTOR": "operator",
+            "GITHUB_TRIGGERING_ACTOR": "operator", "OPERATION": "deploy",
+        }), patch.object(deploy, "api", return_value={"object": {"sha": SHA}}) as api, \
+                patch.object(deploy, "tested_digest", return_value=DIGEST) as select:
+            deploy.plan(TARGET)
+            select.assert_called_once_with(SHA)
+            with patch.dict(os.environ, OPERATION="check"):
+                deploy.plan(TARGET)
+            for change in (dict(OPERATION="rollback"), dict(OPERATION=deploy.LATEST),
+                           dict(GITHUB_TRIGGERING_ACTOR="other")):
+                with patch.dict(os.environ, change), self.assertRaises(SystemExit):
+                    deploy.plan(TARGET)
+            api.return_value = {"object": {"sha": "0"*40}}
+            with self.assertRaisesRegex(SystemExit, "main moved"):
+                deploy.plan(TARGET)
+            select.assert_called_once_with(SHA)
+
+    def test_public_failure_summary_is_allowlisted(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_STEP_SUMMARY=tmp+"/summary"):
+            for detail, expected in [
+                ("Preserve staged uploads on the data disk. Previous service restored.", "Migrate /uploads"),
+                ("Recovery incomplete: Preserve staged uploads", "Recovery failed"),
+                ("Running marker found", "marked running"),
+                ("", "private SSM"),
+            ]:
+                response = json.dumps(["Failed", 1, detail + " PRIVATE-HOST-DATA"])
+                with patch.object(deploy, "ssm", side_effect=[
+                        CompletedProcess([], 0, '"cmd"'), CompletedProcess([], 0, response)]), \
+                        redirect_stdout(io.StringIO()) as logs, self.assertRaises(SystemExit) as err:
+                    deploy.execute(TARGET, DIGEST, "33")
+                summary = Path(tmp, "summary").read_text()
+                self.assertIn(expected, str(err.exception))
+                self.assertIn(expected, summary)
+                self.assertNotIn("PRIVATE-HOST-DATA", logs.getvalue() + summary + str(err.exception))

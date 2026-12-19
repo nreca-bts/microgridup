@@ -78,6 +78,9 @@ jobs:
 
   publish:
     needs: resolve_omf
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      digest: ${{ steps.image.outputs.digest }}
     if: github.event_name == 'push' && github.repository == 'nreca-bts/microgridup'
     permissions:
       contents: read
@@ -88,11 +91,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Resolve the release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/release.py prepare
       # Run the complete suite against the exact image published below.
       - uses: ./.github/actions/test-image
         with:
           omf-revision: ${{ needs.resolve_omf.outputs.revision }}
+          version: ${{ steps.version.outputs.label }}
       - name: Publish the tested image without changing the desktop tag
+        id: image
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,8 +114,41 @@ jobs:
           docker push "$image" | tee "$RUNNER_TEMP/push.log"
           digest=$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/push.log")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "$GITHUB_SHA $digest" > "$RUNNER_TEMP/release.txt"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Tested ghcr.io/$GITHUB_REPOSITORY@$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: publish
+    if: github.event_name == 'push' && github.repository == 'nreca-bts/microgridup' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: needs.publish.outputs.release != ''
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Tag the verified image and its exact Git commit
+        if: needs.publish.outputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.publish.outputs.release }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          trap 'skopeo logout ghcr.io' EXIT
+          python3 -I .github/scripts/release.py publish
+      # Keep the record in the final job. Retrying a failed tag must produce
+      # a record for the successful attempt, even when the image is reused.
+      - name: Record the tested digest for this attempt
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$GITHUB_SHA $DIGEST" > "$RUNNER_TEMP/release.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: microgridup-release-${{ github.run_attempt }}

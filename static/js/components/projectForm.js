@@ -249,6 +249,8 @@ function profileProblem(parser) {
             return issue('Match the load CSV to the circuit', file, 'Supply hourly readings for every circuit load, including ' + missing[0] + '.');
         }
     }
+    const invalidRate = document.querySelector('#meter-growth input:invalid');
+    if (invalidRate) return issue('Check meter growth', invalidRate, invalidRate.validationMessage);
     if (growth?.value.trim()) {
         let rates;
         try {
@@ -265,6 +267,10 @@ function profileProblem(parser) {
     }
     const extra = document.querySelector('[name=ADDITIONAL_LOADSHAPE]')?.value ||
         document.querySelector('[name=ADDITIONAL_LOADSHAPE_NAME]:checked');
+    const profile = document.getElementById('ADDITIONAL_LOADSHAPE');
+    if (extra && profile?.validity.customError) {
+        return issue('Check the additional loadshape', profile, profile.validationMessage);
+    }
     if (extra && !document.getElementById('additionalLoadshapeMeterSelect').value) {
         return issue('Select the additional profile’s meter', '#additionalLoadshapeMeterSelect');
     }

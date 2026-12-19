@@ -45,7 +45,8 @@ ENV LC_ALL=en_US.UTF-8
 # Record build revisions after the expensive cached layers.
 ARG MGU_REV
 ARG OMF_REV
-ENV MGU_REV=${MGU_REV} OMF_REV=${OMF_REV}
+ARG MGU_VERSION=development
+ENV MGU_VERSION=${MGU_VERSION} MGU_REV=${MGU_REV} OMF_REV=${OMF_REV}
 COPY . .
 
 # Run the MGU gui.

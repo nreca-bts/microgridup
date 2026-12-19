@@ -1,3 +1,4 @@
+import { initializeMeterGrowth } from './meterGrowth.js';
 import { REoptParametersModel, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from './reoptParameters/model.js';
 import { REoptParametersController } from './reoptParameters/controller.js';
 import { REoptParametersView, REoptInputView, convertPercentInputs } from './reoptParameters/view.js';
@@ -46,6 +47,7 @@ function limitTextareaCharacters() {
 export function initializeProjectInputs(in_data) {
     initializeOverrides();
     initializeValidation(in_data);
+    initializeMeterGrowth();
     document.getElementById('techParamForm').addEventListener('formdata', event => convertPercentInputs(event.formData));
     initializeRateSwitch();
     document.getElementById('characterCount').textContent = document.getElementById('DESCRIPTION').value.length + ' / 140';
@@ -76,6 +78,20 @@ export function initializeProjectInputs(in_data) {
     }
 }
 
+// An imported study can have an island-specific target. Keep it when editing
+// that study while leaving the ordinary override picker unchanged.
+function addOutageDuration(parameters) {
+    parameters.addReoptParameter(
+        'MicrogridUp:outageDuration',
+        new REoptIntParameter(
+            'Outage Duration (hours)',
+            'MicrogridUp:outageDuration',
+            'outageDuration',
+            'Please enter a number 1-8760 to specify the duration of the added major outage in hours.',
+            8760,
+            1));
+}
+
 function initializeOverrides() {
     // - Create microgrid-specific REopt parameters widget
     const reoptParametersModel = new REoptParametersModel();
@@ -91,7 +107,9 @@ function initializeOverrides() {
             reoptParametersModel.addReoptParametersInstance(name);
             // Relay costs live next to reopt_inputs. Both use the model's aliases.
             const {reopt_inputs, ...relayCosts} = microgrid.parameter_overrides ?? {};
-            const parameters = reoptParametersModel.getReoptParametersInstance(name).reoptParameters;
+            const instance = reoptParametersModel.getReoptParametersInstance(name);
+            if (reopt_inputs?.outageDuration !== undefined) addOutageDuration(instance);
+            const parameters = instance.reoptParameters;
             for (const [alias, value] of Object.entries({...relayCosts, ...reopt_inputs})) {
                 parameters.find(parameter => parameter.alias === alias).value = value;
             }
@@ -104,16 +122,8 @@ function initializeValidation(in_data) {
     const reoptValidationModel = new REoptParametersModel();
     reoptValidationModel.addReoptParametersInstance('validationMg');
     const validationMg = reoptValidationModel.getReoptParametersInstance('validationMg');
-    // - I only add these parameters to the validation model because users shouldn't be able to override these on a per-microgrid basis
-    validationMg.addReoptParameter(
-        'MicrogridUp:outageDuration',
-        new REoptIntParameter(
-            'Outage Duration (hours)',
-            'MicrogridUp:outageDuration',
-            'outageDuration',
-            'Please enter a number 1-8760 to specify the duration of the added major outage in hours.',
-            8760,
-            1));
+    addOutageDuration(validationMg);
+    // Remaining parameters are site-wide.
     validationMg.addReoptParameter(
         'MicrogridUp:maxRuntimeSeconds',
         // - This is a Microgridup-specific variable that is added to the actual ElectricUtility:outage_start_time_step parameter to set the
@@ -178,7 +188,7 @@ function initializeValidation(in_data) {
             'Specific Load Growth (JSON format)',
             'MicrogridUp:LOAD_GROWTH_SPECIFIC',
             'LOAD_GROWTH_SPECIFIC',
-            'Input a JSON object with meter names and whole number percentages to increase specific loads. Example: {"meter1": 10, "meter2": 5} increases meter1 by 10% and meter2 by 5%.',
+            'Use the exact CSV heading and a percentage of −100 or more for each meter. Example: {"meter1": 10, "meter2": -5.5}.',
             [],
             '{"meter1": 10, "meter2": 5}'));
     const reoptValidationController = new REoptParametersController(reoptValidationModel);

@@ -1,0 +1,8 @@
+#ami-import label {
+    display: grid;
+    min-width: 0;
+    gap: .25rem;
+    font-size: .875rem;
+}
+#ami-import :is(input, select) { min-width: 0; margin: 0; }
+#ami-import [role=status] { overflow-wrap: anywhere; }

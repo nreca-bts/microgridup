@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MicrogridUP » Editor check</title>
+    <link rel="stylesheet" href="/static/projects.css">
+    <style>
+        main { max-width: 40rem; margin: 3rem auto; padding: 0 var(--gutter); }
+        #version { color: var(--muted); font-size: .875rem; }
+        #details { overflow-wrap: anywhere; white-space: pre-wrap; }
+        h1 { font-size: 1.4rem; }
+        #result[data-status="passed"] { color: var(--green); }
+        #result[data-status="failed"] { color: #a32216; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>MicrogridUP editor check</h1>
+        <p id="result" role="status">Checking New Project in this browser…</p>
+        <noscript>Enable JavaScript to check the editor.</noscript>
+        <p>This checks the controls without uploading files, saving a draft or starting a run.</p>
+        <p><a href="/new">Open New Project</a> · <a href="/static/editor-check.html">Check again</a></p>
+        <p id="version"></p>
+        <details id="diagnostics" hidden>
+            <summary>Build details</summary>
+            <pre id="details"></pre>
+            <button type="button" id="copy">Copy diagnostics</button>
+            <span id="copy-status" role="status"></span>
+        </details>
+    </main>
+    <script>
+        // Keep the check usable if the version request or Clipboard API fails.
+        fetch('/healthcheck', {cache: 'no-store'}).then(response => response.json()).then(build => {
+            if (!build.version) return;
+            const label = 'MicrogridUP ' + build.version;
+            document.getElementById('version').textContent = label;
+            const info = document.getElementById('details');
+            info.textContent = [label, 'MicrogridUP commit ' + (build.microgridup || 'unknown'),
+                'OMF commit ' + (build.omf || 'unknown')].join('\n');
+            document.getElementById('diagnostics').hidden = false;
+            document.getElementById('copy').onclick = async () => {
+                const message = document.getElementById('copy-status');
+                try {
+                    await navigator.clipboard.writeText(info.textContent + '\n' + document.getElementById('result').textContent);
+                    message.textContent = 'Copied.';
+                } catch {
+                    const selection = window.getSelection();
+                    selection.selectAllChildren(info);
+                    message.textContent = 'Copy the selected build details.';
+                }
+            };
+        }).catch(() => { document.getElementById('version').textContent = 'Build details unavailable.'; });
+    </script>
+    <script>
+        // Run independently of the editor's modules so a broken import can still be reported.
+        const frame = document.createElement('iframe');
+        frame.hidden = true;
+        frame.title = 'New Project';
+        const timer = setTimeout(() => finish(false, 'New Project did not load within 20 seconds.'), 20000);
+        function finish(passed, message) {
+            clearTimeout(timer);
+            frame.remove();
+            const result = document.getElementById('result');
+            result.dataset.status = passed ? 'passed' : 'failed';
+            result.textContent = (passed ? 'Passed. ' : 'Failed. ') + message;
+        }
+        frame.addEventListener('load', () => {
+            const editor = frame.contentDocument;
+            if (!editor?.getElementById('submitEverything')) {
+                return finish(false, 'Could not open New Project. Check your sign-in and the site address.');
+            }
+            if (editor.getElementById('project-starting') || !editor.querySelector('#submitEverything:enabled')) {
+                return finish(false, 'Run Project did not initialize. Reload New Project and check for missing editor scripts.');
+            }
+            if (!editor.querySelector('input#MODEL_DIR:enabled') || !editor.querySelector('input[name="LOAD_CSV"]:enabled')) {
+                return finish(false, 'The project name or load file input is unavailable.');
+            }
+            // Switch a local radio button only. Never click Submit, Load test files or Run.
+            editor.querySelector('#wizard:enabled')?.click();
+            if (!editor.querySelector('#wizard:checked') || !editor.querySelector('#circuitTableView button.delete')
+                    || !editor.querySelector('#submit-circuit:enabled')) {
+                return finish(false, 'The circuit builder did not open with its starter equipment.');
+            }
+            finish(true, 'The project name, load file input, circuit builder and Run Project controls are ready.');
+        }, {once: true});
+        frame.src = '/new#editor-check';
+        document.body.append(frame);
+    </script>
+</body>
+</html>

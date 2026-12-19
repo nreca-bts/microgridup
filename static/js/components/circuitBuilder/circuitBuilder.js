@@ -63,6 +63,10 @@ class CircuitElement {
         if (props.type === 'load' && !('pf' in props) && !('kvar' in props)) {
             props = {...props, pf: CircuitElement.defaultPowerFactor};
         }
+        if (props.type === 'feeder') {
+            // Match the length and OpenDSS normal rating in older wizard circuits.
+            props = {lengthFt: 1333, normalAmps: 400, ...props};
+        }
         for (const [key, val] of Object.entries(props)) {
             CircuitElement.validateProperty(key, val, 'props');
         }
@@ -215,6 +219,13 @@ class CircuitElement {
             if (property === 'kvar' && (!String(propertyVal).trim() || !Number.isFinite(Number(propertyVal)))) {
                 throw Error('Enter a finite kvar value.');
             }
+            if (property === 'lengthFt' || property === 'normalAmps') {
+                const value = typeof propertyVal === 'string' ? Number(propertyVal) : propertyVal;
+                const scaled = property === 'lengthFt' ? value / 1000 : value * 1.5;
+                if (!Number.isFinite(value) || !Number.isFinite(scaled) || scaled <= 0) {
+                    throw Error(property === 'lengthFt' ? 'Enter a positive length in feet.' : 'Enter a positive ampacity in amps.');
+                }
+            }
             if (['kw', 'kwh', 'basekv'].includes(property)
                 && (!onlyNumbers.test(propertyVal) || !Number.isFinite(+propertyVal) || (property === 'basekv' && +propertyVal === 0))) {
                 throw Error(property === 'basekv' ? 'Enter a base voltage greater than zero.' : 'Enter zero or a positive number.');
@@ -244,6 +255,7 @@ class CsvLoadParser {
     
     modal;
     #revision = 0;
+    sourceFile = null;
     #csvLoadsElements;  // - Array of load CircuitElements that is created after a CSV is parsed. They can be added to the model later
     #observers;
 
@@ -306,6 +318,7 @@ class CsvLoadParser {
 
     clear() {
         this.#revision++;
+        this.sourceFile = null;
         this.modal.setBanner('', ['hidden']);
         this.#csvLoadsElements = null;
         for (const observer of this.#observers) observer.handleParsedCsv();
@@ -367,7 +380,8 @@ class CsvLoadParser {
                     type: 'load'
                 });
                 element.setProperty('loadProfile', loadProfile);
-                element.setProperty('kw', Math.max(...loadProfile));
+                // An export-only meter has no positive demand. Retain its signed hourly data.
+                element.setProperty('kw', Math.max(0, ...loadProfile));
                 // The wizard models a balanced three-phase load. These service counts
                 // govern the cost of disconnects, not the phases used in OpenDSS.
                 element.setProperty('singlePhaseLoadCount', 0);
@@ -375,6 +389,7 @@ class CsvLoadParser {
                 csvLoadsElements.push(element);
             }
         }
+        this.sourceFile = file;
         this.#csvLoadsElements = csvLoadsElements;
         for (const ob of this.#observers) {
             ob.handleParsedCsv();
@@ -1321,8 +1336,7 @@ class CircuitTableView {
                 const row = this.#getElementRow(feederElement);
                 feederModal.insertTBodyRow(row);
                 modal.divElement.append(feederModal.divElement);
-                // - No feeder properties may be set by users
-                //this.#insertPropertiesModal(modal, feederElement, ['indent-level-3']);
+                feederModal.divElement.append(this.#feederSettings(feederElement, row[2]));
                 // - For now, only feeders should have children (e.g. loads don't have children)
                 for (const childElement of this.#controller.model.getChildElements(feederElement.fullName)) {
                     const childModal = new Modal();
@@ -1409,6 +1423,29 @@ class CircuitTableView {
         return [button, circuitElementSpan, circuitElementNameElement, errorElement];
     }
 
+    #feederSettings(element, nameInput) {
+        const details = document.createElement('details');
+        details.className = 'feeder-settings';
+        const summary = document.createElement('summary');
+        const properties = new Modal();
+        properties.divElement.classList.add('indent-level-3');
+        const rows = this.#getElementPropertiesRows(element);
+        for (const row of rows) properties.insertTBodyRow(row);
+        const note = document.createElement('small');
+        note.textContent = 'The wizard uses the default OpenDSS line impedance and an emergency rating of 1.5 times normal.';
+        details.append(summary, properties.divElement, note);
+        const refresh = () => {
+            const {name, lengthFt, normalAmps} = element.getProperties();
+            summary.textContent = details.querySelector('.caution') ? 'Advanced · Check feeder settings'
+                : `Advanced · ${lengthFt} ft · ${normalAmps} A`;
+            for (const [, label, field] of rows) field.setAttribute('aria-label', name + ' ' + label);
+        };
+        refresh();
+        details.addEventListener('input', refresh);
+        nameInput.addEventListener('change', refresh);
+        return details;
+    }
+
     #loadRows(element) {
         const name = element.getProperty('name');
         const peak = document.createElement('input');
@@ -1478,21 +1515,27 @@ class CircuitTableView {
 
     #getElementPropertiesRows(element) {
         const isLoad = element.getProperty('type') === 'load';
+        const isFeeder = element.getProperty('type') === 'feeder';
         const rows = isLoad ? this.#loadRows(element) : [];
         const labels = {
             basekv: 'Line voltage (kV)', kw: 'Power (kW)', kwh: 'Energy (kWh)',
+            lengthFt: 'Length (ft)', normalAmps: 'Normal ampacity (A)',
             singlePhaseLoadCount: 'Single-phase services', threePhaseLoadCount: 'Three-phase services'
         };
         for (const [key, val] of Object.entries(element.getProperties())) {
             if (!(key in labels) || (isLoad && key === 'kw')) continue;
             const errorElement = document.createElement('div');
             const valueInput = document.createElement('input');
+            if (isFeeder) {
+                valueInput.type = 'number';
+                valueInput.step = 'any';
+            }
             valueInput.value = val;
             valueInput.inputMode = key.endsWith('Count') ? 'numeric' : 'decimal';
             valueInput.setAttribute('aria-label', element.getProperty('name') + ' ' + labels[key]);
-            valueInput.addEventListener('change', () => {
+            valueInput.addEventListener(isFeeder ? 'input' : 'change', () => {
                 try {
-                    this.#controller.setProperty(element.fullName, key, valueInput.value.trim());
+                    this.#controller.setProperty(element.fullName, key, isFeeder ? valueInput.valueAsNumber : valueInput.value.trim());
                     errorElement.textContent = '';
                     errorElement.classList.remove('caution');
                 } catch (e) {

@@ -5,6 +5,30 @@ import { wizardProperties } from '../../static/js/components/projectDraft.js';
 
 const library = {name: 'library', namespace: 'element', type: 'load', kw: 35};
 
+describe('Wizard feeders', () => {
+    const main = {name: 'main', namespace: 'element', type: 'feeder', parent: 'element.campus'};
+    it('uses the original ratings for old feeders and preserves custom ratings in drafts', () => {
+        const feeder = CircuitElement.fromSaved(main);
+        assert.equal(feeder.getProperty('lengthFt'), 1333);
+        assert.equal(feeder.getProperty('normalAmps'), 400);
+        feeder.setProperty('lengthFt', 2500.5);
+        feeder.setProperty('normalAmps', 650);
+        const [draft] = wizardProperties([feeder]);
+        assert.deepEqual(draft, {...main, lengthFt: 2500.5, normalAmps: 650});
+        assert.deepEqual(CircuitElement.fromSaved(draft).getProperties(), draft);
+        assert.equal('lengthFt' in main || 'normalAmps' in main, false);
+    });
+
+    it('rejects invalid lengths and normal ratings', () => {
+        const feeder = new CircuitElement(main);
+        for (const key of ['lengthFt', 'normalAmps']) {
+            for (const value of [null, true, NaN, Infinity, '', 'bad', 0, -1]) {
+                assert.throws(() => feeder.setProperty(key, value), /positive/);
+            }
+        }
+    });
+});
+
 describe('Wizard load ratings', () => {
     it('distinguishes a new meter from an older saved one without changing the saved inputs', () => {
         const fresh = new CircuitElement(library);

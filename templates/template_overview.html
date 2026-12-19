@@ -50,6 +50,17 @@
             {% endif %}
         </section>
         {% endif %}
+        {% if explanations %}
+        <details class="footnote" id="result-explanations">
+            <summary>What drove these results?</summary>
+            <ul>
+            {% for topic, explanation, label, target in explanations %}
+                <li><strong>{{ topic | e }}.</strong> {{ explanation | e }}
+                    <a href="{{ target | e }}"{% if not target.startswith('#') %} data-report="{{ label | e }}" target="_blank" rel="noopener"{% endif %}>{{ label | e }}</a></li>
+            {% endfor %}
+            </ul>
+        </details>
+        {% endif %}
         {% if service %}
         <section id="coverage">
             <h3>Critical load coverage</h3>
@@ -150,6 +161,28 @@
                 These figures account for equipment reuse and exclude island design, controls and distribution upgrades.</p>
             {% endif %}
             <h3 id="island-results">Island projects including design, controls and distribution upgrades</h3>
+            {% if procurement %}
+            <details id="procurement">
+                <summary>Equipment procurement</summary>
+                <div class="tableDiv" role="region" aria-label="Equipment procurement" tabindex="0">
+                    <table>
+                        <thead><tr><th scope="col">Equipment</th><th scope="col">Existing</th>
+                            <th scope="col">New to purchase</th><th scope="col">Total in service</th></tr></thead>
+                        <tbody>
+                        {% for label, existing, new, installed in procurement %}
+                        <tr><td>{{ label | e }}</td>
+                            {% for value in (existing, new, installed) %}
+                            <td>{{ '{:,}'.format(value) if value is not none else '—' }}</td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <p class="footnote">Nameplate ratings across the island projects. In-service totals exclude retired or replaced batteries.
+                    A dash means the saved results lack that figure.</p>
+            </details>
+            {% endif %}
             {# Keep every metric visible in print even with dozens of islands. #}
             {% for group in range(summary["Microgrid Name"] | length) | batch(5) %}
             <div class="tableDiv" role="region" aria-label="Island project results" tabindex="0">

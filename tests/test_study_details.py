@@ -38,7 +38,7 @@ class StudyDetailsTests(unittest.TestCase):
 	def test_legacy_report_and_refresh_never_inherit_current_revisions(self):
 		Path('reopt_a').mkdir()
 		Path('reopt_a/results.json').write_text(json.dumps({'status': 'timed-out', 'solver_seconds': 21.12}))
-		with patch.dict(os.environ, MGU_REV='a'*40, OMF_REV='b'*40):
+		with patch.dict(os.environ, MGU_VERSION='development', MGU_REV='a'*40, OMF_REV='b'*40):
 			self.assertIn(('Build revisions', 'Not recorded'), study.details(self.inputs, {}))
 			study.record_run(45.02)
 		with patch.dict(os.environ, MGU_REV='c'*40, OMF_REV='d'*40):

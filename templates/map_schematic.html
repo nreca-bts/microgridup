@@ -1,0 +1,108 @@
+<style>
+    #circuit-schematic {
+        position: fixed; inset: 0; z-index: 100000;
+        display: grid; grid-template-rows: auto 1fr;
+        background: white; color: #23352d; font: 14px/1.4 Arial, sans-serif;
+    }
+    #circuit-schematic .map-title { padding: .55rem .8rem; border-bottom: 1px solid #d9e1db; }
+    #circuit-schematic .map-content { display: grid; grid-template-columns: 1fr min(34%, 18rem); min-height: 0; }
+    #circuit-schematic svg { width: 100%; height: 100%; min-height: 0; min-width: 0; background: #f7f9f7; }
+    #circuit-schematic .map-legend { overflow: auto; padding: .4rem .8rem; overflow-wrap: anywhere; }
+    #circuit-schematic .map-group { border-left: 5px solid; padding-left: .4rem; margin-top: .55rem; font-weight: bold; }
+    #circuit-schematic button { font: inherit; cursor: pointer; color: inherit; }
+    #circuit-schematic .map-legend button { background: none; border: none; display: block; text-align: left; padding: .18rem 0; }
+    #circuit-schematic .map-legend button:is(:hover, :focus) { text-decoration: underline; }
+    #circuit-schematic .selected { stroke: #111; stroke-width: 5; r: 14; }
+    @media (max-width: 560px) {
+        #circuit-schematic .map-content { grid-template-columns: 1fr; grid-template-rows: 62% 38%; }
+    }
+</style>
+<section id="circuit-schematic" aria-label="Circuit schematic">
+    <div class="map-title">
+        <strong>Circuit schematic</strong> · <span role="status">Loading street and satellite maps…</span>
+        <button type="button" hidden>Open interactive map</button>
+    </div>
+    <div class="map-content">
+        <svg viewBox="0 0 900 600" role="img" aria-label="Network connections and microgrids">
+            {% for x1, y1, x2, y2, name, color, child in lines -%}
+            <line x1="{{ x1 }}" y1="{{ y1 }}" x2="{{ x2 }}" y2="{{ y2 }}" stroke="{{ color }}" stroke-width="{{ 2 if child else 4 }}"{% if child %} stroke-dasharray="6 4"{% endif %}><title>{{ name }}</title></line>
+            {% endfor -%}
+            {% for node in points -%}
+            <circle id="node-{{ node.id }}" cx="{{ node.x }}" cy="{{ node.y }}" r="{{ 10 if node.critical else 7 if node.kind == 'load' else 4 }}" fill="{{ node.color }}" stroke="{{ '#17211a' if node.critical else 'white' }}" stroke-width="{{ 3 if node.critical else 1 }}"><title>{{ node.kind }} {{ node.name }}{% if node.group != outside %} · {{ node.group }}{% endif %}{% if node.critical %} · Critical{% endif %}</title></circle>
+            {% endfor -%}
+        </svg>
+        <div class="map-legend">
+            <b>Loads</b> · ◎ Critical
+            {% for group, loads in groups.items() if loads %}
+            <div class="map-group" style="border-color: {{ colors[group] }}">{{ group if group != outside else 'Outside microgrids' }}</div>
+            {% for load in loads %}
+            <button type="button" data-node="node-{{ load.id }}">{% if load.critical %}◎ {% endif %}{{ load.name }}</button>
+            {% endfor %}
+            {% endfor %}
+        </div>
+    </div>
+</section>
+<script>
+(() => {
+    const diagram = document.getElementById('circuit-schematic');
+    const status = diagram.querySelector('[role=status]');
+    const open = diagram.querySelector('.map-title button');
+    let interacted = false;
+    for (const type of ['focusin', 'click']) diagram.addEventListener(type, event => {
+        interacted = true;
+        const id = event.target.dataset.node;
+        if (!id) return;
+        diagram.querySelector('.selected')?.classList.remove('selected');
+        const node = document.getElementById(id);
+        node.classList.add('selected');
+        node.parentNode.append(node); // Raise a selected meter above overlapping nodes.
+    });
+
+    // Only activate OMF after its dependencies load, in their original order.
+    // Keep the drawing usable during slow requests and failed tile downloads.
+    function load(asset) {
+        return new Promise((resolve, reject) => {
+            const node = document.createElement(asset.localName);
+            for (const {name, value} of asset.attributes) node.setAttribute(name, value);
+            node.onload = resolve;
+            node.onerror = reject;
+            document.head.append(node);
+        });
+    }
+    async function start() {
+        const fallback = () => { status.textContent = 'Background map unavailable.'; };
+        const timer = setTimeout(fallback, 8000);
+        try {
+            const assets = document.getElementById('map-assets').content;
+            const styles = [...assets.querySelectorAll('link')].map(load);
+            await Promise.all(styles);
+            for (const script of assets.querySelectorAll('script')) await load(script);
+        } catch {
+            clearTimeout(timer);
+            fallback();
+            return;
+        }
+        const observer = new MutationObserver(() => {
+            if (!document.querySelector('#map .leaflet-overlay-pane canvas')) return;
+            open.hidden = false;
+            if (!document.querySelector('#map .leaflet-tile-loaded')) return;
+            clearTimeout(timer);
+            observer.disconnect();
+            if (!interacted) diagram.remove();
+            else status.textContent = 'Map available.';
+        });
+        open.addEventListener('click', () => {
+            clearTimeout(timer);
+            observer.disconnect();
+            diagram.remove();
+        });
+        observer.observe(document.querySelector('main'), {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
+        for (const source of document.getElementById('map-editor').content.querySelectorAll('script')) {
+            const script = document.createElement('script');
+            script.textContent = source.textContent;
+            document.body.append(script);
+        }
+    }
+    window.addEventListener('load', () => setTimeout(start, 0), {once: true});
+})();
+</script>

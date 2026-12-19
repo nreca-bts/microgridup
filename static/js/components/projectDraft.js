@@ -1,6 +1,6 @@
 // Keep unsaved form settings in this tab only. Never serialize source files,
 // meter histories, server paths, partition previews or submission credentials.
-function fields() {
+export function fields() {
     return [...document.querySelectorAll('#modelInfoForm [id], #backupForm [id], #techParamForm [id], #latitude, #longitude, .uploadLocation')]
         .filter(field => field.matches('input, select, textarea') && !field.readOnly && field.type !== 'file'
             && !field.closest('#reoptParametersMVC, #tank-fields') && !['FAULTED_LINES', 'outageLocationSelect', 'additionalLoadshapeMeterSelect'].includes(field.id));
@@ -74,6 +74,37 @@ export function restoreOverrides(draft, revision, savedLayout, initial, apply) {
     }
 }
 
+export function restoreWizard(wizard) {
+    // A partial draft can have a missing parent or an obsolete type.
+    // Validate it before replacing any of the current wizard rows.
+    const model = window.circuitModel;
+    const pending = new model.constructor();
+    const elements = wizard.map(properties => new window.CircuitElement(properties));
+    for (const element of elements) pending.addElement(element);
+    document.getElementById('wizard').click();
+    for (const station of model.getElements(element => element.getProperty('type') === 'substation')) {
+        model.removeElement(station.fullName);
+    }
+    for (const element of elements) model.addElement(element);
+}
+
+export function restoreSelections(draft, onChecked) {
+    const target = document.getElementById('critLoads');
+    const observer = new MutationObserver(() => {
+        if (!window.circuitVersion) return;
+        observer.disconnect();
+        if (draft.circuit !== window.circuitVersion) return onChecked?.(false);
+        const selected = new Set(draft.selected);
+        for (const box of target.querySelectorAll('input[type=checkbox]')) {
+            box.checked = selected.has(box.closest('label').textContent);
+        }
+        window.outageLocationInputView.setValue(draft.lines);
+        target.dispatchEvent(new Event('change', {bubbles: true}));
+        onChecked?.(true);
+    });
+    observer.observe(target, {childList: true});
+}
+
 export function watchDraft(revision) {
     // A successful rename updates both the edit URL and its revision in place.
     const key = () => 'microgridup:draft:' + location.pathname;
@@ -133,34 +164,12 @@ export function watchDraft(revision) {
     if (sameRevision) {
         restoreSettings(fields(), draft.settings);
         if (!window.onEditFlow && Array.isArray(draft.wizard)) {
-            // A partial draft can have a missing parent or an obsolete type.
-            // Validate it before replacing any of the current wizard rows.
-            const model = window.circuitModel;
-            const pending = new model.constructor();
-            const elements = draft.wizard.map(properties => new window.CircuitElement(properties));
-            for (const element of elements) pending.addElement(element);
-            document.getElementById('wizard').click();
-            for (const station of model.getElements(element => element.getProperty('type') === 'substation')) {
-                model.removeElement(station.fullName);
-            }
-            for (const element of elements) model.addElement(element);
+            restoreWizard(draft.wizard);
         }
         // Restore meter selections only for the same circuit, once the server
         // has confirmed its version. Never restore a stale 'submitted' flag.
         if (draft.circuit && Array.isArray(draft.selected) && typeof draft.lines === 'string') {
-            const target = document.getElementById('critLoads');
-            const observer = new MutationObserver(() => {
-                if (!window.circuitVersion) return;
-                observer.disconnect();
-                if (draft.circuit !== window.circuitVersion) return;
-                const selected = new Set(draft.selected);
-                for (const box of target.querySelectorAll('input[type=checkbox]')) {
-                    box.checked = selected.has(box.closest('label').textContent);
-                }
-                window.outageLocationInputView.setValue(draft.lines);
-                target.dispatchEvent(new Event('change', {bubbles: true}));
-            });
-            observer.observe(target, {childList: true});
+            restoreSelections(draft);
         }
         note.textContent = 'Restored unsaved settings from this tab. Reselect new files and check the circuit and partitions before running.';
     }

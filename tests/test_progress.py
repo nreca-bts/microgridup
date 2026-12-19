@@ -1,4 +1,5 @@
 """Exercise GUI lifecycle, including real process cancellation, without a solver."""
+import json
 import multiprocessing
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import microgridup_progress as progress
 
@@ -42,6 +44,23 @@ time.sleep(20)
 
 
 class ProgressTests(unittest.TestCase):
+	def test_compact_microgrid_inputs(self):
+		from flask import render_template
+		from microgridup_gui import app
+		inputs = dict(MICROGRIDS={
+			'mg0': dict(gen_bus='634', switch='632633', loads=['clinic', 'office'],
+				gen_obs_existing=['solar_634'], parameter_overrides=dict(reopt_inputs={})),
+			'mg1': dict(gen_bus='675', switch='692675', loads=['<lab>'],
+				gen_obs_existing=[], parameter_overrides=dict(reopt_inputs={'fuelAvailable': 0}))})
+		with app.test_request_context():
+			page = render_template('template_in_progress.html', model_name='campus',
+				in_data=inputs, status='in_progress')
+		boxes = page.split('class="chunk microgrid">')[1:]
+		self.assertEqual(len(boxes), 2)
+		a, b = [' '.join(box.split('</div>')[0].split()) for box in boxes]
+		self.assertEqual(a, '<em>mg0</em> · Bus 634 · Switch 632633 · Equipment solar_634 · Loads clinic, office')
+		self.assertEqual(b, '<em>mg1</em> · Bus 675 · Switch 692675 · Loads &lt;lab&gt; · fuelAvailable 0')
+
 	def setUp(self):
 		temp = tempfile.TemporaryDirectory()
 		self.addCleanup(temp.cleanup)
@@ -119,9 +138,88 @@ class ProgressTests(unittest.TestCase):
 		path.write_text('Replacement with more bytes\n')
 		self.assertEqual(progress.log_page(self.folder, second)['logs'], ['Replacement with more bytes\n'])
 
+	def test_run_stage_uses_server_time_and_ignores_stale_or_damaged_files(self):
+		self.addCleanup(os.chdir, Path.cwd())
+		os.chdir(self.folder)
+		progress.record_stage('hosting')
+		self.assertFalse(Path('.mgu-stage').exists())  # No changes to CLI runs.
+		Path('.mgu-run').touch()
+		os.utime('.mgu-run', (100, 100))
+		Path('logs.log').write_text('from previous attempt')
+		os.utime('logs.log', (90, 90))
+		with patch.object(progress.time, 'time', return_value=200):
+			for value in ('{', '[]', '{"stage": null}', '{"stage": "do not display"}'):
+				Path('.mgu-stage').write_text(value)
+				self.assertEqual(progress.activity(self.folder), dict(stage='Starting analysis', elapsed_seconds=100))
+			progress.record_stage('sizing', finished=1, total=4)
+			os.utime('logs.log', (150, 150))
+			self.assertEqual(progress.activity(self.folder), dict(stage='Sizing microgrids with REopt · 1 of 4 jobs finished',
+				elapsed_seconds=100, log_age_seconds=50))
+			with patch.object(Path, 'replace', side_effect=OSError('disk full')):
+				progress.record_stage('report')
+			self.assertIn('Sizing', progress.activity(self.folder)['stage'])
+			progress.clear_markers(self.folder)
+			self.assertFalse(Path('.mgu-stage').exists())
+			self.assertFalse(Path('.mgu-stage.tmp').exists())
+			self.assertEqual(progress.activity(self.folder), {})
+
+	def test_island_failures_only_show_fixed_hints_for_this_attempt(self):
+		from concurrent.futures import ThreadPoolExecutor
+		import logging
+		import microgridup as mgu
+		import microgridup_design as design
+		import microgridup_gui as gui
+		self.addCleanup(os.chdir, Path.cwd())
+		project = self.folder / 'study'
+		project.mkdir()
+		os.chdir(project)
+		Path('.mgu-run').touch()
+		data = dict(REOPT_INPUTS={}, MICROGRIDS={'east': {}, 'west': {}, 'south': {}})
+		Path('allInputData.json').write_text(json.dumps(data))
+		def worker(_data, name, *_):
+			if name == 'east':
+				raise design.ReoptRunError("PVWatts timed out https://example.org?api_key=PRIVATE")
+			if name == 'west':
+				raise design.ReoptRunError('REopt could not compare the existing-system baseline.')
+		with patch.object(design.concurrent.futures, 'ProcessPoolExecutor', ThreadPoolExecutor), \
+				patch.object(design, '_multiprocessing_run', side_effect=worker), \
+				patch.object(design, '_create_production_factor_series_csv', return_value=None), \
+				patch.object(design.resume, 'solver_version', return_value=None), self.assertRaisesRegex(Exception, 'east'):
+			design.run_reopt(data, logging.getLogger(__name__), True)
+		self.assertNotIn('PRIVATE', Path('.mgu-stage').read_text())
+		self.assertEqual(dict(progress.failure_hints(project, data)),
+			dict(east=progress.HINTS['resources'], west=progress.HINTS['baseline']))
+		Path('.mgu-run').unlink()
+		Path('0crashed.txt').touch()
+		Path('logs.log').write_text('https://example.org?api_key=PRIVATE&lat=42')
+		with patch.object(mgu, 'PROJ_DIR', str(self.folder)), patch.object(mgu, 'MGU_DIR', str(self.folder)):
+			client = gui.app.test_client()
+			page = client.get('/load/study')
+			self.assertIn('<strong>east</strong>', page.text)
+			self.assertIn(progress.HINTS['resources'], page.text)
+			self.assertIn(progress.HINTS['baseline'], page.text)
+			self.assertNotIn('PRIVATE', page.text)
+			for suffix in ('', '?offset=0'):
+				log = client.get('/get_logs/study' + suffix).json
+				self.assertEqual(log['logs'], ['https://example.org?api_key=[redacted]&lat=42'])
+			self.assertEqual(log['offset'], Path('logs.log').stat().st_size)
+		progress.clear_markers(project)
+		self.assertFalse(progress.failure_hints(project, data))
+
+	def test_failure_categories_distinguish_weather_and_time_limits(self):
+		for message, code in [
+			('Time limit reached', 'timeout'),
+			('PVWatts timed out while fetching resource data', 'resources'),
+			('Not enough memory', 'memory'),
+			('Unusable REopt result in reopt_mg0: Generator fuel use exceeds the available fuel.', 'fuel'),
+			('Battery minimum state of charge must be between 0 and 1.', 'battery'),
+			('Unusable REopt result in reopt_mg0: inconsistent dispatch', 'result'),
+			('REopt failed (reopt_mg0/results.json).', 'design'),
+		]:
+			self.assertEqual(progress.solver_issue(Exception(message)), code)
+
 	def test_progress_routes_target_attempt_and_keep_successful_report_accessible(self):
 		import fcntl
-		from unittest.mock import patch
 		import microgridup as mgu
 		import microgridup_gui as gui
 		live = self.folder / 'west'
@@ -139,14 +237,20 @@ class ProgressTests(unittest.TestCase):
 				fcntl.flock(lock, fcntl.LOCK_EX)
 				lock.write(token)
 				lock.flush()
+				(attempt / '.mgu-stage').write_text('{"stage":"powerflow"}')
 				payload = client.get('/check_status/west').get_json()
+				self.assertEqual(payload['stage'], 'Simulating grid-connected power flow')
+				self.assertGreaterEqual(payload['elapsed_seconds'], 0)
 				self.assertEqual(payload['status'], 'in_progress')
 				self.assertTrue(payload['inputs_ready'])
 				self.assertEqual(payload['run_id'], token)
 				page = client.get('/load/west')
 				self.assertEqual(page.status_code, 200)
 				self.assertIn(b'id="cancel-run"', page.data)
-				self.assertIn(b'/data/projects/west/output_final.html', page.data)
+				before_hidden = page.text.split('id="run-actions"')[0]
+				self.assertIn('/data/projects/west/output_final.html', before_hidden)
+				self.assertIn('target="_blank" rel="noopener">Last successful report', before_hidden)
+				self.assertNotIn('/edit/', before_hidden)
 				response = client.get('/get_logs/west?offset=0').get_json()
 				self.assertEqual(response['logs'], ['working'])
 				self.assertEqual(response['offset'], 7)

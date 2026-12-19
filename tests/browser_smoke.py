@@ -11,6 +11,10 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.browser_drafts import saved_drafts
+from tests.browser_help import help_page
+from tests.editor_check import editor_check
+
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
 
@@ -69,6 +73,10 @@ def editor_startup(page):
 
 
 def test_files(page):
+	from tests.browser_ami import interval_import
+	interval_import(page)
+	from tests.browser_estimator import building_estimates
+	building_estimates(page)
 	page.goto('/new')
 	expect(page.locator('#MODEL_DIR')).to_have_value('')
 	expect(page.locator('#fuelScope')).to_have_value('site')
@@ -90,6 +98,10 @@ def test_files(page):
 	expect(page.locator('#partitionCount')).to_have_value('1')
 	expect(page.locator('#year')).to_have_value('2017')
 	expect(page.locator('#load-summary')).to_contain_text('15 of 15')
+	expect(page.locator('#load-summary')).to_contain_text('2,713.1 kW coincident peak')
+	expect(page.locator('#load-summary')).to_contain_text('2,837 kW sum of meter peaks')
+	expect(page.locator('#electrical-check')).to_contain_text('OpenDSS snapshot at circuit settings')
+	expect(page.locator('#fuel-summary')).to_contain_text('13.1 kWh/gal')
 	expect(page.locator('#circuit-summary')).to_contain_text('solar_634_existing')
 	expect(page.locator('#run-summary')).to_contain_text('41.4 MWh')
 	expect(page.locator('#run-summary')).to_contain_text('$333,300')
@@ -145,6 +157,7 @@ def wizard(page):
 	expect(page.locator('#circuitTableView [data-meter]')).to_have_count(0)
 	page.locator('#wizard').check()
 	expect(peak).to_have_value('145')
+	expect(page.locator('#electrical-check')).to_be_empty()
 	expect(pf).to_have_value('-0.8')
 	page.get_by_role('button', name='Submit circuit').click()
 	expect(page.locator('#criticalLoadsSelect')).to_contain_text('634a_data_center')
@@ -153,6 +166,8 @@ def wizard(page):
 	expect(page.locator('#criticalLoadsSelect')).to_have_count(0)
 	expect(page.locator('#circuitTableView')).to_contain_text('0.00 kvar at peak')
 	print('Wizard kept its meter and refreshed the peak after CSV replacement.')
+	from tests.browser_demand import demand_preview
+	demand_preview(page)
 
 
 def manual_project(page):
@@ -193,7 +208,11 @@ def manual_project(page):
 	page.get_by_label('library reactive power input').select_option('kvar')
 	page.get_by_label('library kvar at peak', exact=True).fill('12')
 	expect(table).to_contain_text('0.9459 power factor')
+	table.locator('details.feeder-settings summary').click()
+	page.get_by_label('main Length (ft)').fill('2000')
+	page.get_by_label('main Normal ampacity (A)').fill('25')
 	page.get_by_role('button', name='Submit circuit').click()
+	expect(page.locator('#electrical-check')).to_contain_text('overloaded (Line.main')
 	page.locator('#backupForm summary').click()
 	page.locator('#outageLocationSelect').select_option('main')
 	for meter in ('clinic', 'waterpump'):
@@ -241,6 +260,10 @@ def upload_partition_cancel(page):
 	for name, island in expected.items():
 		assert set(islands[name]['loads']) == set(island['loads']), name
 	assert '634a_data_center' in preview.value.text()
+	offline = page.frame_locator('#previewIframe').locator('#circuit-schematic')
+	expect(offline).to_be_visible()
+	expect(offline).to_contain_text('634a_data_center')
+	expect(offline.locator('svg circle').first).to_be_visible()
 	expect(page.locator('#previewIframe')).to_be_visible()
 	expect(page.locator('#fuel-summary')).to_contain_text('3 × 4,000 gal')
 	page.locator('#fuelScope').select_option('island')
@@ -285,10 +308,22 @@ def start_and_cancel(page, name):
 
 
 def duplicate_edit_results(page):
+	from tests.browser_report_links import report_links
+	report_links(page)
 	page.goto('/')
 	expect(page.locator('[data-project=lehigh1mg] .status')).to_contain_text('Finished')
 	page.once('dialog', lambda dialog: dialog.accept('copy'))
 	page.get_by_role('button', name='Duplicate lehigh1mg').click()
+	page.get_by_role('button', name='Compare projects').click()
+	page.get_by_label('Baseline').select_option('lehigh1mg')
+	alternative = page.get_by_label('Alternative')
+	expect(alternative.locator('option[value=lehigh1mg]')).to_have_attribute('disabled', '')
+	alternative.select_option('copy')
+	page.get_by_role('button', name='Compare', exact=True).click()
+	# A duplicate must meet the same outage target for the same number of starts.
+	expect(page.get_by_role('row', name='Starts meeting target').get_by_role('cell').last).to_have_text('0')
+	from tests.browser_compare import comparison_downloads
+	comparison_downloads(page)
 	page.get_by_role('link', name='copy', exact=True).click()
 	page.wait_for_url('**/projects/copy/output_final.html')
 	frame = page.frame_locator('section[data-content=Overview] iframe')
@@ -299,11 +334,14 @@ def duplicate_edit_results(page):
 	widths = frame.locator('.plotly-graph-div').first.evaluate("""chart => {
 		const width = () => chart.querySelector('.main-svg').getBoundingClientRect().width;
 		const screen = width();
+		const closed = [...document.querySelectorAll("details:not([open])")];
 		window.dispatchEvent(new Event('beforeprint'));
 		const paper = width();
+		const shown = closed.every(section => section.open);
 		window.dispatchEvent(new Event('afterprint'));
-		return [screen, paper, width()];
+		return [screen, paper, width(), shown, closed.every(section => !section.open)];
 	}""")
+	assert all(widths[3:]), widths
 	assert 0 < widths[1] <= 688 < widths[0] == widths[2], widths
 	# Interconnection is a stack of six frames. Test both the first visit
 	# (deferred frames) and a return visit to a different chart.
@@ -374,7 +412,7 @@ def smoke(base):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (editor_startup, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
+		for check in (editor_check, editor_startup, help_page, saved_drafts, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())

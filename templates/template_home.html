@@ -33,6 +33,7 @@
         <div id="container">
             <div id="sorting-control">
                 <a class="new-project" href="/new">+ New Project</a>
+                <button id="compare-projects" type="button" hidden aria-expanded="false" aria-controls="compare-form">Compare projects</button>
                 <input id="project-search" type="search" placeholder="Search projects" aria-label="Search project names and descriptions">
                 <label for="sort-by">Sort by
                     <select id="sort-by">
@@ -42,6 +43,11 @@
                     </select>
                 </label>
             </div>
+            <form id="compare-form" action="/compare" hidden>
+                <label>Baseline <select name="baseline" required><option value="">Choose project</option></select></label>
+                <label>Alternative <select name="alternative" required><option value="">Choose project</option></select></label>
+                <button type="submit">Compare</button>
+            </form>
             <p role="status" id="empty-results"{% if projects %} hidden{% endif %}>No projects yet.</p>
             <div id="box-container">
             {% for project in projects %}
@@ -72,6 +78,9 @@
                 </div>
             {% endfor %}
             </div>
+            <footer class="build-info">
+                <a href="/static/editor-check.html" title="Check the project editor and copy build details">MicrogridUP {{ version }}</a>
+            </footer>
         </div>
     </main>
     <script>
@@ -173,6 +182,36 @@
             }
         }
 
+        const compare = document.getElementById('compare-projects');
+        const form = document.getElementById('compare-form');
+        const [baseline, alternative] = form.querySelectorAll('select');
+        compare.addEventListener('click', () => {
+            form.hidden = !form.hidden;
+            compare.setAttribute('aria-expanded', String(!form.hidden));
+            if (!form.hidden) baseline.focus();
+        });
+        function updateChoices() {
+            for (const option of alternative.options) option.disabled = !!baseline.value && option.value === baseline.value;
+            if (baseline.value === alternative.value) alternative.value = '';
+        }
+        baseline.addEventListener('change', updateChoices);
+        function compareFinished(names) {
+            // Preserve selection and an open native menu on ordinary status polls.
+            if (compare.dataset.names === JSON.stringify(names)) return;
+            compare.dataset.names = JSON.stringify(names);
+            compare.hidden = names.length < 2;
+            if (compare.hidden) {
+                form.hidden = true;
+                compare.setAttribute('aria-expanded', 'false');
+            }
+            for (const select of [baseline, alternative]) {
+                const previous = select.value;
+                select.options.length = 1;
+                for (const name of names) select.add(new Option(name, name, false, name === previous));
+            }
+            updateChoices();
+        }
+
         async function checkStatus(projects) {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 15000);
@@ -182,6 +221,7 @@
                     throw new Error('Could not refresh project status.');
                 }
                 const statuses = await response.json();
+                compareFinished([...projects.keys()].filter(name => statuses[name]?.status === 'complete').sort());
                 for (const [name, statusElement] of projects) {
                     const responseJson = statuses[name];
                     statusElement.closest('.box').querySelector('.refresh').hidden = responseJson?.status !== 'complete';

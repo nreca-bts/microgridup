@@ -100,6 +100,25 @@ class ProjectWriteTests(unittest.TestCase):
 		self.assertEqual(self.client.post('/wizard_to_dss', data=wizard).status_code, 200)
 		self.assertEqual(self.client.post('/duplicate', json={'project': 'west', 'new_name': 'copy'}).status_code, 200)
 
+	def test_estimator_settings_reach_worker_with_csv(self):
+		building = dict(name='school', kind='PrimarySchool', unit='peak', size=100)
+		settings = dict(city='Chicago', year=2017, buildings=[building])
+		with patch.object(gui.multiprocessing, 'Process') as worker:
+			response = self.submit(100, BUILDING_ESTIMATES=json.dumps(settings))
+		self.assertEqual(response.status_code, 302, response.data)
+		self.assertEqual(worker.call_args.kwargs['args'][0]['BUILDING_ESTIMATES'], settings)
+
+	def test_invalid_building_details_stop_before_start(self):
+		building = dict(name='school', kind='PrimarySchool', unit='peak', size=100)
+		for bad in (dict(name='another'), dict(kind='other'), dict(unit='kw'), dict(size=float('inf')),
+				dict(size=-2), dict(size=True), dict(size=0), dict(typo=1)):
+			with self.subTest(bad=bad), patch.object(gui.multiprocessing, 'Process') as worker:
+				settings = dict(city='Chicago', year=2017, buildings=[dict(building, **bad)])
+				response = self.submit(100, BUILDING_ESTIMATES=json.dumps(settings))
+				self.assertEqual(response.status_code, 400, response.data)
+				self.assertIn('building estimates', response.json['message'])
+				worker.assert_not_called()
+
 	def test_fetch_submission_gets_the_progress_url_without_waiting_or_redirecting(self):
 		self.client.environ_base['HTTP_ACCEPT'] = 'application/json'
 		with patch.object(gui.multiprocessing, 'Process') as process, patch.object(gui.time, 'sleep') as wait:

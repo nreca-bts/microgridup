@@ -116,6 +116,13 @@ class ProjectEconomicsTests(unittest.TestCase):
 			self.assertEqual(list(soc.data[0].y), charge)
 			self.assertEqual(soc.layout.yaxis.tickformat, None if offset else '.0%')
 			self.assertEqual(soc.layout.yaxis.ticksuffix, '%' if offset else None)
+			self.assertIn('%{y:.2f}%' if offset else '%{y:.2%}', soc.data[0].hovertemplate)
+			self.assertIn('Start hour', hours.data[0].hovertemplate)
+			self.assertIn('h served', hours.data[0].hovertemplate)
+			equipment, costs = [call.args[0] for call in render.call_args_list[2:]]
+			self.assertEqual(list(equipment.data[1].customdata[2]), ['Storage', 'kW'])
+			self.assertEqual(list(equipment.data[1].customdata[3]), ['Storage', 'kWh'])
+			self.assertIn('%{y:$,.2f}', costs.data[0].hovertemplate)
 			self.assertEqual(list(hours.data[0].x), list(range(1, 8761)))
 			self.assertEqual(len(hours.layout.annotations), 1)
 

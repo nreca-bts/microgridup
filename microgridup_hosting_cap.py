@@ -201,8 +201,8 @@ def get_microgrid_coordinates(microgrid):
 	raise ValueError(f"Couldn't determine latitude and longitude for generation bus {microgrid['gen_bus']}.")
 
 
-def _hosting_baseline_warning(circuit):
-	"""Check OMF's converted snapshot before any trial generator is added."""
+def _snapshot(circuit):
+	"""Use the same phase voltages and equipment limits in the editor and hosting report."""
 	cwd, data_path = os.getcwd(), dss.Basic.DataPath()
 	try:
 		opendss.runDSS(circuit, strict=True)
@@ -210,6 +210,7 @@ def _hosting_baseline_warning(circuit):
 		# terminals cannot be compared against a single winding's amp rating.
 		lines = opendss.line_loading_percent()
 		overloads = []
+		rated = []
 		for element, normal, emergency in zip(dss.PDElements.AllNames(),
 				dss.PDElements.AllPctNorm(AllNodes=False), dss.PDElements.AllPctEmerg(AllNodes=False)):
 			kind, _, name = element.lower().partition('.')
@@ -219,6 +220,9 @@ def _hosting_baseline_warning(circuit):
 				dss.PDElements.Name(element)
 				if dss.PDElements.IsShunt():
 					continue
+			if not np.isfinite(normal) or not np.isfinite(emergency):
+				raise ValueError('OpenDSS returned an invalid equipment loading.')
+			rated.append((normal, element))
 			if normal > 100:
 				overloads.append((normal, element, 'normal'))
 			elif emergency > 100:
@@ -233,13 +237,37 @@ def _hosting_baseline_warning(circuit):
 			os.chdir(cwd)
 	if not voltages or not all(np.isfinite(pu) for pu, _ in voltages):
 		raise ValueError('OpenDSS did not return usable phase voltages.')
+	return min(voltages), max(voltages), max(rated, default=None), overloads
+
+
+def editor_snapshot(circuit):
+	"""Screen the submitted ratings. This is not a simulation of the CSV peak hour."""
+	(low, low_node), (high, high_node), highest, overloads = _snapshot(circuit)
+	parts = [f'OpenDSS snapshot at circuit settings · {low:.3f}–{high:.3f} pu']
+	if low < 0.95:
+		parts.append(f'low voltage at {low_node}')
+	if high > 1.05:
+		parts.append(f'high voltage at {high_node}')
+	if overloads:
+		percent, element, rating = max(overloads)
+		parts.append(f'{len(overloads)} overloaded ({element} at {percent:.1f}% of {rating} rating)')
+	elif highest:
+		percent, element = highest
+		parts.append(f'{element} at {percent:.1f}% of normal rating')
+	warning = bool(overloads) or low < 0.95 or high > 1.05
+	if warning:
+		parts.append('Check voltage bases, load ratings and feeder data before running.')
+	return dict(text=' · '.join(parts), warning=warning)
+
+
+def _hosting_baseline_warning(circuit):
+	"""Check OMF's converted snapshot before any trial generator is added."""
+	(low, low_node), (high, high_node), _, overloads = _snapshot(circuit)
 	issues = []
 	if overloads:
 		percent, element, rating = max(overloads)
 		plural = 's' if len(overloads) > 1 else ''
 		issues.append(f'{len(overloads)} element{plural} above thermal ratings ({element} at {percent:.1f}% of its {rating} rating)')
-	high, high_node = max(voltages)
-	low, low_node = min(voltages)
 	if high > 1.05:
 		issues.append(f'maximum voltage {high:.3f} pu at {high_node}')
 	if low < 0.95:
@@ -329,18 +357,24 @@ def run_hosting_capacity():
 	voltage_limited_rows = df[(df['thermally_limited'] == False) & (df['voltage_limited'] == True)]
 	thermally_limited_rows = df[(df['thermally_limited'] == True) & (df['voltage_limited'] == False)]
 	duel_violation_rows = df[(df['thermally_limited'] == True) & (df['voltage_limited'] == True)]
+
+	def bus_bar(label, rows, key, color, description):
+		return go.Bar(name=label, x=rows['bus'], y=rows[key], marker_color=color,
+			hovertemplate='Bus %{x}<br>' + description + ' %{y:,.4~f} kW<extra></extra>')
+
 	fig = go.Figure(data=[
-		go.Bar(name='Bus Existing kW Load', x=df['bus'], y=df['load_kw'], marker_color='purple', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Load: %{y}'])),
-		go.Bar(name='Bus Existing kW Generation', x=df['bus'], y=df['generation_kw'], marker_color='blue', hovertemplate='<br>'.join(['bus: %{x}', 'Bus Existing kW Generation: %{y}'])),
-		go.Bar(name='No violation at tested limit (kW)', x=non_violation_rows['bus'], y=non_violation_rows['max_kw'], marker_color='green', hovertemplate='<br>'.join(['bus: %{x}', 'No violation through %{y} kW'])),
-		go.Bar(name='Voltage-limited capacity (kW)', x=voltage_limited_rows['bus'], y=voltage_limited_rows['max_kw'], marker_color='yellow', hovertemplate='bus: %{x}<br>Voltage-limited capacity: %{y} kW'),
-		go.Bar(name='Thermally limited capacity (kW)', x=thermally_limited_rows['bus'], y=thermally_limited_rows['max_kw'], marker_color='orange', hovertemplate='bus: %{x}<br>Thermally limited capacity: %{y} kW'),
-		go.Bar(name='Capacity limited by voltage and thermal ratings (kW)', x=duel_violation_rows['bus'], y=duel_violation_rows['max_kw'], marker_color='red', hovertemplate='bus: %{x}<br>Hosting capacity: %{y} kW')])
+		bus_bar('Bus Existing kW Load', df, 'load_kw', 'purple', 'Existing load'),
+		bus_bar('Bus Existing kW Generation', df, 'generation_kw', 'blue', 'Existing generation'),
+		bus_bar('No violation at tested limit (kW)', non_violation_rows, 'max_kw', 'green', 'No violation through'),
+		bus_bar('Voltage-limited capacity (kW)', voltage_limited_rows, 'max_kw', 'yellow', 'Voltage-limited capacity'),
+		bus_bar('Thermally limited capacity (kW)', thermally_limited_rows, 'max_kw', 'orange', 'Thermally limited capacity'),
+		bus_bar('Capacity limited by voltage and thermal ratings (kW)', duel_violation_rows, 'max_kw', 'red',
+			'Voltage- and thermally limited capacity')])
 	fig.update_layout(
 		title='Traditional Hosting Capacity By Bus',
 		font=dict(family="sans-serif",
 		color="black"),
-		xaxis_title='Bus Name',
+		xaxis_title='Bus Name', xaxis_type='category',
 		yaxis_title='kW',
 		legend=dict(orientation='h'))
 	style_chart(fig)
@@ -1347,16 +1381,23 @@ def _make_chart(csvName, category_name, x, y_list, year, qsts_steps, chart_name,
 			unavailable.append(ob_name)
 		for y_name in channels:
 			values = this_series[y_name]
+			value = '%{y}'  # Preserve the axis labels for capacitor step states.
+			if '(pu)' in y_name.lower():
+				value = '%{y:.4f} pu'
+			elif '(kw)' in y_name.lower():
+				value = '%{y:,.4~f} kW'
 			name = ob_name + '_' + y_name
 			if ansi_bands and ((values < low) | (values > high)).any():
 				name += f' [outside {low}–{high} pu]'
 			data.append(go.Scatter(
 				x=times, y=-values if ob_name.startswith('mongenerator-') else values,
 				name=name, yaxis='y2' if is_cap and taps else 'y',
+				hovertemplate='%{x}<br>%{fullData.name} · ' + value + '<extra></extra>',
 				line_shape='hv' if is_cap or taps else 'linear',
 				hoverlabel=dict(namelength=-1)
 			))
-	layout = go.Layout(title=chart_name, xaxis=dict(title="Date"), yaxis=dict(title=y_axis_name),
+	layout = go.Layout(title=chart_name, xaxis=dict(title="Date", hoverformat='%b %d, %Y · %H:%M'),
+		yaxis=dict(title=y_axis_name),
 		font=dict(family="sans-serif", color="black"), legend=dict(orientation='h'))
 	if capacitors:
 		state = dict(title='Step state', tickvals=[0, 1], ticktext=['Off', 'On'], range=[-.1, 1.1])

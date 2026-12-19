@@ -77,11 +77,24 @@
             model.addObserver(controls);
             document.body.append(controls.modal.divElement);
             const select = label => document.querySelector(`[aria-label="${label}"]`);
+            const settings = document.querySelector('details.feeder-settings');
+            check(!settings.open, 'Feeder settings should start collapsed');
+            settings.querySelector('summary').click();
+            const amps = select('main Normal ampacity (A)');
+            amps.value = '0';
+            amps.dispatchEvent(new Event('input', {bubbles: true}));
+            check(settings.querySelector('.caution') && feeder.getProperty('normalAmps') === 400,
+                'Invalid feeder rating replaced the default');
+            amps.value = '650';
+            amps.dispatchEvent(new Event('input', {bubbles: true}));
+            check(!settings.querySelector('.caution') && settings.querySelector('summary').textContent.includes('650 A'),
+                'Feeder rating was not updated');
             check(select('Element type').value === 'load', 'Start by adding loads to the feeder');
             check(select('Feeder').value === 'element.main', 'Single feeder should be selected');
             select('Meter').value = '*';
             controls.modal.divElement.querySelector('button').click();
             check(model.getElements().length === 8, 'Bulk add did not connect both meters');
+            check(select('main Normal ampacity (A)').value === '650', 'Lost the feeder rating after adding loads');
             check(select('Meter').options.length === 1, 'Assigned meters still offered');
             const clinic = model.getElement('element.clinic');
             check(clinic.getProperty('pf') === 0.95, 'Unexpected power factor');

@@ -27,6 +27,10 @@ class CurrentReportTests(unittest.TestCase):
 		self.assertEqual(storage.layout.yaxis.ticksuffix, ' kWh')
 		self.assertEqual([bar.name for bar in storage.data], ['Existing Storage (kWh)', 'New Storage (kWh)'])
 		self.assertEqual(list(storage.data[1].y), stats['New Battery Energy Storage (kWh)'])
+		# Preserve tiny additions and distinguish battery energy from generation.
+		self.assertIn('%{y:,.4~f} kWh', storage.data[1].hovertemplate)
+		self.assertIn('%{y:,.4~f} kW<extra></extra>', mix.data[1].hovertemplate)
+		self.assertIn('%{y:$,.2f}', figures['Financial Summary'].data[0].hovertemplate)
 		# Colors must agree even when some kinds of equipment are absent.
 		capital = figures['Capital Costs Before Tax Incentives']
 		self.assertTrue(capital.data[0].marker.color)

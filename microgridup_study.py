@@ -6,16 +6,24 @@ from pathlib import Path
 import re
 
 RUN_FILE = Path('study_run.json')
+VERSION = re.compile(r'v[0-9]+[.][0-9]+[.][0-9]+(?:[+](?:changes|rebuild))?')
 
 
-def record_run(seconds):
-	"""Store the analysis environment once. A later report refresh may run on another build."""
+def build_info():
+	"""Expose only release metadata supplied when building the image."""
 	def revision(name):
 		value = os.getenv(name, '')
 		return value if re.fullmatch(r'[0-9a-f]{40}', value) else None
 
-	RUN_FILE.write_text(json.dumps(dict(microgridup=revision('MGU_REV'), omf=revision('OMF_REV'),
-		analysis_seconds=round(seconds, 1)), indent=2))
+	version = os.getenv('MGU_VERSION', '')
+	if not VERSION.fullmatch(version):
+		version = 'development'
+	return dict(version=version, microgridup=revision('MGU_REV'), omf=revision('OMF_REV'))
+
+
+def record_run(seconds):
+	"""Use the original release even if a report is refreshed on a newer host."""
+	RUN_FILE.write_text(json.dumps(dict(**build_info(), analysis_seconds=round(seconds, 1)), indent=2))
 
 
 def headline(inputs, summary, service):
@@ -39,6 +47,36 @@ def headline(inputs, summary, service):
 		f"in {row['count']:,} of 8,760 modeled starts.")
 
 
+def procurement(summary, service):
+	"""Aggregate island nameplates once, excluding the portfolio and any pooled scenarios."""
+	names = summary['Microgrid Name'][:-1]
+	if not names:
+		return []
+
+	def total(values):
+		if len(values) != len(names) or not all(isinstance(v, (int, float)) and 0 <= v < math.inf for v in values):
+			return None
+		value = round(math.fsum(values), 4)
+		return int(value) if value.is_integer() else value
+
+	installed = {row['name']: row['installed_storage'] for row in service[:len(names)] if 'installed_storage' in row}
+	rows = []
+	for field, label, storage_index in (
+			('Solar (kW)', 'Solar PV (kW)', None),
+			('Wind (kW)', 'Wind (kW)', None),
+			('Fossil Generation (kW)', 'Fossil generation (kW)', None),
+			('Battery Power (kW)', 'Battery power (kW)', 0),
+			('Battery Energy Storage (kWh)', 'Battery energy (kWh)', 1)):
+		existing = total(summary.get('Existing ' + field, [])[:-1])
+		new = total(summary.get('New ' + field, [])[:-1])
+		if storage_index is not None:
+			in_service = total([installed[name][storage_index] for name in names if name in installed])
+		else:
+			in_service = round(existing + new, 4) if existing is not None and new is not None else None
+		rows.append((label, existing, new, in_service))
+	return rows
+
+
 def details(inputs, folders):
 	"""Read saved data only, including for projects created before build IDs were captured."""
 	rows = []
@@ -49,7 +87,10 @@ def details(inputs, folders):
 	if isinstance(run, dict):
 		for key, label in [('microgridup', 'MicrogridUP'), ('omf', 'OMF')]:
 			revision = run.get(key)
-			if isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
+			version = run.get('version')
+			if key == 'microgridup' and isinstance(version, str) and VERSION.fullmatch(version):
+				rows.append((label, version))
+			elif isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
 				rows.append((label, revision[:12]))
 		if run.get('analysis_seconds') is not None:
 			rows.append(('Analysis time', f"{run['analysis_seconds']} s"))
@@ -121,3 +162,87 @@ def warnings_by_priority(text):
 		return 3 if kind == 'Note' else 2
 
 	return dict(sorted(items.items(), key=priority))
+
+
+def _hosting_explanation():
+	"""Use only measured buses. Unavailable results tell us nothing about headroom."""
+	try:
+		data = json.loads(Path('hosting_capacity/allOutputData.json').read_text())
+	except (OSError, ValueError):
+		return
+	rows = data.get('modelBasedHCResults') if isinstance(data, dict) else None
+	if not isinstance(rows, list):
+		return
+	known = [r for r in rows if isinstance(r, dict) and type(r.get('max_kw')) in (int, float)
+		and math.isfinite(r['max_kw']) and r['max_kw'] >= 0]
+	zero = [r for r in known if r['max_kw'] == 0]
+	if not zero:
+		return
+	thermal = sum(r.get('thermally_limited') is True for r in zero)
+	voltage = sum(r.get('voltage_limited') is True for r in zero)
+	text = f'The snapshot found no additional headroom at {len(zero)} of {len(known)} buses with results.'
+	if thermal or voltage:
+		text += f' Thermal limits were flagged at {thermal} and voltage limits at {voltage} of those buses.'
+	return text + ' Check existing feeder violations before interpreting this as a limit on a proposed design.'
+
+
+def _generation_explanation(inputs, name, metrics):
+	technologies = [('Solar', 'solar', 'solarMax'), ('Wind', 'wind', 'windMax'),
+		('Fossil Generation', 'fossil', 'dieselMax')]
+	if any(metrics.get(f'New {label} (kW)') != 0 for label, _, _ in technologies):
+		return
+	settings = dict(inputs.get('REOPT_INPUTS', {}))
+	overrides = inputs['MICROGRIDS'][name].get('parameter_overrides') or {}
+	settings.update(overrides.get('reopt_inputs') or {})
+	excluded = [label.lower() for label, flag, limit in technologies
+		if settings.get(flag) is False or settings.get(limit) == 0]
+	text = 'The design adds no solar, wind or fossil generation.'
+	if excluded:
+		text += f" Disabled or capped at zero in Inputs — {', '.join(excluded)}."
+	existing = [metrics.get(f'Existing {label} (kW)') for label, _, _ in technologies]
+	if all(isinstance(v, (float, int)) and math.isfinite(v) for v in existing) and sum(existing):
+		text += f' Existing generation totals {sum(existing):,g} kW of nameplate capacity.'
+	if metrics.get('New Battery Power (kW)', 0) > 0:
+		text += f" The design adds {metrics['New Battery Power (kW)']:,g} kW of battery power."
+	return text
+
+
+def explain_results(inputs, summary, service, upgrades):
+	"""Explain observable differences only. Never infer solver motives or add island NPVs."""
+	notes = []
+	hosting = _hosting_explanation()
+	if hosting:
+		notes.append(('Zero hosting capacity', hosting, 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'))
+	# Summary includes a final portfolio column. Only the preceding columns are island designs.
+	for i, name in enumerate(summary['Microgrid Name'][:-1]):
+		metrics = {key: values[i] for key, values in summary.items()}
+		generation = _generation_explanation(inputs, name, metrics)
+		if generation:
+			notes.append((f'{name} generation', generation, 'Equipment', '#island-results'))
+		npv = metrics.get('Net Present Value ($)')
+		if npv is None or not math.isfinite(npv) or npv >= 0:
+			continue
+		text = f'The project falls ${-npv:,.0f} short of break-even in present dollars.'
+		costs = [row[-1] for row in upgrades if row[0] == name]
+		if costs and all(isinstance(c, (int, float)) and math.isfinite(c) for c in costs):
+			added = math.fsum(costs)
+			before = npv + added
+			text += (f' Before ${added:,.0f} of design, controls and distribution upgrades, '
+				f"the NPV was {'−' if before < 0 else ''}${abs(before):,.0f}.")
+			notes.append((f'{name} negative NPV', text, 'Upgrade costs', '#upgrades'))
+		else:
+			notes.append((f'{name} negative NPV', text, 'Island results', '#island-results'))
+	islands = service[:len(inputs['MICROGRIDS'])]
+	known = [r for r in islands if r.get('count') is not None and r['count'] < 8760]
+	if known:
+		weakest = min(known, key=lambda r: r['count'])
+		missed = 8760 - weakest['count']
+		text = (f"{weakest['name']} missed its {weakest['target']}-hour target for {missed:,} starts. "
+			'The sizing outage covers one window. Load, renewable output and available stored energy can differ at other starts.')
+		if len(islands) > 1 and len(service) > len(islands):
+			joint = service[len(islands)].get('count')
+			if joint is not None and joint < weakest['count']:
+				text += (f" Other islands missed {weakest['count'] - joint:,} additional starts "
+					f"when {weakest['name']} met its target.")
+		notes.append(('Outage timing', text, 'Coverage', '#coverage'))
+	return notes

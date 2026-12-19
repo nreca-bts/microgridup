@@ -430,6 +430,16 @@ MicrogridUP:
 
 - Run complex scenarios overnight.
 
+Open the project to see the current stage, elapsed time and time since
+the last log entry. During sizing, the counter includes finished REopt
+jobs even if a job failed. A quiet log can be normal during a long solve.
+On a rerun, **Last successful report** opens the previous results in a
+separate tab. The new report replaces those results only on success.
+
+After a failed solve, look above the log for checks specific to the
+affected microgrid. Choose **Retry latest attempt** when available to
+review the saved inputs and correct the settings before submitting.
+
 ### Working with Projects
 
 When opening MicrogridUP, you should see the Home screen below.
@@ -452,6 +462,23 @@ From the Home screen you can:
 - View the output of an existing project by clicking its title. See
   [Outputs](#outputs) for more information.
 
+- Choose **Compare projects** when two or more projects have finished.
+  Pick a baseline and an alternative, then click **Compare**. The change
+  column subtracts the baseline from the alternative. Check any differences
+  in loads, fuel, targets and other assumptions before attributing a change
+  to the design. Open **What changed between projects?** for meter and
+  equipment assignments, island settings, costs and overrides. Islands
+  match by name. **Download comparison (CSV)** exports the results and
+  differences. If both designs have a complete hourly replay, the same
+  load year, assigned critical meters, adjusted hourly critical readings
+  and one common outage target,
+  **Outage starts** counts the hours when both, one or neither meets
+  the target. **Download changed starts (CSV)** lists starts when only
+  one design succeeds. If the targets or hourly critical demands differ,
+  each design keeps its own result. The comparison explains the mismatch
+  and omits the change in coverage and the changed-starts export.
+  Both reports stay intact and no models run.
+
 - Duplicate, edit, or delete an existing project.
 
 To rename a project, open **Edit**, change **Project Name** and click
@@ -466,6 +493,12 @@ On the Home screen, click **+ New Project**. For a quick test, click
 circuit, selects eight critical loads and previews one microgrid.
 Review the settings in Steps 4 and 5 before clicking **Run Project**.
 
+Use **Save draft** to keep one unfinished new project, including its files,
+in this browser profile. Anyone using that profile can open it. Choose
+**Resume draft** on New Project to return. Submit the same circuit again
+to restore its critical loads and layout, then preview before running.
+**Delete draft** removes the local copy and leaves the form unchanged.
+
 The walkthrough video uses ten critical loads and compares two manual
 layouts. To reproduce that study, follow the settings in the
 [transcript](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt).
@@ -476,6 +509,38 @@ the fuel inventory of the single-island design.
 
 #### Step 1. Site and data
 
+**Import interval data** converts a timestamped CSV with 15-, 30- or
+60-minute readings to hourly kW. Select the interval, units (average kW
+or kWh per interval) and timestamp position. Review the year and
+consumption, then choose **Use hourly loads**. Resolve any gaps or
+duplicates in the source file. See the [timestamped example](https://github.com/nreca-bts/microgridup/blob/main/docs/input_formats.md#timestamped-interval-csv).
+
+**Estimate loads by building** creates a load CSV when you lack interval
+data. Choose a reference climate, name a meter and select a building type.
+Enter its floor area in ft², annual consumption in kWh or peak demand in kW.
+Use **Add building** for more meters. After submitting a circuit you can
+choose **Use circuit meter names** to start with its load names.
+If only some readings are missing, select the partial load CSV and
+submit the circuit. Choose **Estimate missing meters** and leave the
+option to keep the existing meters checked. The editor retains their
+readings and adds one synthetic column for each missing meter.
+**Edit** restores the building settings applied to the saved CSV.
+**Save draft** can also preserve unfinished changes to those settings.
+
+Review the average weekday and weekend curves, annual kWh and coincident
+peak. Click **Use these loads** to fill the CSV field or **Download CSV**
+to save it. Use matching meter names in the circuit wizard or uploaded
+DSS. Regenerate the file after changing the load year or estimates.
+Growth and additional load profiles still apply to these values.
+
+These estimates use [REopt's EnergyPlus profiles](https://github.com/NatLabRockies/REopt.jl/tree/9dafc721f85ea7a383183faa2f5d9a30bc8e4b0a/data/load_profiles)
+and [DOE commercial reference buildings](https://www.energy.gov/cmei/buildings/commercial-reference-buildings).
+Area scaling multiplies the reference annual kWh by the ratio of actual
+to reference area. The year sets the starting weekday. The model does
+not recreate actual site weather, holidays or occupancy. Buildings of
+the same type in one climate share an hourly pattern. Check estimated
+loads against bills or meter data before relying on a result.
+
 1. Enter a unique project name using lowercase letters, digits and hyphens.
 2. Choose a load CSV with one column per meter and 8,760 hourly kW
    readings per column. Check the load year. New projects suggest the
@@ -485,6 +550,14 @@ the fuel inventory of the single-island design.
 3. Supply a circuit using one of the options below. Check the meter
    counts after submitting. Each circuit load needs a matching profile,
    including loads outside the proposed microgrids.
+
+Open **Load duration curve** to see how often demand reaches each level.
+The preview starts with all CSV meters. After circuit submission it uses
+the matched circuit loads. It applies global growth, then meter growth,
+then the additional profile (8,760 hourly kW values in one column without
+a heading). The peak before adjustments uses the original readings.
+Load factor is average demand divided by peak demand. Net exports count
+as zero demand.
 
 **Upload circuit from file**
 
@@ -521,11 +594,22 @@ contain at least one load.
    loads and outage location again.
 
 The Circuit Builder models balanced three-phase loads at the substation's
-line-to-line voltage. Each feeder is 1,333 ft long and uses the
+line-to-line voltage. Under each feeder’s **Advanced** settings, enter
+length in feet and normal ampacity in amps. Defaults are 1,333 ft and
+400 A. The emergency rating is 1.5 times normal. Each feeder uses the
 [OpenDSS default line impedance](https://opendss.epri.com/Line.html)
 per 1,000 ft. Check bus voltages and delivered power. A converged solution
 can still serve much less than the specified kW at low voltage. Upload
 a circuit if these assumptions do not match your system.
+
+After submitting or uploading a circuit, check the OpenDSS snapshot in
+Step 1. It uses the circuit’s own load and generator settings. The wizard
+sets each meter to its individual maximum, which can overstate simultaneous
+demand. The CSV summary shows the highest combined hourly kW alongside
+the sum of the separate peaks. Check equipment units if a rating reaches
+ten times the site peak. Warnings about thermal limits, voltage outside
+0.95–1.05 pu or a failed snapshot are advisory. They do not replace the
+hourly power flow and outage checks.
 
 Older wizard projects retain their original 660 kvar per load. To update
 one, open **Edit** and click **Use 0.95 PF for unchanged legacy loads**
@@ -541,7 +625,8 @@ a meter** to filter the list. Set the outage duration in whole hours
 from 1 through 8,760. The default is 48 hours.
 
 Check the coincident peak and energy for the selected meters. This
-estimate includes load growth and excludes any additional load profile.
+estimate includes load growth and adds the additional profile if its
+meter is critical.
 REopt sizes each microgrid for one outage around that island's own
 critical peak. Check the Overview results for other start times.
 
@@ -621,6 +706,17 @@ tax credits. Enter percentages as displayed, e.g. 8.3 for an 8.3%
 discount rate or 30 for a 30% investment tax credit. See [Microgrid
 Specifications](#microgrid-specifications) for the other defaults.
 
+The diesel hours estimate divides the allocated gallons times 13.1 kWh/gal
+by that island’s peak critical kW. It assumes enough generator capacity and
+constant output. It does not model dispatch, storage or renewable generation.
+Expand **Fuel for critical loads by microgrid** to see the gallons needed
+at the same conversion rate for two windows. The sizing window contains
+the peak. The highest consumption window uses the most energy across
+all possible starts, including windows that continue into January.
+The margin compares the tank allocation with this larger requirement.
+These screening estimates cannot establish outage survival. See
+**Critical load coverage** in the finished report for outage replay.
+
 #### Step 5. Review and run
 
 1. Review the outage tests, cost subtotal, equipment, fuel allocation,
@@ -649,6 +745,15 @@ Interconnection, Control, Microgrids, Files, and Inputs—and most output
 tabs include graphs or images. Where relevant, tabular outputs are also
 included for easy export to other tools such as Microsoft Excel.
 
+Open a tab or individual microgrid and copy the address to share that
+view with someone who can access the project. Back and Forward revisit
+earlier tabs. A link to a missing island opens Overview.
+
+In Overview, expand **Equipment procurement** to compare existing
+equipment, new purchases and total capacity in service. Replacing a
+battery can retire existing capacity. Print includes the expanded details
+and restores the interactive view afterward.
+
 ### Rerunning a design
 
 MicrogridUP preserves uploaded readings in `loads_original.csv`. Each run
@@ -664,6 +769,10 @@ to add the saved profile to those readings.
 
 The Overview tab provides results of the full design with the following
 outputs:
+
+- Open **What drove these results?** to inspect zero hosting capacity,
+  no new generation, negative NPV or missed outage targets when present.
+  Use **Refresh report** on Home to update an older Overview from saved results.
 
 - Financial Summary shows capital costs and net present value (NPV) for
   each island. Each REopt run uses the island's assigned meters for normal
@@ -705,6 +814,11 @@ outputs:
 <caption><p>Figure 1. Screenshot of sample graphs from Overview tab</p></caption>
 
 ### Map
+
+The circuit preview and Map tab include a schematic you can use without
+map tiles or online mapping libraries. Select a load to locate it on
+the circuit. The interactive map needs its online resources for editing.
+Use **Refresh report** to add the schematic to an older saved map.
 
 The Map tab includes a GIS map of modeled microgrid or network of
 microgrids, with different colors indicating distinct microgrids. This
@@ -1106,9 +1220,9 @@ characters.</td>
 <td>Percentage increase applied to all hourly readings.</td>
 </tr>
 <tr class="even">
-<td><strong>Specific Load Growth (JSON format)</strong></td>
+<td><strong>Meter growth (%)</strong></td>
 <td>(none)</td>
-<td>Additional growth by exact CSV meter name. For example,
+<td>Select a meter and enter its percentage. For bulk changes open <strong>Edit as JSON</strong>. For example,
 <code>{"004": 10}</code> increases meter 004 by 10% after global growth.</td>
 </tr>
 <tr class="odd">
