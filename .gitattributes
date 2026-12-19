@@ -1,0 +1,3 @@
+# Keep the six bundled report snapshots out of the expanded source review.
+data/projects/**/*.html linguist-generated=true
+data/projects/**/plotly-*.min.js linguist-generated=true

@@ -1,0 +1,230 @@
+/* Base editor controls. Shared navigation and responsive layout are in projects.css. */
+h3, h5, p {
+    margin-bottom:7px;
+    margin-left: 5px;
+}
+.chunk, .desc {
+    display: inline-block;
+    /* Make adjacent inputs of expandable text areas stay at the top */
+    vertical-align: top;
+    background-color: lightgray;
+    padding: 6px;
+    border-radius: 4px;
+    margin: 4px 2px 4px 2px;
+}
+/* Only style inputs in chunks, not inputs in tables */
+.chunk > input:last-child, .chunk > select:last-child {
+    margin-left: .5rem;
+}
+/* Make labels of expandable text areas stay at the top */
+.chunk > textarea {
+    vertical-align: top;
+}
+.multiSelectDropdown {
+    position: relative;
+    display: inline-block;
+    margin: 4px 8px 4px 0;
+    vertical-align: top;
+}
+.multiSelectToggle {
+    text-align: left;
+}
+.multiSelectPanel {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 10;
+    background: white;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    box-shadow: 2px 2px 6px rgba(0,0,0,0.15);
+    max-height: 240px;
+    overflow-y: auto;
+    min-width: 220px;
+    padding: 4px;
+}
+.multiSelectOption {
+    display: block;
+    padding: 3px 6px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.multiSelectOption:hover {
+    background: #f0f0f0;
+}
+.multiSelectOption--disabled {
+    color: #999;
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+#stepThree {
+    margin-left: 5px;
+}
+form {
+    margin-left: 5px;
+}
+button, input[type='submit'], label.fileButton {
+    width:auto;
+    padding: 9px;
+    margin-left: 5px;
+    margin-right:5px;
+    margin-top: 5px;
+    font-size:small;
+    background:seagreen;
+    border-radius: 5px;
+    border: none;
+    color: white;
+    cursor:pointer;
+}
+button:hover, input[type='submit']:hover, label.fileButton:hover {
+    background: mediumseagreen;
+}
+/* Style for the disabled button state */
+button[disabled], input[type='submit'][disabled], label.fileButton[disabled] {
+    background: rgba(46, 139, 86, 0.561);
+    color: rgba(255, 255, 255, 0.725);
+    cursor: default;
+}
+textarea {
+    font-size: 12pt;
+    margin-left: 5px;
+    display: inline-block;
+}
+.advanced {
+    display: inline-block;
+    max-width: 50%;
+    min-width: 500px;
+}
+.step {
+    display: block;
+    margin: 0 auto;
+}
+.tooltip {
+    border-bottom: 1px dotted #000000;
+    color: #000000;
+    outline: none;
+    cursor: help;
+    text-decoration: none;
+    position: relative;
+}
+.tooltip span {
+    margin-left: -999em;
+    position: absolute;
+    display: inline-block;
+}
+.tooltip:hover span {
+    border-radius: 5px 5px;
+    box-shadow: 5px 5px 5px rgba(0, 0, 0, 0.1);
+    font-family: Calibri, Tahoma, Geneva, sans-serif;
+    position: absolute;
+    left: 0.5em;
+    top: 1.5em;
+    z-index: 99;
+    margin-left: 0;
+    width: 200px;
+}
+.classic {
+    background: #A9A9A9;
+    color: white;
+    padding: 5px 5px;
+}
+a {text-decoration: none; color: black;}
+a:hover {text-decoration: underline;}
+.partitionDescription {
+    display: none;
+}
+.partitionDescription.active {
+    display: block;
+}
+#loading-background {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 9998;
+    background-color: rgba(0, 0, 0, 0.5);
+    display: none;
+}
+#loading-indicator {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 9999;
+    background-color: white;
+    padding: 20px 20px 20px 1rem;
+    border-radius: 10px;
+    text-align: center;
+    display: none;
+}
+#loading-indicator span {
+    display: block;
+    font-size: 2rem;
+    animation: fadeInOut 2s linear infinite forwards;
+}
+@keyframes fadeInOut {
+    0%,100% { opacity: 1; }
+    50% { opacity: 0; }
+}
+main {
+    height: calc(100% - var(--topNavHeight));
+}
+header span {
+    color: white;
+}
+nav.js-nav--topNav div {
+    align-items: center;
+    display: flex;
+}
+nav.js-nav--topNav svg {
+    fill: white;
+}
+
+fieldset {
+    border: none;
+}
+#partitionsPreviewDiv iframe, #oldPartitionPreview {
+    border: 1px solid #ccc;
+}
+.partitionDescription, .partitionWarnings {
+    max-width: 1000px;
+}
+/* The dropdown of the counts of microgrids that Branch, Bottom-Up and Critical Loads offer, and the line under it. The line is red when it
+   holds the error that stopped the count list */
+.partitionCountHidden {
+    display: none;
+}
+.partitionCountMessage {
+    max-width: 1000px;
+}
+.partitionCountMessage.partitionCountError {
+    color: firebrick;
+}
+/* The latitude and longitude of an upload, which only a circuit file without coordinates on a real map needs */
+.uploadLocation {
+    width: 9em;
+    margin-right: 6px;
+}
+/* The lines of importWarning.txt after an upload. A long list of bus names scrolls inside the box */
+.importNotes {
+    display: block;
+    max-width: 1000px;
+    max-height: 300px;
+    overflow-y: auto;
+    background-color: white;
+    padding: 6px;
+    border-radius: 4px;
+    margin: 4px 2px;
+}
+.importNotes.importNotesHidden {
+    display: none;
+}
+.importNotes li {
+    margin-bottom: 4px;
+    overflow-wrap: anywhere;
+}
+.importNoteEstimate {
+    color: #7a4b00;
+}

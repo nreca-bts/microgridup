@@ -42,6 +42,28 @@ Committing the file alone does not activate it. Check the next CodeQL initializa
 
 ## Browser checks
 
+Every PR runs the headless browser smoke once. The quick job starts a local Flask server. For `[full-ci]` PRs, the Lehigh job starts the same test server inside the built image. Both use Chrome on the runner. To reproduce the quick check on Linux with the Python dependencies above and Chrome or Chromium installed, run
+
+```sh
+python3 -m pip install playwright==1.55.0
+python3 -m tests.browser_smoke
+```
+
+Set `CHROME_BIN` if the browser executable is outside `PATH`. No browser download, external server or Julia installation is required. The test uses temporary project and upload directories. It duplicates the saved Lehigh study, opens the Overview chart and Inputs report, changes the description in Edit and reloads the draft. It adds a CSV meter in the wizard, uploads a DSS circuit, checks the meter assignments and preview for three islands, starts a run and cancels it through the progress page.
+
+The test blocks external browser requests. It checks the generated preview data but skips Leaflet and external map tiles. The run pauses at the first hosting capacity calculation so cancellation exercises the real worker without running the solvers.
+
 For the interactive circuit builder, run `python3 -m http.server --bind 127.0.0.1 8000` from the repository root and open [the test page](http://127.0.0.1:8000/tests/js/circuitBuilder.html).
 
 The Selenium suite requires Chrome, Selenium and webdriver-manager. Start the GUI in a disposable checkout and run `python3 -m tests.frontend http://localhost:5000` in the same checkout. The browser and server must share the uploads directory. Each project triggers a full model run.
+
+## Portable charts
+
+Keep a saved project folder together when copying it. Interactive charts share a local
+`plotly-*.min.js` file per runtime version. Each project includes its own copies
+so charts can load offline. Charts generated outside a project still embed the library.
+
+To compact older generated reports, run `python -m microgridup_assets data/projects/lehigh4mgs`
+on a copy of the study while it is idle. This rewrites generated HTML in place.
+The tool preserves the exact original runtime and license for each page, including
+projects with multiple Plotly versions. Running it again leaves compacted pages unchanged.

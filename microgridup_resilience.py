@@ -11,6 +11,7 @@ import pandas as pd
 from numpy.random import exponential
 import plotly.graph_objects as go
 from microgridup_plot import style_chart
+from microgridup_assets import project_plotlyjs
 import microgridup
 import microgridup_validation as validation
 from omf.solvers import opendss
@@ -292,7 +293,7 @@ def main(in_csv, data, in_dss, out_html):
 			family="sans-serif",
 			color="black"))
 	style_chart(fig)
-	caidi_groupings_html = fig.to_html(full_html=False, default_height='300px')
+	caidi_groupings_html = fig.to_html(full_html=False, include_plotlyjs=project_plotlyjs(out_html), default_height='300px')
 	# - Generate resilience statistics for SAIDI, SAIFI, CAIDI, ASAI, and MAIFI. Compare stats by year and by no microgrids vs. microgrids
 	microgrid_events = pd.concat(categories.values())
 	atomic_outages = _interruptions(atomic_outages)

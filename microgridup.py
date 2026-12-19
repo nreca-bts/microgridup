@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from microgridup_plot import style_chart
+from microgridup_assets import project_plotlyjs
 import jinja2 as j2
 from omf.solvers.opendss import dssConvert
 from omf import distNetViz, geo
@@ -914,7 +915,7 @@ def summary_charts(stats):
 		)
 	)
 	style_chart(money_summary_fig)
-	money_summary_html = money_summary_fig.to_html(full_html=False, include_plotlyjs=True, default_height=chart_height)
+	money_summary_html = money_summary_fig.to_html(full_html=False, include_plotlyjs=project_plotlyjs('overview.html'), default_height=chart_height)
 	cost_breakdown_html = _build_cost_breakdown_chart(stats, legend_spec, chart_height)
 	all_html = money_summary_html + cost_breakdown_html + gen_load_html + gen_mix_html + storage_html
 	return all_html
