@@ -42,9 +42,9 @@ export function acceptCircuit(data, saved = false) {
         label.append(checkbox, load);
         form.append(label);
     }
-    const instruction = document.createElement('p');
-    instruction.textContent = data.loads.length ? 'Choose the loads that must stay powered.' : 'No loads to select from.';
-    document.getElementById('critLoads').replaceChildren(instruction, window.createSelectAllCriticalLoadsButton(form), form);
+    const controls = document.getElementById('critLoads');
+    if (data.loads.length) controls.replaceChildren(window.createSelectAllCriticalLoadsButton(form), form);
+    else controls.replaceChildren('No loads to select from.', form);
     if (!saved) {
         window.filename = data.filename;
         document.getElementById('previewPartitionsButton').disabled = false;
@@ -114,7 +114,9 @@ export function showProblem(message, target) {
         error.style.color = '#a32216';
         error.style.overflowWrap = 'anywhere';
         error.textContent = message.message || message;
-        const anchor = field.closest('tr')?.closest('table') ?? field.closest('.chunk') ?? field;
+        // Keep request errors in the form, even when a header action failed.
+        const anchor = field.closest('header') ? document.getElementById('step1-heading')
+            : field.closest('tr')?.closest('table') ?? field.closest('.chunk') ?? field;
         anchor.before(error);
     }
     field.setAttribute('aria-errormessage', error.id);
@@ -237,7 +239,7 @@ export function validateWizardLocation() {
 
 function profileProblem(parser) {
     const file = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
-    if (!file?.value) return issue('Choose the hourly load CSV', file, 'Choose a CSV with 8,760 hours of load data.');
+    if (!file?.value) return issue('Choose the hourly load CSV', file, 'Choose a CSV with 8,760 hourly kW readings per meter.');
     const growth = document.getElementById('LOAD_GROWTH_SPECIFIC');
     const loads = parser.getLoads();
     if ((file.type === 'file' || growth?.value.trim()) && !loads) {
@@ -381,7 +383,7 @@ export function validateProject(parser) {
     return report(projectChecks(parser).find(Boolean));
 }
 
-// Keep the same checks on the step headings, beside Run and at submission time.
+// Keep the same checks on the step headings, in Review and at submission time.
 export function watchSteps() {
     const notes = [1, 2, 3, 4, 5].map(step => {
         const note = document.createElement('small');

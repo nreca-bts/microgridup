@@ -13,12 +13,13 @@ def editor_check(page):
         sessionStorage.setItem('microgridup:draft:/new', 'keep');
     }""")
     page.goto('/')
-    link = page.locator('.build-info a')
-    expect(link).to_have_attribute('href', '/static/editor-check.html')
-    label = link.inner_text()
+    footer = page.locator('.build-info')
+    expect(footer.locator('a, button, [tabindex]')).to_have_count(0)
+    label = footer.inner_text()
     if os.environ.get('EXPECTED_MGU_VERSION'):
         assert label == 'MicrogridUP ' + os.environ['EXPECTED_MGU_VERSION'], label
-    link.click()
+    # Operators and release checks access diagnostics directly.
+    page.goto('/static/editor-check.html')
     expect(page.locator('#version')).to_have_text(label)
     page.locator('#diagnostics summary').click()
     expect(page.locator('#details')).to_contain_text('OMF commit')

@@ -866,15 +866,18 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 			cost_series.setdefault(label, []).append(cost)
 	if not any(sum(values) > 0 for values in cost_series.values()):
 		return ''
-	labels = mg_names + ['Portfolio Total (all islands)' if 'Portfolio Total' in mg_names else 'Portfolio Total']
+	labels = mg_names
+	if len(mg_names) > 1:
+		labels = mg_names + ['Portfolio Total (all islands)' if 'Portfolio Total' in mg_names else 'Portfolio Total']
+		for values in cost_series.values():
+			values.append(sum(values))
 	cost_breakdown_fig = go.Figure()
 	for series_name, values in cost_series.items():
-		totalled_values = values + [sum(values)]
-		if any(abs(v) >= 0.005 for v in totalled_values):
+		if any(abs(v) >= 0.005 for v in values):
 			cost_breakdown_fig.add_trace(go.Bar(
 				name=series_name,
 				x=labels,
-				y=totalled_values,
+				y=values,
 				hovertemplate='%{x}<br>%{fullData.name}: $%{y:,.0f}<extra></extra>'
 			))
 	cost_breakdown_fig.update_layout(
@@ -906,9 +909,13 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 def summary_charts(stats):
 	''' Generate HTML for summary overview charts. '''
 	# Global chart material
-	column_labels = stats['Microgrid Name']
 	legend_spec = {'orientation':'h', 'xanchor':'left'}#, 'x':0, 'y':-0.2}
 	chart_height = '400px'
+	cost_breakdown_html = _build_cost_breakdown_chart(stats, legend_spec, chart_height)
+	# summary_stats appends a final aggregate. For a single island keep it only in the table.
+	if len(stats['Microgrid Name']) == 2:
+		stats = {key: values[:-1] for key, values in stats.items()}
+	column_labels = stats['Microgrid Name']
 	# Load and Generation Chart
 	gen_load_fig = go.Figure(
 		data=[
@@ -1043,7 +1050,6 @@ def summary_charts(stats):
 	)
 	style_chart(money_summary_fig)
 	money_summary_html = money_summary_fig.to_html(full_html=False, include_plotlyjs=project_plotlyjs('overview.html'), default_height=chart_height)
-	cost_breakdown_html = _build_cost_breakdown_chart(stats, legend_spec, chart_height)
 	all_html = money_summary_html + cost_breakdown_html + gen_load_html + gen_mix_html + storage_html
 	return all_html
 

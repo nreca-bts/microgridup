@@ -108,27 +108,6 @@ textarea {
     text-decoration: none;
     position: relative;
 }
-.tooltip span {
-    margin-left: -999em;
-    position: absolute;
-    display: inline-block;
-}
-.tooltip:hover span {
-    border-radius: 5px 5px;
-    box-shadow: 5px 5px 5px rgba(0, 0, 0, 0.1);
-    font-family: Calibri, Tahoma, Geneva, sans-serif;
-    position: absolute;
-    left: 0.5em;
-    top: 1.5em;
-    z-index: 99;
-    margin-left: 0;
-    width: 200px;
-}
-.classic {
-    background: #A9A9A9;
-    color: white;
-    padding: 5px 5px;
-}
 a {text-decoration: none; color: black;}
 a:hover {text-decoration: underline;}
 .partitionDescription {
@@ -177,9 +156,6 @@ header span {
 nav.js-nav--topNav div {
     align-items: center;
     display: flex;
-}
-nav.js-nav--topNav svg {
-    fill: white;
 }
 
 fieldset {

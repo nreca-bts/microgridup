@@ -5,10 +5,17 @@
         background: white; color: #23352d; font: 14px/1.4 Arial, sans-serif;
     }
     #circuit-schematic .map-title { padding: .55rem .8rem; border-bottom: 1px solid #d9e1db; }
+    #circuit-schematic[hidden] { display: none; }
+    #show-partitions {
+        position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 100000;
+        background: white; color: #23352d; border: 1px solid #74818a; border-radius: 4px;
+        padding: .45rem .8rem; font: 14px Arial, sans-serif; cursor: pointer;
+    }
     #circuit-schematic .map-content { display: grid; grid-template-columns: 1fr min(34%, 18rem); min-height: 0; }
     #circuit-schematic svg { width: 100%; height: 100%; min-height: 0; min-width: 0; background: #f7f9f7; }
     #circuit-schematic .map-legend { overflow: auto; padding: .4rem .8rem; overflow-wrap: anywhere; }
     #circuit-schematic .map-group { border-left: 5px solid; padding-left: .4rem; margin-top: .55rem; font-weight: bold; }
+    #circuit-schematic .map-group span { font-weight: normal; }
     #circuit-schematic button { font: inherit; cursor: pointer; color: inherit; }
     #circuit-schematic .map-legend button { background: none; border: none; display: block; text-align: left; padding: .18rem 0; }
     #circuit-schematic .map-legend button:is(:hover, :focus) { text-decoration: underline; }
@@ -19,7 +26,11 @@
 </style>
 <section id="circuit-schematic" aria-label="Circuit schematic">
     <div class="map-title">
+        {% if switches %}
+        <strong>{{ switches|length }} microgrid{{ 's' if switches|length != 1 }}</strong> · ◇ Switch · ◎ Critical load
+        {% else %}
         <strong>Circuit schematic</strong> · <span role="status">Loading street and satellite maps…</span>
+        {% endif %}
         <button type="button" hidden>Open interactive map</button>
     </div>
     <div class="map-content">
@@ -30,11 +41,17 @@
             {% for node in points -%}
             <circle id="node-{{ node.id }}" cx="{{ node.x }}" cy="{{ node.y }}" r="{{ 10 if node.critical else 7 if node.kind == 'load' else 4 }}" fill="{{ node.color }}" stroke="{{ '#17211a' if node.critical else 'white' }}" stroke-width="{{ 3 if node.critical else 1 }}"><title>{{ node.kind }} {{ node.name }}{% if node.group != outside %} · {{ node.group }}{% endif %}{% if node.critical %} · Critical{% endif %}</title></circle>
             {% endfor -%}
+            {% for group, marker in markers.items() -%}
+            <path id="switch-{{ marker.id }}" data-switch="{{ switches[group] }}" transform="translate({{ marker.x }} {{ marker.y }})" d="M0 -11 L11 0 0 11 -11 0Z" fill="white" stroke="{{ colors[group] }}" stroke-width="4"><title>{{ group }} · Switch {{ switches[group] }}</title></path>
+            {% endfor -%}
         </svg>
         <div class="map-legend">
-            <b>Loads</b> · ◎ Critical
+            {% if not switches %}<b>Loads</b> · ◎ Critical{% endif %}
             {% for group, loads in groups.items() if loads %}
-            <div class="map-group" style="border-color: {{ colors[group] }}">{{ group if group != outside else 'Outside microgrids' }}</div>
+            <div class="map-group" style="border-color: {{ colors[group] }}">{{ group if group != outside else 'Outside microgrids' }}{% if switches %}<span> · {{ loads|length }} load{{ 's' if loads|length != 1 }}</span>{% endif %}</div>
+            {% if group in markers %}
+            <button type="button" data-node="switch-{{ markers[group].id }}" style="color: {{ colors[group] }}">◇ Switch {{ switches[group] }}</button>
+            {% endif %}
             {% for load in loads %}
             <button type="button" data-node="node-{{ load.id }}">{% if load.critical %}◎ {% endif %}{{ load.name }}</button>
             {% endfor %}
@@ -42,11 +59,13 @@
         </div>
     </div>
 </section>
+{% if switches %}<button type="button" id="show-partitions" hidden>Show partitions</button>{% endif %}
 <script>
 (() => {
     const diagram = document.getElementById('circuit-schematic');
     const status = diagram.querySelector('[role=status]');
     const open = diagram.querySelector('.map-title button');
+    const back = document.getElementById('show-partitions');
     let interacted = false;
     for (const type of ['focusin', 'click']) diagram.addEventListener(type, event => {
         interacted = true;
@@ -70,7 +89,7 @@
         });
     }
     async function start() {
-        const fallback = () => { status.textContent = 'Background map unavailable.'; };
+        const fallback = () => { if (status) status.textContent = 'Background map unavailable.'; };
         const timer = setTimeout(fallback, 8000);
         try {
             const assets = document.getElementById('map-assets').content;
@@ -88,13 +107,23 @@
             if (!document.querySelector('#map .leaflet-tile-loaded')) return;
             clearTimeout(timer);
             observer.disconnect();
+            // In a partition preview the diagram stays primary, even online.
+            if (back) return;
             if (!interacted) diagram.remove();
             else status.textContent = 'Map available.';
         });
         open.addEventListener('click', () => {
             clearTimeout(timer);
             observer.disconnect();
-            diagram.remove();
+            if (!back) return diagram.remove();
+            diagram.hidden = true;
+            back.hidden = false;
+            back.focus();
+        });
+        back?.addEventListener('click', () => {
+            back.hidden = true;
+            diagram.hidden = false;
+            open.focus();
         });
         observer.observe(document.querySelector('main'), {childList: true, subtree: true, attributes: true, attributeFilter: ['class']});
         for (const source of document.getElementById('map-editor').content.querySelectorAll('script')) {

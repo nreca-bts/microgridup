@@ -258,6 +258,11 @@ class RouteTests(PageCopies):
 		self.assertEqual(response.status_code, 200, response.data)
 		self.assertEqual(response.get_json()['warnings'], ['Microgrid "mg1" has no critical loads, so there is nothing for it to keep powered during an outage.',
 			'Microgrid "mg2" has no critical loads, so there is nothing for it to keep powered during an outage.'])
+		page = (self.tmp / response.get_json()['map_url'].lstrip('/')).read_text()
+		self.assertIn('<strong>3 microgrids</strong>', page)
+		for group, mg in saved_microgrids().items():
+			self.assertIn(f'data-switch="{mg["switch"]}"', page)
+			self.assertIn(f'{group}<span> · {len(mg["loads"])} loads', page)
 		bad = saved_microgrids()
 		bad['mg0']['switch'] = 'no_such_line'
 		response = self.old_partitions(bad)

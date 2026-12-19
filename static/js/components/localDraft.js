@@ -136,6 +136,7 @@ export async function initializeLocalDraft(overrides, finishDraft) {
     const remove = byId('delete-draft');
     const status = byId('draft-status');
     const requested = history.state?.resumeDraft;
+    const actions = document.querySelector('.project-actions');
     const main = document.querySelector('main');
     let current;
     let waiting;
@@ -151,7 +152,7 @@ export async function initializeLocalDraft(overrides, finishDraft) {
     try {
         if (requested) {
             history.replaceState({...history.state, resumeDraft: null}, '');
-            main.inert = true;
+            actions.inert = main.inert = true;
         }
         display(await storedDraft());
         if (requested && current?.revision === requested) {
@@ -189,7 +190,7 @@ export async function initializeLocalDraft(overrides, finishDraft) {
         status.textContent = current ? 'Could not restore all inputs. Check the saved files and settings.' : 'Draft storage unavailable in this browser.';
         if (!current) return;
     } finally {
-        if (requested) main.inert = false;
+        if (requested) actions.inert = main.inert = false;
     }
     busy(false);
     resume.addEventListener('click', async () => {
@@ -214,9 +215,20 @@ export async function initializeLocalDraft(overrides, finishDraft) {
         finishDraft();
         location.reload();
     });
+    // Save is reachable from every step. Show its result without losing the scroll position.
+    let noticeTimer;
+    function showSaveStatus() {
+        clearTimeout(noticeTimer);
+        status.classList.remove('notice');
+        if (status.getBoundingClientRect().top < actions.getBoundingClientRect().bottom) {
+            status.classList.add('notice');
+            noticeTimer = setTimeout(() => status.classList.remove('notice'), 4000);
+        }
+    }
     async function update(deleting) {
         if (!deleting && document.querySelector('#circuitTableView .caution, #tank-fields .caution, #reoptParametersMVC .caution')) {
             status.textContent = 'Correct the highlighted circuit or microgrid settings before saving the draft.';
+            showSaveStatus();
             return;
         }
         if (current && !confirm((deleting ? 'Delete' : 'Replace') + ' the saved draft “' + label() + '” and its local file copies?')) return;
@@ -233,6 +245,7 @@ export async function initializeLocalDraft(overrides, finishDraft) {
                 : 'Could not update the draft. Check file access and browser storage.';
         } finally {
             busy(false);
+            if (!deleting) showSaveStatus();
         }
     }
     save.addEventListener('click', () => update(false));

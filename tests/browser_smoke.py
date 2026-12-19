@@ -71,6 +71,53 @@ def editor_startup(page):
 	expect(page.locator('#submitEverything')).to_be_enabled()
 	page.locator('#submitEverything').click()
 	expect(page.locator('#project-error')).to_contain_text('project name')
+	expect(page.locator('#MODEL_DIR')).to_be_focused()
+	page.locator('#MODEL_DIR').fill('valid-name')
+	page.locator('#submitEverything').click()
+	expect(page.locator('#project-error')).to_contain_text('8,760 hourly kW readings per meter')
+	# If the sample download fails, the error belongs in the page, outside the fixed header.
+	page.route('**/test-files/lehigh_load.csv', lambda route: route.abort(), times=1)
+	page.locator('#load-test-files').click()
+	expect(page.locator('main #project-error')).to_be_visible()
+	expect(page.locator('#load-test-files')).to_be_enabled()
+
+
+def project_controls(page):
+	for width in (320, 768, 1280):
+		page.set_viewport_size({'width': width, 'height': 800})
+		page.goto('/')
+		search, sort = (page.locator(selector).bounding_box() for selector in ('#project-search', '#sort-by'))
+		assert search['height'] == sort['height'], (search, sort)
+		page.goto('/new')
+		expect(page.locator('#save-draft')).to_be_enabled()
+		expect(page.locator('#draft-controls')).to_be_hidden()
+		assert 'Use lowercase letters' not in page.locator('main').inner_text()
+		previous = page.locator('header .span--sectionTitle').bounding_box()
+		for name in ('Load Lehigh test files', 'Save draft', 'Run Project', 'Help'):
+			action = page.locator('header').get_by_label(name, exact=True)
+			expect(action.locator('svg')).to_be_visible()
+			box = action.bounding_box()
+			assert box['x'] >= previous['x'] + previous['width'] and box['x'] + box['width'] <= width
+			previous = box
+			action.hover()
+			tip = action.get_by_role('tooltip')
+			expect(tip).to_contain_text(name)
+			bounds = tip.bounding_box()
+			assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
+		run = page.locator('#submitEverything')
+		page.mouse.move(0, 0)
+		page.locator('header a[aria-label=Help]').focus()
+		page.keyboard.press('Shift+Tab')
+		expect(run.get_by_role('tooltip')).to_be_visible()
+		page.keyboard.press('Escape')
+		expect(run.get_by_role('tooltip')).to_be_hidden()
+		for field in ('MODEL_DIR', 'LOAD_CSV', 'year', 'battery'):
+			label = page.locator(f'label[for="{field}"]')
+			label.hover()
+			tip = label.locator('.classic')
+			expect(tip).to_be_visible()
+			bounds = tip.bounding_box()
+			assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
 
 
 def load_lehigh(page):
@@ -106,6 +153,10 @@ def test_files(page):
 	page.locator('#solarCanExport').select_option('true')
 	expect(page.locator('#wholesaleCost')).to_be_visible()
 	load_lehigh(page)
+	diagram = page.frame_locator('#previewIframe').locator('#circuit-schematic')
+	expect(diagram.locator('.map-title strong')).to_have_text('1 microgrid')
+	expect(diagram.locator('.map-group')).to_have_text('mg0 · 15 loads')
+	expect(diagram.locator('[data-switch="sub"]')).to_be_visible()
 	expect(page.locator('#load-summary')).to_contain_text('2,713.1 kW coincident peak')
 	expect(page.locator('#load-summary')).to_contain_text('2,837 kW sum of meter peaks')
 	expect(page.locator('#electrical-check')).to_contain_text('OpenDSS snapshot at circuit settings')
@@ -270,6 +321,12 @@ def upload_partition_cancel(page):
 	assert '634a_data_center' in preview.value.text()
 	offline = page.frame_locator('#previewIframe').locator('#circuit-schematic')
 	expect(offline).to_be_visible()
+	expect(offline.locator('.map-title strong')).to_have_text('3 microgrids')
+	for name, island in islands.items():
+		expect(offline.locator('.map-group').filter(has_text=name)).to_contain_text(f"{len(island['loads'])} loads")
+		expect(offline.locator(f'[data-switch="{island["switch"]}"]')).to_be_visible()
+	offline.locator('.map-legend [data-node^="switch-"]').first.click()
+	expect(offline.locator('[data-switch].selected')).to_have_count(1)
 	expect(offline).to_contain_text('634a_data_center')
 	expect(offline.locator('svg circle').first).to_be_visible()
 	expect(page.locator('#previewIframe')).to_be_visible()
@@ -415,6 +472,7 @@ def duplicate_edit_results(page):
 	page.get_by_role('link', name='copy-2', exact=True).click()
 	page.wait_for_url('**/projects/copy-2/output_final.html')
 	expect(page.get_by_role('link', name='Edit')).to_have_attribute('href', '/edit/copy-2')
+	expect(page.locator('header')).to_contain_text('copy-2')
 	print('Duplicated, renamed and reopened the saved Lehigh report without a new run.')
 
 
@@ -442,7 +500,7 @@ def smoke(base, *, demo=False):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		checks = (lehigh_demo,) if demo else (editor_check, editor_startup, help_page, saved_drafts,
+		checks = (lehigh_demo,) if demo else (editor_check, editor_startup, project_controls, help_page, saved_drafts,
 			manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel)
 		for check in checks:
 			page = browser.new_page(base_url=base)
