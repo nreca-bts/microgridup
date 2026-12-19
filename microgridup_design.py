@@ -363,6 +363,12 @@ def _pooled_microgrid(microgrids):
 	})
 
 
+def _allocated_site_fuel(data):
+	"""Exclude any unallocated inventory when every island has an explicit limit."""
+	return sum(float(mg['parameter_overrides']['reopt_inputs'].get('fuelAvailable', data['REOPT_INPUTS']['fuelAvailable']))
+		for mg in data['MICROGRIDS'].values())
+
+
 def create_central_microgrid(data, logger, invalidate_cache):
 	'''Run one pooled resilience benchmark for the same loads and assets as the islands.
 
@@ -387,6 +393,9 @@ def create_central_microgrid(data, logger, invalidate_cache):
 			inputs.pop('energyCost', None)
 			inputs.pop('demandCost', None)
 		inputs.setdefault('batterySocMinFraction', .2)
+		if 'SITE_FUEL_GAL' in data:
+			# Individual tank allocations can differ within the same site budget.
+			inputs.pop('fuelAvailable', None)
 		return inputs
 
 	common_inputs = settings(next(iter(microgrids)))
@@ -394,6 +403,10 @@ def create_central_microgrid(data, logger, invalidate_cache):
 		microgridup._warn_user('Skipping the central comparison because the islands have different REopt settings. A single pooled design cannot apply all the overrides.', logger)
 		return False
 	central = _pooled_microgrid(microgrids)
+	if 'SITE_FUEL_GAL' in data:
+		overrides = central['parameter_overrides']
+		pooled = {**overrides['reopt_inputs'], 'fuelAvailable': _allocated_site_fuel(data)}
+		central = microgridup.get_immutable_dict({**central, 'parameter_overrides': {**overrides, 'reopt_inputs': pooled}})
 	central_data = MappingProxyType({**data, 'MICROGRIDS': MappingProxyType({'mgCentral': central})})
 	try:
 		_run(central_data, 'mgCentral', logger, invalidate_cache)
@@ -466,7 +479,10 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 		load = microgridup_validation.read_project_loads().sum(axis=1).clip(lower=0)
 		load.to_csv(Path(fresh, 'loadShape.csv'), header=False, index=False)
 		shutil.copyfile(Path(fresh, 'loadShape.csv'), Path(fresh, 'criticalLoadShape.csv'))
-		_set_allinputdata_user_parameters(fresh, dict(data['REOPT_INPUTS']), lat, lon)
+		settings = dict(data['REOPT_INPUTS'])
+		if 'SITE_FUEL_GAL' in data:
+			settings['fuelAvailable'] = _allocated_site_fuel(data)
+		_set_allinputdata_user_parameters(fresh, settings, lat, lon)
 		inputs = json.loads(Path(fresh, 'allInputData.json').read_text())
 		inputs['outage_start_hour'] = 0
 		inputs['outageDuration'] = 0

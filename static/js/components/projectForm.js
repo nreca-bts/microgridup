@@ -1,3 +1,6 @@
+import { getTickedCriticalLoads, manualCoverage } from './partitionChecks.js';
+import { meterMatches } from './studySummary.js';
+
 // Keep the meter file, previews, uploads and run on the version the user opened.
 // Retry reads a separate attempt. Edit always reads the published study.
 export function fetchProject(path, options) {
@@ -13,6 +16,7 @@ export function acceptCircuit(data, saved = false) {
     window.circuitVersion = data.circuit_version;
     window.circuitIsSpecified = true;
     window.loadsList = data.loads;
+    window.circuitServices = data.services;
     window.outageLocationInputView.setOptions(data.outage_locations);
     document.getElementById('MODEL_DIR').readOnly = true;
 
@@ -29,6 +33,7 @@ export function acceptCircuit(data, saved = false) {
     for (const load of data.loads) {
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
+        checkbox.dataset.loadId = load;
         checkbox.checked = selected.has(load);
         const label = document.createElement('label');
         label.style.display = 'inline-block';
@@ -64,19 +69,25 @@ export function clearProblem() {
     }
 }
 
-// Open a closed "Advanced inputs" group before moving keyboard focus.
-// Keep the message out of meter labels, whose text is part of the submitted data.
-export function showProblem(message, target) {
-    clearProblem();
+// Both the next-action link and Run must reach fields inside collapsed sections.
+function reveal(target) {
     let field = typeof target === 'string' ? document.querySelector(target) : target;
     field ??= document.getElementById('submitEverything');
+    if (field.closest('#criticalLoadsSelect') && !field.getClientRects().length) {
+        const filter = document.getElementById('meter-filter');
+        if (filter?.value) {
+            filter.value = '';
+            filter.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+    }
     for (let node = field.parentElement; node; node = node.parentElement) {
+        if (node.matches('details')) node.open = true;
         const toggle = node.previousElementSibling;
         if (toggle?.matches('a.toggle.show')) toggle.click();
     }
     if (!field.getClientRects().length) {
         // A disabled technology can still have a bad price from a previous edit.
-        const group = field.closest('#techParamForm > div, #circuitCreator, #circuitUpload');
+        const group = field.closest('#solarDiv, #batteryDiv, #fossilDiv, #windDiv, #circuitCreator, #circuitUpload');
         if (group?.id.endsWith('Div')) group.style.display = 'block';
         if (['energyCost', 'demandCost'].includes(field.id)) {
             field.closest('.chunk').style.display = '';
@@ -85,6 +96,13 @@ export function showProblem(message, target) {
             ? document.querySelector('input[name=circuit]:checked') ?? document.getElementById('wizard')
             : document.getElementById('submitEverything');
     }
+    return field;
+}
+
+// Keep the message out of meter labels, whose text is part of the submitted data.
+export function showProblem(message, target) {
+    clearProblem();
+    const field = reveal(target);
     // The widgets already show their own validation messages. Keep those in
     // place so focusing the invalid field doesn't add a second copy.
     const error = message instanceof Element ? message : document.createElement('p');
@@ -109,97 +127,227 @@ export function showProblem(message, target) {
     error.scrollIntoView({block: 'center'});
 }
 
-export function hasInvalidInput() {
-    const caution = document.querySelector('.caution');
-    if (!caution) return false;
-    const field = caution.closest('tr, .div--modal')?.querySelector('input:not([type=hidden]), select, textarea');
-    showProblem(caution, field ?? caution);
-    return true;
+// Each check supplies a short step hint, a focus target and an explanation for Run.
+// Inactive wizard fields are outside the project forms and are never posted for an upload.
+function issue(label, target, message = label + '.') {
+    return {label, target, message};
 }
 
-const projectNamePattern = /^[a-z0-9-]+$/;
+function inputProblem(root) {
+    const caution = [...root.querySelectorAll('.caution')].find(node =>
+        !node.closest('#circuitCreator') || document.getElementById('wizard').checked);
+    if (!caution) return;
+    const field = caution.closest('tr, .div--modal')?.querySelector('input:not([type=hidden]), select, textarea');
+    const label = field?.labels?.[0]?.firstChild?.textContent.trim();
+    return issue(label ? 'Check ' + label : 'Check inputs', field ?? caution, caution);
+}
+
+function report(problem) {
+    if (problem) showProblem(problem.message, problem.target);
+    return !problem;
+}
+
+export function hasInvalidInput(root = document) {
+    return !report(inputProblem(root));
+}
+
+function nameProblem() {
+    const name = document.getElementById('MODEL_DIR');
+    if (!/^[a-z0-9-]+$/.test(name.value)) {
+        return issue('Enter a project name', name, 'Enter a project name using lowercase letters, digits and hyphens.');
+    }
+}
 
 export function validProjectName() {
-    const field = document.getElementById('MODEL_DIR');
-    if (projectNamePattern.test(field.value)) return true;
-    showProblem('Enter a project name using lowercase letters, digits and hyphens.', field);
-    return false;
+    return report(nameProblem());
 }
 
-export function validateProject(parser) {
-    clearProblem();
-    if (!validProjectName() || hasInvalidInput()) return false;
+function locationProblem() {
+    for (const [id, limit] of [['latitude', 90], ['longitude', 180]]) {
+        const field = document.getElementById(id);
+        const value = field.value.trim();
+        if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > limit) {
+            return issue('Enter site ' + id, field, 'Enter a ' + id + ' between -' + limit + ' and ' + limit + ' degrees.');
+        }
+    }
+}
+
+export function validateWizardLocation() {
+    return report(locationProblem());
+}
+
+function profileProblem(parser) {
     const file = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
-    if (!file?.value) {
-        showProblem('Choose a CSV with 8,760 hours of load data.', '[name=LOAD_CSV]');
-        return false;
-    }
-    if (file.type === 'file' && !parser.getLoads()) {
-        showProblem('Wait for the load profile to finish loading or choose the file again.', file);
-        return false;
-    }
-    if (document.getElementById('urdbResponseSwitch').value === 'true' && !document.getElementById('urdbResponse').value.trim()) {
-        showProblem('Paste the custom URDB rate or select No to use energy and demand charges.', '#urdbResponse');
-        return false;
-    }
+    if (!file?.value) return issue('Choose the hourly load CSV', file, 'Choose a CSV with 8,760 hours of load data.');
     const growth = document.getElementById('LOAD_GROWTH_SPECIFIC');
+    const loads = parser.getLoads();
+    if ((file.type === 'file' || growth?.value.trim()) && !loads) {
+        return issue('Check the load CSV', file, 'Wait for the load profile to finish loading or choose the file again.');
+    }
+    if (window.circuitVersion && loads) {
+        const {missing} = meterMatches(loads, window.loadsList);
+        if (missing.length) {
+            return issue('Match the load CSV to the circuit', file, 'Supply hourly readings for every circuit load, including ' + missing[0] + '.');
+        }
+    }
     if (growth?.value.trim()) {
         let rates;
         try {
             rates = JSON.parse(growth.value);
             if (!rates || Array.isArray(rates) || typeof rates !== 'object') throw Error();
         } catch {
-            showProblem('Enter a JSON object for specific load growth.', growth);
-            return false;
+            return issue('Check load growth', growth, 'Enter a JSON object for specific load growth.');
         }
-        if (!parser.getLoads()) {
-            showProblem('Wait for the load profile to finish loading or choose the file again.', '[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
-            return false;
-        }
-        const meters = new Set(parser.getLoads().map(load => load.getProperty('name')));
+        const meters = new Set(loads.map(load => load.getProperty('name')));
         const missing = Object.keys(rates).find(meter => !meters.has(meter));
         if (missing !== undefined) {
-            showProblem('No meter named "' + missing + '" in the load profile. Check specific load growth.', growth);
-            return false;
+            return issue('Check load growth', growth, 'No meter named "' + missing + '" in the load profile. Check specific load growth.');
         }
     }
-    return true;
+    const extra = document.querySelector('[name=ADDITIONAL_LOADSHAPE]')?.value ||
+        document.querySelector('[name=ADDITIONAL_LOADSHAPE_NAME]:checked');
+    if (extra && !document.getElementById('additionalLoadshapeMeterSelect').value) {
+        return issue('Select the additional profile’s meter', '#additionalLoadshapeMeterSelect');
+    }
 }
 
-// Keep the step summaries out of the read-only Inputs report. Use the actual
-// preview and validation state so a changed circuit also clears its ready flag.
+function circuitProblem() {
+    if (window.circuitVersion && window.filename) return;
+    if (document.getElementById('wizard').checked) {
+        const location = locationProblem();
+        if (location) return location;
+        if (!window.circuitModel.getElements(element => element.getProperty('type') === 'load').length) {
+            const meter = document.querySelector('#circuitUserControlsView select[aria-label=Meter]');
+            return issue('Add loads to the circuit', meter ?? '#circuitUserControlsView select');
+        }
+        return issue('Submit the circuit', '#submit-circuit');
+    }
+    if (!document.getElementById('upload').checked) return issue('Choose a circuit source', '#wizard');
+    if (!document.querySelector('[name=BASE_DSS_NAME]')?.value) {
+        return issue('Choose a DSS or ZIP file', '[name=BASE_DSS_NAME]');
+    }
+    return issue('Upload the circuit', '#upload-file-btn');
+}
+
+function equipmentProblem() {
+    const fuel = document.getElementById('fuelAvailable');
+    if (fuel?.validity.customError) {
+        return issue('Check the fuel limit', fuel, fuel.validationMessage);
+    }
+    if (document.getElementById('urdbResponseSwitch').value === 'true' && !document.getElementById('urdbResponse').value.trim()) {
+        return issue('Enter the custom rate', '#urdbResponse', 'Paste the custom URDB rate or select No to use energy and demand charges.');
+    }
+}
+
+function backupProblem(critical) {
+    if (!window.circuitVersion) return issue('Needs a circuit', '#step1-heading');
+    if (!critical.length) return issue('Choose critical loads', '#criticalLoadsSelect input', 'Select at least one critical load.');
+    if (document.getElementById('outageLocationSelect').value === 'other lines' &&
+        !document.getElementById('FAULTED_LINES').value.split(',').some(name => name.trim())) {
+        return issue('Enter faulted lines', '#FAULTED_LINES', 'Enter a line name or choose None to skip the control test.');
+    }
+}
+
+function partitionProblem(critical) {
+    if (!critical.length) return issue('Needs critical loads', '#step2-heading');
+    if (document.getElementById('oldPartitionDiv')?.offsetParent) return;
+    const method = document.getElementById('partitionMethod').value;
+    if (!method) return issue('Choose a partitioning method', '#partitionMethod');
+    if (method === 'manual' || method === 'loadGrouping') {
+        const quantity = Number(document.getElementById('mgQuantity').value);
+        const manual = document.getElementById('manualPartitioningContainer');
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > window.loadsList.length) {
+            return issue('Enter the number of microgrids', '#mgQuantity');
+        }
+        if (manual.style.display === 'none' || quantity !== Number(manual.dataset.quantity)) {
+            return issue('Press Go to create groups', '#makeManuallyPartitioningContainerButton');
+        }
+        const assignments = window.loadAssignmentState;
+        if (method === 'manual') {
+            const coverage = manualCoverage(critical, assignments);
+            if (coverage.missing.length) {
+                return issue('Assign all critical loads', '.multiSelectToggle',
+                    'Assign every critical load to a microgrid, including ' + coverage.missing[0] + '.');
+            }
+        }
+        if (new Set(Object.values(assignments).filter(Boolean)).size !== quantity) {
+            return issue('Assign loads to each microgrid', '.multiSelectToggle');
+        }
+        const names = new Set();
+        for (const input of document.querySelectorAll('#partitioningTextInput input[id$="Name"]')) {
+            const name = input.value.trim() || input.dataset.mgId;
+            if (names.has(name)) return issue('Use unique microgrid names', input, 'Another microgrid already uses the name ' + name + '.');
+            names.add(name);
+        }
+        return;
+    }
+    if (!document.getElementById('partitionCount').value) {
+        return issue('Choose a microgrid count', '#partitionCount');
+    }
+    if (!window.previewedMicrogrids) {
+        return issue('Preview required', '#previewPartitionsButton', 'Preview the partitions before running.');
+    }
+}
+
+export function projectChecks(parser) {
+    const critical = getTickedCriticalLoads();
+    const checks = [
+        nameProblem() || profileProblem(parser) || circuitProblem(),
+        backupProblem(critical),
+        partitionProblem(critical) || (document.getElementById('partitionOverrideReview') && issue('Review unapplied overrides', '#discardPartitionOverrides')),
+        equipmentProblem(),
+        null
+    ];
+    // Never let a collapsed section hide a validation problem.
+    for (const section of document.querySelectorAll('main [data-step]')) {
+        const index = Number(section.dataset.step) - 1;
+        checks[index] = inputProblem(section) || checks[index];
+    }
+    return checks;
+}
+
+export function validateProject(parser) {
+    clearProblem();
+    return report(projectChecks(parser).find(Boolean));
+}
+
+// Keep the same checks on the step headings, beside Run and at submission time.
 export function watchSteps() {
-    const notes = [...document.querySelectorAll('main h3')].map(heading => {
+    const notes = [1, 2, 3, 4, 5].map(step => {
         const note = document.createElement('small');
         note.className = 'step-status';
-        note.style.fontWeight = 'normal';
-        note.style.marginLeft = '0.8em';
+        const heading = document.getElementById('step' + step + '-heading');
         heading.append(' ', note);
         return note;
     });
+    const next = document.getElementById('project-next');
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'next-action';
+    action.addEventListener('click', () => {
+        const problem = projectChecks(window.csvLoadParser).find(Boolean);
+        if (!problem) return;
+        const field = reveal(problem.target);
+        field.focus({preventScroll: true});
+        field.scrollIntoView({block: 'center'});
+    });
     function update() {
-        const loadFile = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
-        const hasLoad = loadFile?.value && (loadFile.type !== 'file' || window.csvLoadParser.getLoads());
-        const circuit = !!window.circuitVersion;
-        const counts = document.querySelectorAll('#criticalLoadsSelect input:checked').length;
-        const preview = document.getElementById('oldPartitionDiv')?.offsetParent || window.previewedMicrogrids;
-        const manual = document.getElementById('manualPartitioningContainer');
-        const assigned = manual.offsetParent && Number(manual.dataset.quantity) === Number(document.getElementById('mgQuantity').value)
-            && new Set(Object.values(window.loadAssignmentState).filter(Boolean)).size === Number(manual.dataset.quantity);
-        const labels = [
-            document.querySelector('#modelInfoForm .caution') ? 'Check inputs' : hasLoad && projectNamePattern.test(document.getElementById('MODEL_DIR').value) ? 'Ready' : '',
-            circuit ? (counts ? 'Ready' : 'Choose critical loads') : '',
-            circuit && counts && (preview || assigned) ? 'Ready' : '',
-            document.querySelector('#techParamForm > div:not(#reoptParametersMVC) .caution') ? 'Check inputs' : 'Ready',
-            document.querySelector('#reoptParametersMVC .caution') ? 'Check inputs' : ''
-        ];
+        const checks = projectChecks(window.csvLoadParser);
+        const first = checks.findIndex(Boolean);
         notes.forEach((note, index) => {
-            const value = labels[index];
+            const value = checks[index]?.label ?? (index === 4 && first !== -1 ? 'Review inputs' : 'Ready');
             if (note.textContent !== value) {
-                note.style.color = value === 'Ready' ? 'seagreen' : '#8a4500';
                 note.textContent = value;
+                note.classList.toggle('ready', value === 'Ready');
             }
         });
+        if (first === -1) {
+            if (next.textContent !== 'Ready to run') next.textContent = 'Ready to run';
+        } else {
+            const label = 'Step ' + (first + 1) + ' · ' + checks[first].label;
+            if (action.textContent !== label) action.textContent = label;
+            if (!action.isConnected) next.replaceChildren(action);
+        }
     }
     // Select All can dispatch hundreds of changes. Read layout once per frame.
     let frame;
@@ -208,15 +356,14 @@ export function watchSteps() {
     };
     document.addEventListener('input', refresh);
     document.addEventListener('change', refresh);
+    document.addEventListener('partitionschanged', refresh);
     document.addEventListener('input', clearProblem);
     document.addEventListener('click', event => {
         if (event.target.closest('button')) clearProblem();
         refresh();
     }, true);
     const observer = new MutationObserver(refresh);
-    for (const id of ['critLoads', 'partitionPreviewerContainer', 'modelInfoForm', 'techParamForm']) {
-        observer.observe(document.getElementById(id), {subtree: true, childList: true, attributes: true, attributeFilter: ['class']});
-    }
+    observer.observe(document.querySelector('main'), {subtree: true, childList: true, attributes: true, attributeFilter: ['class']});
     refresh();
 }
 

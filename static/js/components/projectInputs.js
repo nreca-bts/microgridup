@@ -1,6 +1,6 @@
 import { REoptParametersModel, REoptIntParameter, REoptFloatParameter, REoptStringParameter, REoptJsonObjectParameter } from './reoptParameters/model.js';
 import { REoptParametersController } from './reoptParameters/controller.js';
-import { REoptParametersView, REoptInputView } from './reoptParameters/view.js';
+import { REoptParametersView, REoptInputView, convertPercentInputs } from './reoptParameters/view.js';
 import { slideUp, slideDown, slideLeft, slideRight, toggleDivVisibility } from './fieldTransitions.js';
 
 // A saved file starts as a read-only filename. Removing it restores the same
@@ -21,6 +21,9 @@ export function toggleRemoveButton(chunk) {
     picker.type = 'file';
     picker.classList.add('file-input');
     picker.name = file.name;
+    picker.id = file.name;
+    const label = chunk.querySelector('label');
+    if (label) label.htmlFor = picker.id;
     picker.accept = file.name === 'BASE_DSS_NAME' ? '.dss,.zip' : '.csv';
     file.replaceWith(picker);
     if (file.name === 'BASE_DSS_NAME') document.getElementById('upload-file-btn').hidden = false;
@@ -43,7 +46,9 @@ function limitTextareaCharacters() {
 export function initializeProjectInputs(in_data) {
     initializeOverrides();
     initializeValidation(in_data);
+    document.getElementById('techParamForm').addEventListener('formdata', event => convertPercentInputs(event.formData));
     initializeRateSwitch();
+    document.getElementById('characterCount').textContent = document.getElementById('DESCRIPTION').value.length + ' / 140';
     document.getElementById('DESCRIPTION').addEventListener('input', limitTextareaCharacters);
     // Enable technology toggling.
     for (const id of ['solar', 'battery', 'fossil', 'wind']) {
@@ -183,15 +188,17 @@ function initializeValidation(in_data) {
         ['singlePhaseRelayCost', in_data.singlePhaseRelayCost],
         ['threePhaseRelayCost', in_data.threePhaseRelayCost],
         ['QSTS_STEPS', in_data.QSTS_STEPS],
-        ['latitude', in_data.WIZARD_LOCATION?.latitude ?? 39.7817],
-        ['longitude', in_data.WIZARD_LOCATION?.longitude ?? -89.6501],
-        ['MODEL_DIR', in_data.MODEL_DIR],
+        ['latitude', in_data.WIZARD_LOCATION?.latitude ?? null],
+        ['longitude', in_data.WIZARD_LOCATION?.longitude ?? null],
+        ['MODEL_DIR', in_data.MODEL_DIR || null],
         // - Projects saved before load growth was persisted in allInputData.json lack these two keys, so I need default values
         ['LOAD_GROWTH_PERCENT', in_data.LOAD_GROWTH_PERCENT ?? 0],
         ['LOAD_GROWTH_SPECIFIC', Object.keys(in_data.LOAD_GROWTH_SPECIFIC ?? {}).length === 0 ? '' : JSON.stringify(in_data.LOAD_GROWTH_SPECIFIC)])
     for (const [key, value] of parameters) {
         const reoptParameter = validationMg.reoptParameters.find(parameter => parameter.alias === key);
-        reoptParameter.value = value;
+        if (value !== null) {
+            reoptParameter.value = key === 'fuelAvailable' ? in_data.SITE_FUEL_GAL ?? value : value;
+        }
         const reoptInputView = new REoptInputView(reoptValidationController, `validationMg:${reoptParameter.parameterName}`);
         const replacementDiv = document.getElementById(reoptParameter.alias);
         replacementDiv.replaceWith(reoptInputView.modal.divElement);
@@ -209,6 +216,7 @@ function initializeRateSwitch() {
     // - Use the "animate" argument to not show an animation on page load
     function applyUrdbResponseSwitch(animate) {
         const useCustomJson = urdbResponseSwitch.value === 'true';
+        if (useCustomJson && document.getElementById('rate-options')) document.getElementById('rate-options').open = true;
         const shownChunks = useCustomJson ? [urdbResponseChunk] : blendedRateChunks;
         const hiddenChunks = useCustomJson ? blendedRateChunks : [urdbResponseChunk];
         for (const chunk of hiddenChunks) {

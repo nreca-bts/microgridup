@@ -1,7 +1,106 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { captureSettings, restoreSettings, wizardProperties } from '../../static/js/components/projectDraft.js';
-import { fetchProject, runDestination } from '../../static/js/components/projectForm.js';
+import { fetchProject, projectChecks, runDestination } from '../../static/js/components/projectForm.js';
+
+describe('Next step and run checks', () => {
+    function study(t) {
+        const fields = {
+            MODEL_DIR: {value: 'hospital'},
+            wizard: {checked: false},
+            upload: {checked: true},
+            partitionMethod: {value: 'branch'},
+            partitionCount: {value: '1'},
+            outageLocationSelect: {value: ''},
+            urdbResponseSwitch: {value: 'false'},
+            urdbResponse: {value: ''},
+            mgQuantity: {value: '1'},
+            manualPartitioningContainer: {style: {}, dataset: {quantity: '1'}}
+        };
+        const csv = {value: 'meters.csv', type: 'file'};
+        const names = ['clinic', 'lab'];
+        const selected = names.map(loadId => ({dataset: {loadId}}));
+        const columns = ['CLINIC', 'lab', 'extra'];
+        const parser = {getLoads: () => columns.map(name => ({getProperty: () => name}))};
+        globalThis.document = {
+            getElementById: id => fields[id] ?? null,
+            querySelector: selector => selector.startsWith('[name=LOAD_CSV]') ? csv : null,
+            querySelectorAll: selector => selector === '#criticalLoadsSelect input:checked' ? selected : []
+        };
+        globalThis.window = {
+            filename: 'base.dss', circuitVersion: 'v1', loadsList: names, previewedMicrogrids: {mg0: {}},
+            loadAssignmentState: {clinic: 'mg0', lab: null}
+        };
+        t.after(() => { delete globalThis.document; delete globalThis.window; });
+        return {fields, csv, selected, columns, next: () => projectChecks(parser).find(Boolean)};
+    }
+
+    it('requires a project name and CSV before directing a new wizard user to site coordinates', t => {
+        const {fields, csv, next} = study(t);
+        window.circuitVersion = null;
+        fields.MODEL_DIR.value = csv.value = '';
+        fields.wizard.checked = true;
+        fields.latitude = {value: ''};
+        fields.longitude = {value: '181'};
+        assert.equal(next().target, fields.MODEL_DIR);
+        fields.MODEL_DIR.value = 'test';
+        assert.equal(next().target, csv);
+        csv.value = 'meters.csv';
+        assert.equal(next().target, fields.latitude);
+        fields.latitude.value = '0';
+        assert.equal(next().target, fields.longitude);
+        fields.longitude.value = '-180';
+        window.circuitModel = {getElements: () => [{}]};
+        assert.equal(next().target, '#submit-circuit');
+    });
+
+    it('allows extra CSV columns and case differences but flags missing circuit loads', t => {
+        const {columns, csv, next} = study(t);
+        assert.equal(next(), undefined);
+        columns.splice(1, 1);
+        assert.equal(next().target, csv);
+        assert.match(next().message, /lab/);
+    });
+
+    it('requires all critical loads for Manual but allows downstream inference for Load Grouping', t => {
+        const {fields, next} = study(t);
+        window.previewedMicrogrids = null;
+        fields.partitionMethod.value = 'manual';
+        assert.equal(next().target, '.multiSelectToggle');
+        assert.match(next().message, /lab/);
+        fields.partitionMethod.value = 'loadGrouping';
+        assert.equal(next(), undefined);
+        fields.partitionMethod.value = 'manual';
+        window.loadAssignmentState.lab = 'mg0';
+        assert.equal(next(), undefined);
+        fields.mgQuantity.value = '2';
+        assert.equal(next().target, '#makeManuallyPartitioningContainerButton');
+        fields.manualPartitioningContainer.dataset.quantity = '2';
+        assert.equal(next().target, '.multiSelectToggle');
+    });
+
+    it('needs a current preview for automatic partitioning and identifies unapplied overrides', t => {
+        const {fields, next} = study(t);
+        window.previewedMicrogrids = null;
+        assert.equal(next().target, '#previewPartitionsButton');
+        fields.oldPartitionDiv = {offsetParent: {}};
+        assert.equal(next(), undefined);
+        fields.partitionOverrideReview = {};
+        assert.equal(next().target, '#discardPartitionOverrides');
+    });
+
+    it('reports the fuel limit validation message and requires a custom rate only while enabled', t => {
+        const {fields, next} = study(t);
+        fields.fuelAvailable = {validity: {customError: true}, validationMessage: 'Fuel exceeds limit'};
+        assert.equal(next().target, fields.fuelAvailable);
+        assert.equal(next().message, 'Fuel exceeds limit');
+        fields.fuelAvailable.validity.customError = false;
+        fields.urdbResponseSwitch.value = 'true';
+        assert.equal(next().target, '#urdbResponse');
+        fields.urdbResponseSwitch.value = 'false';
+        assert.equal(next(), undefined);
+    });
+});
 
 describe('Project draft', () => {
     it('round trips typed and unchecked values through validation without file fields', () => {

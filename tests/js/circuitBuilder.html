@@ -13,7 +13,7 @@
     <output id="status">Running circuit builder tests…</output>
     <script type="module">
         import {
-            CircuitElement, CircuitModel, CircuitController, CircuitTableView, CsvLoadParser
+            CircuitElement, CircuitModel, CircuitController, CircuitTableView, CircuitUserControlsView, CsvLoadParser
         } from '../../static/js/components/circuitBuilder/circuitBuilder.js';
 
         function check(condition, message) {
@@ -72,6 +72,35 @@
             document.body.append(table.modal.divElement);
             check(document.querySelectorAll('#circuitTableView button.delete').length === 6,
                 'Unexpected number of elements rendered');
+
+            const controls = new CircuitUserControlsView(new CircuitController(model), parser);
+            model.addObserver(controls);
+            document.body.append(controls.modal.divElement);
+            const select = label => document.querySelector(`[aria-label="${label}"]`);
+            check(select('Element type').value === 'load', 'Start by adding loads to the feeder');
+            check(select('Feeder').value === 'element.main', 'Single feeder should be selected');
+            select('Meter').value = '*';
+            controls.modal.divElement.querySelector('button').click();
+            check(model.getElements().length === 8, 'Bulk add did not connect both meters');
+            check(select('Meter').options.length === 1, 'Assigned meters still offered');
+            const clinic = model.getElement('element.clinic');
+            check(clinic.getProperty('pf') === 0.95, 'Unexpected power factor');
+            check(clinic.getProperty('singlePhaseLoadCount') === 0 && clinic.getProperty('threePhaseLoadCount') === 1,
+                'Each new meter should initially represent one three-phase service');
+            const peak = select('clinic Peak load (kW)');
+            check(peak.readOnly && peak.value === '3', 'Meter peak must come from the CSV');
+            check(peak.closest('tr').textContent.includes('26,280 kWh'), 'Missing annual energy summary');
+            const pf = select('clinic Power factor (lagging)');
+            pf.value = '1.1';
+            pf.dispatchEvent(new Event('change'));
+            check(pf.closest('tr').querySelector('.caution'), 'Invalid power factor accepted');
+            pf.value = '.8';
+            pf.dispatchEvent(new Event('change'));
+            check(!pf.closest('tr').querySelector('.caution') && Number(clinic.getProperty('pf')) === .8,
+                'Did not keep the edited power factor');
+            check(parser.getLoads()[1].getProperty('pf') === .95, 'Edited the source CSV meter');
+            select('Remove load clinic').click();
+            check(select('Meter').value === 'clinic', 'Removed meter should be available again');
         }
 
         const status = document.querySelector('#status');

@@ -1,9 +1,9 @@
 // Keep unsaved form settings in this tab only. Never serialize source files,
 // meter histories, server paths, partition previews or submission credentials.
 function fields() {
-    return [...document.querySelectorAll('#modelInfoForm [id], #techParamForm [id], #latitude, #longitude, .uploadLocation')]
+    return [...document.querySelectorAll('#modelInfoForm [id], #backupForm [id], #techParamForm [id], #latitude, #longitude, .uploadLocation')]
         .filter(field => field.matches('input, select, textarea') && !field.readOnly && field.type !== 'file'
-            && !field.closest('#reoptParametersMVC') && !['FAULTED_LINES', 'outageLocationSelect', 'additionalLoadshapeMeterSelect'].includes(field.id));
+            && !field.closest('#reoptParametersMVC, #tank-fields') && !['FAULTED_LINES', 'outageLocationSelect', 'additionalLoadshapeMeterSelect'].includes(field.id));
 }
 
 export function captureSettings(controls) {
@@ -64,7 +64,7 @@ export function watchDraft(revision) {
             return;
         }
         const selected = [...document.querySelectorAll('#criticalLoadsSelect input:checked')].map(box => box.closest('label').textContent);
-        const draft = {revision, settings, wizard, selected, circuit: window.circuitVersion, lines: document.getElementById('FAULTED_LINES').value};
+        const draft = {percentFields: true, revision, settings, wizard, selected, circuit: window.circuitVersion, lines: document.getElementById('FAULTED_LINES').value};
         try { sessionStorage.setItem(key, JSON.stringify(draft)); } catch { discard(); }
     };
     // pagehide runs synchronously on a normal refresh, including before a text
@@ -78,7 +78,7 @@ export function watchDraft(revision) {
         }
     } catch { /* Storage unavailable or a stale draft. */ }
     discard();
-    if (draft?.settings && draft.revision === revision) {
+    if (draft?.settings && draft.percentFields && draft.revision === revision) {
         restoreSettings(fields(), draft.settings);
         if (!window.onEditFlow && Array.isArray(draft.wizard)) {
             // A partial draft can have a missing parent or an obsolete type.

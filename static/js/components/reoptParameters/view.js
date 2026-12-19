@@ -3,6 +3,34 @@ import { REoptIntParameter, REoptFloatParameter, REoptBooleanParameter, REoptJso
 import { REoptParametersController } from './controller.js';
 import { Modal, getTrashCanSvg, getCirclePlusSvg } from '../modal.js';
 
+// The model, saved studies and optimizer always use fractions. The editor and
+// its drafts show percentages. Load growth already uses percent throughout.
+const percentFields = [
+    'discountRate', 'omCostEscalator', 'solarItcPercent', 'windItcPercent',
+    'batteryItcPercent', 'minGenLoading', 'batterySocMinFraction'
+];
+const percent = new Intl.NumberFormat('en-US', {
+    style: 'percent', useGrouping: false, maximumSignificantDigits: 21
+});
+
+export function displayPercent(fraction) {
+    return fraction == null ? '' : percent.format(fraction).replace('%', '');
+}
+
+// Move the decimal before converting to a number, so e.g. 29% round-trips
+// as 0.29 without floating-point artifacts in the form or override JSON.
+function readPercent(value) {
+    const text = value.trim();
+    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text) || Number(text) > 100) return null;
+    return Number(text + 'e-2');
+}
+
+export function convertPercentInputs(formData) {
+    for (const alias of percentFields) {
+        if (formData.has(alias)) formData.set(alias, readPercent(formData.get(alias)) ?? '');
+    }
+}
+
 class REoptInputView {
 
     modal;
@@ -95,11 +123,12 @@ class REoptParametersView {
         modal.divElement.id = 'reoptParametersModal';
         const microgridDropdownInstructions = document.createElement('p');
         microgridDropdownInstructions.style.fontWeight = 'bold';
-        microgridDropdownInstructions.textContent = 'Select microgrid to override parameters for:';
+        microgridDropdownInstructions.textContent = 'Choose a microgrid to change its assumptions.';
         modal.divElement.append(microgridDropdownInstructions);
         const microgridSelect = document.createElement('select');
+        microgridSelect.setAttribute('aria-label', 'Microgrid for overrides');
         const option = document.createElement('option');
-        option.label = '<Select Microgrid>';
+        option.label = 'Select microgrid';
         option.value = '<Select Microgrid>';
         microgridSelect.add(option);
         for (const name of Object.keys(this.#controller.model.reoptParametersInstances)) {
@@ -117,7 +146,7 @@ class REoptParametersView {
             if (microgridName !== '<Select Microgrid>') {
                 const tableInstructions = document.createElement('p');
                 tableInstructions.style.fontWeight = 'bold';
-                tableInstructions.textContent = `Set parameters for microgrid "${microgridName}":`;
+                tableInstructions.textContent = `Overrides for ${microgridName}`;
                 const table = new REoptParametersTable(microgridName, that.#controller);
                 tableDiv.replaceChildren(tableInstructions, table.modal.divElement);
             } else {
@@ -178,6 +207,7 @@ class REoptParametersTable {
         modal.divElement.id = 'parameterTableModal'
         modal.insertTBodyRow([this.#getPlusButton(), 'Parameter', 'Value'], 'append');
         for (const parameter of this.controller.model.getReoptParametersInstance(this.#observableId).reoptParameters) {
+            if (parameter.alias === 'fuelAvailable' && document.getElementById('tank-fields')) continue;
             if (parameter.isSet()) {
                 this.#insertParameterRow(modal, `${this.#observableId}:${parameter.parameterName}`);
             }
@@ -237,6 +267,8 @@ class REoptParametersTable {
      */
     #getPlusButton() {
         const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-label', 'Add an override');
         button.append(getCirclePlusSvg());
         button.addEventListener('click', (e) => {
             if (!document.body.contains(this.#parameterSelect)) {
@@ -244,6 +276,7 @@ class REoptParametersTable {
                 this.modal.insertTBodyRow([this.#getUnsetParameterButton(''), newParameterSelect], 'append');
                 this.#parameterSelect = newParameterSelect;
             }
+            this.#parameterSelect.focus();
             e.preventDefault();
         });
         return button;
@@ -255,11 +288,15 @@ class REoptParametersTable {
     #getParameterSelect() {
         const select = document.createElement('select');
         const option = document.createElement('option');
-        option.label = '<Select Parameter>';
+        select.setAttribute('aria-label', 'Parameter to override');
+        option.label = 'Select parameter';
+        option.disabled = true;
+        option.selected = true;
         option.value = '<Select Parameter>';
         select.add(option);
         for (const parameter of this.controller.model.getReoptParametersInstance(this.#observableId).reoptParameters) {
             const existingRows = [...this.modal.divElement.querySelectorAll('span[data-reopt-parameter-parameter-name]')].map(span => span.dataset.reoptParameterParameterName);
+            if (parameter.alias === 'fuelAvailable' && document.getElementById('tank-fields')) continue;
             if (!existingRows.includes(parameter.parameterName)) {
                 const option = document.createElement('option');
                 option.label = parameter.displayName;
@@ -270,12 +307,13 @@ class REoptParametersTable {
         const that = this;
         select.addEventListener('change', function() {
             const parameterName = this[this.selectedIndex].value;
-            that.#insertParameterRow(that.modal, `${that.#observableId}:${parameterName}`);
+            const field = that.#insertParameterRow(that.modal, `${that.#observableId}:${parameterName}`);
             let parentElement = this.parentElement;
             while (!(parentElement instanceof HTMLTableRowElement)) {
                 parentElement = parentElement.parentElement;
             }
             parentElement.remove();
+            field.focus();
         });
         return select;
     }
@@ -284,11 +322,13 @@ class REoptParametersTable {
      * @param {string} id - a string of the form "<microgrid name>:<REopt parameter namespace>:<REopt parameter name>"
      * @returns {HTMLButtonElement} a button that can be clicked on to remove a property from a microgrid
      */
-    #getUnsetParameterButton(id) {
+    #getUnsetParameterButton(id, label = '') {
         if (typeof id !== 'string') {
             throw TypeError('The "id" argument must be typeof "string".');
         }
         const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-label', id ? `Remove ${label} override` : 'Cancel adding an override');
         button.classList.add('delete');
         button.appendChild(getTrashCanSvg());
         const that = this;
@@ -309,7 +349,7 @@ class REoptParametersTable {
     /**
      * @param {Modal} modal - the modal that I'm setting up. It's not the same as this.#modal
      * @param {string} id - a string of the form "<microgrid name>:<REopt parameter namespace>:<REopt parameter name>"
-     * @returns {undefined}
+     * @returns {HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement}
      */
     #insertParameterRow(modal, id) {
         if (typeof id !== 'string') {
@@ -322,7 +362,9 @@ class REoptParametersTable {
         span.dataset.reoptParameterParameterName = reoptParameter.parameterName;
         const errorDiv = document.createElement('div');
         const input = getInput.bind(this)(id, errorDiv);
-        modal.insertTBodyRow([this.#getUnsetParameterButton(id), span, input, errorDiv], 'append');
+        input.setAttribute('aria-label', `${microgridName} ${reoptParameter.displayName}`);
+        modal.insertTBodyRow([this.#getUnsetParameterButton(id, reoptParameter.displayName), span, input, errorDiv], 'append');
+        return input;
     }
 }
 
@@ -342,10 +384,11 @@ function getInput(id, errorElement=null) {
     const [microgridName, parameterNamespace, name] = id.split(':');
     const reoptParameter = this.controller.model.getReoptParametersInstance(microgridName).getReoptParameter(`${parameterNamespace}:${name}`);
     const that = this;
-    let oldValue = reoptParameter.value;
+    const oldValue = reoptParameter.value;
     if (reoptParameter instanceof REoptBooleanParameter) {
-        // - We use checkboxes instead of yes/no selects for selecting microgrid technologies
-        if (name === 'mgu_enabled') {
+        // Only project checkboxes need a named hidden field for an unchecked value.
+        // Use unnamed Yes/No selects in overrides. They only submit through the model.
+        if (name === 'mgu_enabled' && errorElement === null) {
             const input = document.createElement('input');
             input.type = 'checkbox';
             input.value = 'true';
@@ -367,8 +410,6 @@ function getInput(id, errorElement=null) {
                 } else {
                     that.controller.setParameterValue(id, false);
                     that.modal.divElement.prepend(hiddenInput);
-                    // - What about an overridden parameter that is overridden, then unchecked, then deleted? Doesn't matter. There is no form
-                    //   submission for the parameter override widget
                 }
             });
             return input;
@@ -443,11 +484,16 @@ function getInput(id, errorElement=null) {
             input.cols = 30;
             input.placeholder = reoptParameter.placeholder;
         }
-        input.value = oldValue;
+        const asPercent = percentFields.includes(reoptParameter.alias);
+        if (asPercent) input.inputMode = 'decimal';
+        input.value = asPercent ? displayPercent(oldValue) : oldValue;
         input.addEventListener('change', function() {
             try {
                 let value = this.value.trim();
-                if (reoptParameter instanceof REoptIntParameter || reoptParameter instanceof REoptFloatParameter) {
+                if (asPercent) {
+                    value = readPercent(value);
+                    if (value === null) throw Error('Enter a percentage from 0 to 100.');
+                } else if (reoptParameter instanceof REoptIntParameter || reoptParameter instanceof REoptFloatParameter) {
                     if (isNaN(parseFloat(value)) || isNaN(Number(value))) {
                         throw Error(`"${reoptParameter.displayName}" must be a number.`);
                     } else {
@@ -455,7 +501,6 @@ function getInput(id, errorElement=null) {
                     }
                 }
                 that.controller.setParameterValue(id, value);
-                oldValue = reoptParameter.value;
                 if (errorElement === null) {
                     that.modal.setBanner('', ['hidden']);
                 } else {
@@ -464,7 +509,6 @@ function getInput(id, errorElement=null) {
                 }
             } catch (e) {
                 // - Keep the bad value in the input
-                //this.value = oldValue;
                 // - Make the error message shorter
                 const message = e.message.replace(/"[^"]*"/, 'Value') + ' Please change the value.';
                 if (errorElement === null) {

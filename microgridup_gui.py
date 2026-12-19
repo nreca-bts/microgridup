@@ -1,3 +1,4 @@
+import calendar
 import json, multiprocessing, os, platform, shutil, datetime, time, markdown, re, traceback
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +17,7 @@ from microgridup_gen_mgs import partition_omd, form_microgrids, form_mg_groups, 
 import microgridup_validation
 import microgridup_progress as progress
 import microgridup
+from microgridup_hosting_cap import service_requirements
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB
@@ -611,8 +613,12 @@ def delete(project):
 
 @app.route('/new')
 def new_gui():
-	with open(f'{microgridup.MGU_DIR}/static/lehigh_3mg_inputs.json') as default_in_file:
-		default_in = json.load(default_in_file)
+	root = Path(app.static_folder)
+	default_in = json.loads((root / 'project_defaults.json').read_text())
+	# Our load files have exactly 8,760 hours. The user can supply the actual study year.
+	year = datetime.date.today().year - 1
+	default_in['REOPT_INPUTS']['year'] = year - int(calendar.isleap(year))
+	default_in['TEST_CRITICAL_LOADS'] = json.loads((root / 'lehigh_3mg_inputs.json').read_text())['CRITICAL_LOADS']
 	return render_template('template_new.html', in_data=default_in, iframe_mode=False, editing=False)
 
 @app.get('/test-files/<filename>')
@@ -726,7 +732,7 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			dssString += f'new object=line.{obName} phases=3 bus1={ob["parent"]}_bus.1.2.3 bus2={obName}_end.1.2.3 length=1.333 units=kft\n'
 			busList.append(f'{obName}_end')
 		elif obType == 'load':
-			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} kw={ob["kw"]} kvar=660 \n'
+			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} kw={ob["kw"]} {_wizard_load_power(ob)} \n'
 		elif obType in ('solar', 'wind'):
 			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
 		elif obType == 'battery':
@@ -764,10 +770,25 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 	loads = getLoads(dssFilePath)
 	if not test_run:
 		return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(dssFilePath),
-			filename=dssFilePath, circuit_version=_circuit_version(dssFilePath))
+			filename=dssFilePath, circuit_version=_circuit_version(dssFilePath), services=service_requirements(dssFilePath, elements))
 	else:
 		print(f'Test run of wizard_to_dss() for {model_dir} complete.')
 		return dssFilePath
+
+def _wizard_load_power(load):
+	"""Use the chosen lagging power factor. Legacy wizard loads specified 660 kvar implicitly."""
+	if 'pf' in load:
+		pf = microgridup_validation._input_number(load['pf'])
+		if not 0 < pf <= 1 or 'kvar' in load:
+			raise ValueError(f'Load "{load["name"]}" needs a power factor greater than 0 and no more than 1, without a separate kvar value.')
+		return f'pf={pf}'
+	if 'kvar' not in load:
+		return 'kvar=660'
+	kvar = microgridup_validation._input_number(load['kvar'])
+	if not 0 <= kvar < float('inf'):
+		raise ValueError(f'Load "{load["name"]}" needs a finite nonnegative reactive power in kvar.')
+	return f'kvar={kvar}'
+
 
 def _wizard_voltages(elements):
 	"""Resolve three-phase line-to-line ratings without relying on insertion order."""
@@ -847,6 +868,7 @@ def uploadDss():
 		microgridup_validation.raise_for_loads_without_source(circuit)
 		microgridup_validation.raise_for_more_than_one_source_feeding_loads(circuit, '')
 		outage_locations = microgridup_validation.get_suggested_outage_locations(str(clean_path))
+		services = service_requirements(str(clean_path))
 		notes = microgridup.read_import_notes(log_path)
 		# - Every check passed. The original upload, importWarning.txt and the latitude and longitude of the form go beside the staged circuit,
 		#   where they replace those of an earlier upload, and the clean copy goes last
@@ -858,7 +880,8 @@ def uploadDss():
 		if center is not None:
 			Path(location).write_text(json.dumps({'latitude': center[0], 'longitude': center[1]}))
 		os.replace(clean_path, dss_path)
-	return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path), import_notes=notes)
+	return jsonify(loads=loads, outage_locations=outage_locations, filename=dss_path, circuit_version=_circuit_version(dss_path),
+		import_notes=notes, services=services)
 
 
 # - The file types that the upload accepts, a circuit file or a zip of a circuit's files with its master file
@@ -1004,11 +1027,12 @@ def _copy_upload_files(directory, dss_path):
 @app.route('/getLoadsFromExistingFile', methods=['POST'])
 def getLoadsFromExistingFile():
 	request_json = request.get_json()
-	model_dir = request_json['MODEL_DIR']
-	path = str(_editor_directory(model_dir) / 'circuit.dss')
+	project = _editor_directory(request_json['MODEL_DIR'])
+	path = str(project / 'circuit.dss')
 	loads = getLoads(path)
 	critical = {name.casefold() for name in request_json.get('CRITICAL_LOADS', [])}
-	return jsonify(loads=loads, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
+	services = service_requirements(path, _saved_inputs(project).get('jsCircuitModel', ()))
+	return jsonify(loads=loads, services=services, outage_locations=microgridup_validation.get_suggested_outage_locations(path),
 		critical_loads=[load for load in loads if load.casefold() in critical], circuit_version=_circuit_version(path))
 
 
@@ -1531,6 +1555,13 @@ def run():
 			raise ValueError(f'Unknown microgrid "{mg_name}" in parameter overrides. Check the current partitions.')
 		data['MICROGRIDS'][mg_name]['parameter_overrides'] = mg_parameter_overrides
 	# - Check the rest of the inputs now, so a problem shows as an alert on the form instead of a crashed project
+	# Older forms and saved studies specify gallons per microgrid.
+	scope = data.pop('fuelScope', 'island')
+	if scope == 'site':
+		data['SITE_FUEL_GAL'] = data['REOPT_INPUTS']['fuelAvailable']
+		data['REOPT_INPUTS']['fuelAvailable'] = microgridup_validation.site_fuel_share(data)
+	elif scope != 'island':
+		raise ValueError('Choose a whole-site or per-microgrid fuel limit.')
 	microgridup_validation.raise_for_invalid_run_inputs(data)
 	# - Remove form keys that are not needed past this point
 	del data['MG_DEF_METHOD']

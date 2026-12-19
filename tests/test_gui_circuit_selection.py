@@ -70,6 +70,23 @@ class CircuitSelectionTests(unittest.TestCase):
 		self.assertEqual(reopened['loads'], uploaded['loads'])
 		self.assertEqual(reopened['critical_loads'], uploaded['loads'])
 		self.assertEqual(reopened['circuit_version'], uploaded['circuit_version'])
+		self.assertEqual(reopened['services'], uploaded['services'])
+		self.assertEqual(uploaded['services']['counts']['clinic'], [0, 1])
+
+	def test_wizard_service_costs_use_saved_counts_instead_of_three_phase_dss_defaults(self):
+		objects = [
+			dict(type='substation', name='north', basekv=12.47),
+			dict(type='feeder', name='main', parent='north'),
+			dict(type='load', name='Clinic', parent='main', kw=100, singlePhaseLoadCount=12, threePhaseLoadCount=2)]
+		response = self.client.post('/wizard_to_dss', data=dict(MODEL_DIR='west', onEditFlow='true',
+			latitude='42', longitude='-71', json=json.dumps(objects)))
+		self.assertEqual(response.status_code, 200, response.data)
+		services = response.get_json()['services']
+		self.assertEqual(services, {'design': 100000, 'controls': 100000, 'switch': 50000, 'counts': {'clinic': [12, 2]}})
+		(self.project / 'allInputData.json').write_text(json.dumps({'jsCircuitModel': json.dumps(list(map(json.dumps, objects)))}))
+		shutil.copyfile(response.get_json()['filename'], self.project / 'circuit.dss')
+		saved = self.client.post('/getLoadsFromExistingFile', json={'MODEL_DIR': 'west'})
+		self.assertEqual(saved.get_json()['services'], services)
 
 	def test_no_selectable_load_preserves_previous_upload(self):
 		self.upload(CIRCUIT)

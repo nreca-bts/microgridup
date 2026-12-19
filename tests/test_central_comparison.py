@@ -140,6 +140,19 @@ class ComparisonTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, 'Exported Power Cost'):
 			design.microgridup_validation.raise_for_invalid_rates(settings, islands)
 
+	@patch.object(design, '_microgrid_design_output')
+	@patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
+	def test_pooled_design_uses_allocated_tanks_once(self, *_):
+		self.data['SITE_FUEL_GAL'] = 12000
+		self.data['REOPT_INPUTS']['fuelAvailable'] = 3500
+		self.data['MICROGRIDS']['mg0']['parameter_overrides']['reopt_inputs']['fuelAvailable'] = 1500
+		self.assertTrue(self.compare())
+		design.create_economic_microgrid(microgridup.get_immutable_dict(self.data), self.logger, False)
+		for name in ('mgCentral', 'mgEconomic'):
+			inputs = json.loads(Path('reopt_' + name, 'allInputData.json').read_text())
+			self.assertEqual(inputs['fuelAvailable'], 12000)
+		self.assertEqual(self.data['REOPT_INPUTS']['fuelAvailable'], 3500)
+
 	def test_pooled_design_uses_island_meters_assets_and_settings(self):
 		# A failed run can leave the directory without usable results.
 		Path('reopt_mgCentral').mkdir()
