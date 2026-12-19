@@ -127,8 +127,13 @@ export function validProjectName() {
 export function validateProject(parser) {
     clearProblem();
     if (!validProjectName() || hasInvalidInput()) return false;
-    if (!document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]')?.value) {
+    const file = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
+    if (!file?.value) {
         showProblem('Choose a CSV with 8,760 hours of load data.', '[name=LOAD_CSV]');
+        return false;
+    }
+    if (file.type === 'file' && !parser.getLoads()) {
+        showProblem('Wait for the load profile to finish loading or choose the file again.', file);
         return false;
     }
     if (document.getElementById('urdbResponseSwitch').value === 'true' && !document.getElementById('urdbResponse').value.trim()) {
@@ -171,7 +176,8 @@ export function watchSteps() {
         return note;
     });
     function update() {
-        const hasLoad = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]')?.value;
+        const loadFile = document.querySelector('[name=LOAD_CSV], [name=LOAD_CSV_NAME]');
+        const hasLoad = loadFile?.value && (loadFile.type !== 'file' || window.csvLoadParser.getLoads());
         const circuit = !!window.circuitVersion;
         const counts = document.querySelectorAll('#criticalLoadsSelect input:checked').length;
         const preview = document.getElementById('oldPartitionDiv')?.offsetParent || window.previewedMicrogrids;

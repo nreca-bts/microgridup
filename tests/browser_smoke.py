@@ -51,12 +51,36 @@ def wizard(page):
 	page.get_by_role('button', name='Add Element').click()
 	page.get_by_role('button', name='Submit circuit').click()
 	expect(page.locator('#criticalLoadsSelect')).to_contain_text('634a_data_center')
-	print('Wizard submitted a CSV meter on the sample feeder.')
+	# A replacement meter file can change a wizard load's read-only peak
+	# and invalidate the old DSS. The new model must survive a source toggle.
+	file = page.locator('[name=LOAD_CSV]')
+	file.set_input_files(dict(name='meter.csv', mimeType='text/csv', buffer=b'634A_data_center\n' + 8760 * b'145\n'))
+	peak = page.locator('#circuitTableView [data-meter="element.634a_data_center"][data-property="kw"]')
+	expect(peak).to_have_value('145')
+	expect(page.locator('#criticalLoadsSelect')).to_have_count(0)
+	page.locator('#upload').check()
+	expect(page.locator('#circuitTableView [data-meter]')).to_have_count(0)
+	page.locator('#wizard').check()
+	expect(peak).to_have_value('145')
+	page.get_by_role('button', name='Submit circuit').click()
+	expect(page.locator('#criticalLoadsSelect')).to_contain_text('634a_data_center')
+	print('Wizard kept its meter and refreshed the peak after CSV replacement.')
 
 
 def upload_partition_cancel(page):
 	new_project(page, 'uploaded')
 	page.locator('#upload').check()
+	# Clearing an invalid replacement must also remove its validation banner.
+	options = page.locator('#additionalLoadshapeMeterSelect option')
+	expect(options).not_to_have_count(1)
+	file = page.locator('[name=LOAD_CSV]')
+	file.set_input_files(dict(name='short.csv', mimeType='text/csv', buffer=b'clinic\n1\n'))
+	expect(page.locator('#csvLoadParserView .caution')).to_be_visible()
+	expect(options).to_have_count(1)
+	page.locator('#csvLoadParserView .remove-btn').click()
+	expect(page.locator('#csvLoadParserView .caution')).to_have_count(0)
+	file.set_input_files(FIXTURES / 'lehigh_load.csv')
+	expect(options).not_to_have_count(1)
 	page.locator('[name=BASE_DSS_NAME]').set_input_files(FIXTURES / 'lehigh_base_phased.dss')
 	page.locator('#upload-file-btn').click()
 	page.locator('#outageLocationSelect').select_option(label='650632')
@@ -98,6 +122,17 @@ def duplicate_edit_results(page):
 	frame = page.frame_locator('section[data-content=Overview] iframe')
 	expect(frame.get_by_text('Overview of Microgrid Results')).to_be_visible()
 	expect(frame.locator('.plotly-graph-div .main-svg').first).to_be_visible()
+	# A desktop-width SVG clips the rightmost islands on Letter/A4. Printing
+	# should shrink it without permanently changing the interactive report.
+	widths = frame.locator('.plotly-graph-div').first.evaluate("""chart => {
+		const width = () => chart.querySelector('.main-svg').getBoundingClientRect().width;
+		const screen = width();
+		window.dispatchEvent(new Event('beforeprint'));
+		const paper = width();
+		window.dispatchEvent(new Event('afterprint'));
+		return [screen, paper, width()];
+	}""")
+	assert 0 < widths[1] <= 688 < widths[0] == widths[2], widths
 	page.get_by_role('button', name='Reports').click()
 	page.get_by_role('button', name='Inputs').click()
 	expect(page.frame_locator('section[data-content=Inputs] iframe').locator('[name=MODEL_DIR]')).to_have_value('copy')

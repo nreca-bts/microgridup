@@ -15,7 +15,7 @@ class CurrentReportTests(unittest.TestCase):
 	def test_chart_axes_preserve_island_ids_and_portfolio_labels(self):
 		names = ['2020-01', '2020-02', '2020-04', '2022-01', 'Summary']
 		stats = defaultdict(lambda: [1, 2, 3, 4, 10], {'Microgrid Name': names})
-		with patch.object(mgu, '_capital_breakdown', side_effect=lambda name, cap: {'PV': cap}), \
+		with patch.object(mgu, '_capital_breakdown', side_effect=lambda name, cap: {'Solar PV': cap, 'Battery Energy': 1}), \
 				patch.object(mgu.go.Figure, 'to_html', autospec=True, return_value='') as render:
 			mgu.summary_charts(stats)
 		self.assertEqual(render.call_count, 5)
@@ -27,6 +27,13 @@ class CurrentReportTests(unittest.TestCase):
 		self.assertEqual(storage.layout.yaxis.ticksuffix, ' kWh')
 		self.assertEqual([bar.name for bar in storage.data], ['Existing Storage (kWh)', 'New Storage (kWh)'])
 		self.assertEqual(list(storage.data[1].y), stats['New Battery Energy Storage (kWh)'])
+		# Colors must agree even when some kinds of equipment are absent.
+		capital = figures['Capital Costs Before Tax Incentives']
+		self.assertTrue(capital.data[0].marker.color)
+		self.assertEqual(capital.data[0].marker.color, mix.data[1].marker.color)
+		self.assertEqual(capital.data[1].marker.color, storage.data[1].marker.color)
+		self.assertNotEqual(mix.data[0].marker.color, mix.data[1].marker.color)
+		self.assertEqual(mix.layout.yaxis.exponentformat, 'none')
 		for call in render.call_args_list:
 			figure = call.args[0]
 			self.assertEqual(figure.layout.xaxis.type, 'category')
