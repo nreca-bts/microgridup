@@ -53,7 +53,7 @@ python3 -m pip install playwright==1.55.0
 python3 -m tests.browser_smoke
 ```
 
-Set `CHROME_BIN` if the browser executable is outside `PATH`. No browser download, external server or Julia installation is required. The test uses temporary project and upload directories. It duplicates the saved Lehigh study, opens the Overview chart and Inputs report, changes the description in Edit and reloads the draft. It adds a CSV meter in the wizard, uploads a DSS circuit, checks the meter assignments and preview for three islands, starts a run and cancels it through the progress page.
+Set `CHROME_BIN` if the browser executable is outside `PATH`. No browser download, external server or Julia installation is required. The test uses temporary project and upload directories. It duplicates the saved Lehigh study, opens the Overview chart and Inputs report, changes the description in Edit and reloads the draft. It checks editor startup with a stale module, a failed request and a broken draft. It builds a new circuit from a synthetic year of data, loads the paired Lehigh test files and checks a separate three-island DSS upload. The manual and uploaded cases both start a run and cancel it through the progress page.
 
 The test blocks external browser requests. It checks the generated preview data but skips Leaflet and external map tiles. The run pauses at the first hosting capacity calculation so cancellation exercises the real worker without running the solvers.
 

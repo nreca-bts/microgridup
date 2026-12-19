@@ -41,6 +41,51 @@ def new_project(page, name):
 	page.locator('input[name=LOAD_CSV]').set_input_files(FIXTURES / 'lehigh_load.csv')
 
 
+def editor_startup(page):
+	# A browser with a pre-deployment module cached at its original URL
+	# cannot import fetchProject, including through the wizard's relative import.
+	page.route('**/static/js/components/projectForm.js', lambda route: route.fulfill(
+		content_type='text/javascript', body='export const stale = true;'))
+	# One failed request should offer a recovery action before data entry.
+	page.route('**/static/js/components/projectForm.js?*', lambda route: route.abort(), times=1)
+	page.goto('/new')
+	expect(page.locator('#submitEverything')).to_be_disabled()
+	expect(page.locator('#project-starting')).to_contain_text('Project controls failed to load')
+	page.get_by_role('button', name='Reload controls').click()
+	expect(page.locator('#submitEverything')).to_be_enabled()
+	expect(page.locator('#project-starting')).to_have_count(0)
+	# Recovery is optional. A partial saved wizard must not break a fresh run.
+	page.evaluate("""() => window.addEventListener('pagehide', () => {
+		sessionStorage.setItem('microgridup:draft:/new', JSON.stringify({
+			settings: {}, wizard: [{type:'load', name:'clinic', namespace:'element', parent:'element.missing'}]
+		}));
+	})""")
+	page.reload()
+	expect(page.get_by_role('alert')).to_contain_text('Could not restore')
+	expect(page.locator('#project-starting')).to_have_count(0)
+	expect(page.locator('#submitEverything')).to_be_enabled()
+	page.locator('#submitEverything').click()
+	expect(page.locator('#project-error')).to_contain_text('CSV')
+
+
+def test_files(page):
+	page.goto('/new')
+	with page.expect_response('**/previewPartitions', timeout=30000) as preview:
+		page.get_by_role('button', name='Load Lehigh test files').click()
+	assert set(preview.value.json()['MICROGRIDS']) == {'mg0'}
+	expect(page.locator('#previewIframe')).to_be_visible()
+	assert page.locator('[name=MODEL_DIR]').input_value().startswith('lehigh-test-')
+	for field, name in [('LOAD_CSV', 'lehigh_load.csv'), ('BASE_DSS_NAME', 'lehigh_base_phased.dss')]:
+		assert page.locator(f'[name={field}]').evaluate('input => input.files[0].name') == name
+	expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(8)
+	expect(page.locator('#partitionCount')).to_have_value('1')
+	expect(page.locator('#submitEverything')).to_be_enabled()
+	page.once('dialog', lambda dialog: dialog.dismiss())
+	page.locator('#load-test-files').click()
+	expect(page.locator('#previewIframe')).to_be_visible()
+	assert page.url.endswith('/new')
+
+
 def wizard(page):
 	new_project(page, 'wizard')
 	page.locator('#wizard').check()
@@ -65,6 +110,44 @@ def wizard(page):
 	page.get_by_role('button', name='Submit circuit').click()
 	expect(page.locator('#criticalLoadsSelect')).to_contain_text('634a_data_center')
 	print('Wizard kept its meter and refreshed the peak after CSV replacement.')
+
+
+def manual_project(page):
+	# Start without any Lehigh inputs or the default circuit. Add the
+	# source, feeder and three meters using the same controls as the user.
+	page.goto('/new')
+	page.locator('[name=MODEL_DIR]').fill('campus')
+	profile = 'hour,clinic,waterpump,library\n' + ''.join(
+		f'{h + 1},{35 + 22 * (7 <= h % 24 < 20)},37,4\n' for h in range(8760))
+	page.locator('[name=LOAD_CSV]').set_input_files(dict(name='campus.csv', mimeType='text/csv', buffer=profile.encode()))
+	expect(page.locator('#additionalLoadshapeMeterSelect option')).to_have_count(4)
+	page.locator('#wizard').check()
+	page.locator('#circuitTableView button.delete').first.click()
+	controls = page.locator('#circuitUserControlsView')
+	selects = controls.locator('select')
+	for kind, name, parent in [('substation', 'campus', None), ('feeder', 'main', 'campus'),
+			('load', 'clinic', 'main'), ('load', 'waterpump', 'main'), ('load', 'library', 'main')]:
+		selects.first.select_option(kind)
+		if kind == 'load':
+			selects.nth(1).select_option(name)
+		else:
+			controls.locator('input').last.fill(name)
+		if parent:
+			selects.last.select_option('element.' + parent)
+		page.get_by_role('button', name='Add Element').click()
+	page.get_by_role('button', name='Submit circuit').click()
+	page.locator('#outageLocationSelect').select_option('main')
+	for meter in ('clinic', 'waterpump'):
+		page.locator('#criticalLoadsSelect label').filter(has_text=meter).locator('input').check()
+	page.locator('#partitionMethod').select_option('bottomUp')
+	page.locator('#partitionCount').select_option('1')
+	with page.expect_response('**/previewPartitions') as response:
+		page.locator('#previewPartitionsButton').click()
+	island = response.value.json()['MICROGRIDS']['mg0']
+	assert set(island['loads']) == {'clinic', 'waterpump', 'library'}
+	assert island['switch'] == 'main'
+	start_and_cancel(page, 'campus')
+	print('Built and started a wizard project from a new 8,760-hour CSV.')
 
 
 def upload_partition_cancel(page):
@@ -100,12 +183,17 @@ def upload_partition_cancel(page):
 	assert '634a_data_center' in preview.value.text()
 	expect(page.locator('#previewIframe')).to_be_visible()
 	print('DSS upload and three-island preview succeeded.')
+	start_and_cancel(page, 'uploaded')
+
+
+def start_and_cancel(page, name):
+	expect(page.locator('#submitEverything')).to_be_enabled()
 	with page.expect_response('**/run') as response:
 		page.locator('#submitEverything').click()
 	assert response.value.status == 202
-	page.wait_for_url('**/load/uploaded')
+	page.wait_for_url('**/load/' + name)
 	page.once('dialog', lambda dialog: dialog.accept())
-	with page.expect_response('**/cancel/uploaded') as response:
+	with page.expect_response('**/cancel/' + name) as response:
 		page.locator('#cancel-run').click()
 	assert response.value.status == 202
 	expect(page.locator('#header-text')).to_contain_text('was cancelled', timeout=12000)
@@ -148,6 +236,7 @@ def duplicate_edit_results(page):
 	expect(page.frame_locator('section[data-content=Inputs] iframe').locator('[name=MODEL_DIR]')).to_have_value('copy')
 	page.get_by_role('link', name='Edit').click()
 	page.wait_for_url('**/edit/copy')
+	expect(page.locator('#load-test-files')).to_have_count(0)
 	expect(page.locator('[name=MODEL_DIR]')).to_have_value('copy')
 	expect(page.locator('#criticalLoadsSelect input:checked').first).to_be_visible()
 	expect(page.locator('#oldPartitionPreview')).to_be_visible()
@@ -163,7 +252,7 @@ def smoke(base):
 		raise RuntimeError('Install Chrome or set CHROME_BIN.')
 	with sync_playwright() as playwright:
 		browser = playwright.chromium.launch(executable_path=chrome, args=['--disable-gpu'])
-		for check in (duplicate_edit_results, wizard, upload_partition_cancel):
+		for check in (editor_startup, manual_project, test_files, duplicate_edit_results, wizard, upload_partition_cancel):
 			page = browser.new_page(base_url=base)
 			page.set_default_timeout(12000)
 			page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())

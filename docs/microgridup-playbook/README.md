@@ -459,8 +459,12 @@ From the Home screen you can:
 
 #### Step 1: Input project information
 
-1.  From the MicrogridUP Home screen, click the empty square with the +
-    character. The MicrogridUP \> New screen opens.
+1.  On the Home screen, click **+ New Project**.
+
+    To try a complete set of inputs, click **Load Lehigh test files**.
+    This fills in a year of load data and the matching OpenDSS circuit,
+    selects the example critical loads and previews one microgrid.
+    Review the inputs and click **Run Project** when ready.
 
 > Many of the fields in a new project have default values, but these can
 > be changed.

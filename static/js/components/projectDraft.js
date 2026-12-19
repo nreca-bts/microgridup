@@ -81,12 +81,17 @@ export function watchDraft(revision) {
     if (draft?.settings && draft.revision === revision) {
         restoreSettings(fields(), draft.settings);
         if (!window.onEditFlow && Array.isArray(draft.wizard)) {
-            document.getElementById('wizard').click();
+            // A partial draft can have a missing parent or an obsolete type.
+            // Validate it before replacing any of the current wizard rows.
             const model = window.circuitModel;
+            const pending = new model.constructor();
+            const elements = draft.wizard.map(properties => new window.CircuitElement(properties));
+            for (const element of elements) pending.addElement(element);
+            document.getElementById('wizard').click();
             for (const station of model.getElements(element => element.getProperty('type') === 'substation')) {
                 model.removeElement(station.fullName);
             }
-            for (const properties of draft.wizard) model.addElement(new window.CircuitElement(properties));
+            for (const element of elements) model.addElement(element);
         }
         // Restore meter selections only for the same circuit, once the server
         // has confirmed its version. Never restore a stale 'submitted' flag.
