@@ -3,13 +3,16 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/static/microgridup.css">
         <style type="text/css">
             * {
                 font-family:sans-serif
             }
             .chunk {
                 display: inline-block;
-                background-color: lightgray;
+                background-color: #f0f2f1;
+                overflow-wrap: anywhere;
+                max-width: 95%;
                 padding: 6px;
                 border-radius: 4px;
                 margin: 4px 2px 4px 2px;
@@ -30,7 +33,7 @@
         <div style="margin: 0 4%">
             <table>
                 {% for metric, value in financials.items() %}
-                <tr><th style="text-align: left">{{metric}}</th><td style="text-align: right">{{'{:,.0f}'.format(value)}}</td></tr>
+                <tr><th style="text-align: left">{{metric | e}}</th><td style="text-align: right">{{'{:,.0f}'.format(value)}}</td></tr>
                 {% endfor %}
             </table>
             <p>These estimates account for reuse of installed equipment. They exclude design, controls and
@@ -41,7 +44,7 @@
         <h3>Input Data</h3>
         <div id="holder">
             {% for k,v in allInputData.items() %}
-            <div class="chunk"><em>{{k}}: </em>{{v}}</div>
+            <div class="chunk"><em>{{k | e}}: </em>{{v | e}}</div>
             {% endfor %}
         </div>
     </body>

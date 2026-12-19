@@ -5,73 +5,57 @@
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Overview</title>
         <link rel="stylesheet" href="/static/microgridup.css">
-        <style type="text/css">
-            * {
-                font-family:sans-serif
-            }
-            .over_block {
-                break-inside: avoid-column;
-                width:100%;
-            }
-            #grid {
-                column-width: 700px; /*make it whatever you want the min column size, max size will be around 2x this number.*/
-                margin-right: 12px; /*lets the right hand side breathe, make it about 3% of the column-width*/
-            }
-            h3 {
-                margin-bottom: 11px;
-            }
-            pre {
-                width: 95%;
-                white-space: pre-wrap;
-                margin-top: 0px;
-            }
-            .chunk {
-                display: inline-block;
-                background-color: lightgray;
-                padding: 6px;
-                border-radius: 4px;
-                margin: 4px 2px 4px 2px;
-            }
-        </style>
     </head>
     <body>
-        {% if warnings and warnings != 'None' %}
-        <section aria-label="Design warnings">
-            <h3>Design warnings</h3>
-            <pre>{{ warnings | e }}</pre>
+        <div class="generated">
+            <span>Report generated {{ (now | string).split('.')[0] | e }}</span>
+            <button type="button" onclick="window.print()">Print overview</button>
+        </div>
+        {% if service and not control_completed %}
+        <section class="notes critical" aria-label="Electrical verification">
+            <strong>Electrical performance unverified.</strong> There is no completed electrical control simulation for this run.
+            See the Control tab for details.
+        </section>
+        {% endif %}
+        {% if warnings and warnings | trim not in ('', 'None') %}
+        {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list %}
+        <section class="notes" aria-label="Design warnings">
+            <h3>Design warnings ({{ messages | length }})</h3>
+            <ul tabindex="0">{% for message in messages %}<li>{{ message | e }}</li>{% endfor %}</ul>
         </section>
         {% endif %}
         {% if service %}
-        <div class="tableDiv">
+        <section>
             <h3>Critical load coverage</h3>
             <p>REopt sizes equipment for one outage per island. This replay tests 8,760 hourly starts.
                 The joint count requires every island to meet its own target for the same start hour.
                 {% if central_available %}The mgCentral row is a separate pooled estimate.{% endif %}
-                {% if control_completed %}Check the Control tab for voltage and generator loading during the simulated event.
-                {% else %}<b>There is no completed electrical control simulation for this run.</b>{% endif %}</p>
-            <table>
+                {% if control_completed %}Check the Control tab for voltage and generator loading during the simulated event.{% endif %}</p>
+            <div class="tableDiv" role="region" aria-label="Critical load coverage" tabindex="0">
+            <table class="coverage">
                 <thead><tr><th>Design</th><th>Target (h)</th><th>Starts meeting target</th>
                     <th>Shortest service (h)</th><th>Peak power shortfall (kW)</th>
                     <th>Diesel hours on grid</th><th>Annual diesel (gal)</th></tr></thead>
                 <tbody>
                 {% for row in service %}
-                <tr><td>{{row.name | e}}</td><td>{{row.target}}</td>
-                    <td>{% if row.count is none %}Unavailable{% else %}{{'{:,}'.format(row.count)}} / 8,760
+                <tr{% if row.name == 'All islands together' %} class="total"{% endif %}><td>{{row.name | e}}</td><td>{{row.target | e}}</td>
+                    <td{% if row.count is none or row.count < 8760 %} class="shortfall"{% endif %}>{% if row.count is none %}Unavailable{% else %}{{'{:,}'.format(row.count)}} / 8,760
                         ({{'{:.2%}'.format(row.count / 8760)}}){% endif %}</td>
-                    <td>{{row.minimum if row.minimum is defined and row.minimum is not none else '—'}}</td>
+                    <td>{{'{:,}'.format(row.minimum) if row.minimum is defined and row.minimum is not none else '—'}}</td>
                     <td>{{'{:,.3f}'.format(row.gap) if row.gap is defined else '—'}}</td>
                     <td>{{'{:,}'.format(row.grid_hours) if row.grid_hours is defined else '—'}}</td>
                     <td>{{'{:,.1f}'.format(row.gallons) if row.gallons is defined else '—'}}</td></tr>
                 {% endfor %}
                 </tbody>
             </table>
-            <p>Peak shortfall compares critical demand after solar and wind with generator and battery discharge ratings.
+            </div>
+            <p class="footnote">Peak shortfall compares critical demand after solar and wind with generator and battery discharge ratings.
                 It excludes losses, fuel and state of charge. Small deficits can reflect rounding.
                 Annual fuel includes the sizing outage. Grid-connected hours exclude it.</p>
-        </div>
+        </section>
         {% endif %}
         {{chart_html}}
-        <div class="tableDiv">
+        <section>
             <h3>Overview of Microgrid Results</h3>
             <p>Each island uses its assigned meters. Summary peaks use the combined hourly profiles.
                 The renewable share includes grid and on-site renewables, weighted by annual electricity use.
@@ -87,77 +71,89 @@
             <h3>Generation and storage only</h3>
             <p>Both designs exclude project design, controls and distribution upgrades here.
                 The full island budgets appear in the project results below.</p>
+            <div class="tableDiv" role="region" aria-label="Generation and storage costs" tabindex="0">
             <table>
-                <tr><th>Metric</th><th>Separate islands</th><th>mgCentral</th></tr>
+                <thead><tr><th>Metric</th><th>Separate islands</th><th>mgCentral</th></tr></thead>
                 {% for metric, islands, central in comparison %}
-                <tr><td>{{metric}}</td>
+                <tr><td>{{metric | e}}</td>
                     <td>{{'{:,}'.format(islands) if islands is not none else '—'}}</td>
                     <td>{{'{:,}'.format(central)}}</td></tr>
                 {% endfor %}
             </table>
+            </div>
             {% endif %}
             {% endif %}
             {% if economic_available and economic %}
             <h3>Full site without an outage (mgEconomic)</h3>
             <p>This case uses the project tariff and equipment limits for all meters, including those outside the islands.
                 {% if economic.timed_out %}REopt reached its time limit with a feasible design. A lower-cost design may exist.{% endif %}</p>
+            <div class="tableDiv" role="region" aria-label="Full site economics" tabindex="0">
             <table>
-                <tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr>
+                <thead><tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr></thead>
                 {% for label, baseline, design, savings in economic.rows %}
-                <tr><td>{{label}}</td>
+                <tr><td>{{label | e}}</td>
                     {% for amount in (baseline, design, savings) %}
                     <td>{{'{:,.2f}'.format(amount) if amount is not none else '—'}}</td>
                     {% endfor %}
                 </tr>
                 {% endfor %}
             </table>
+            </div>
             <p>Generation and storage cost ${{'{:,.2f}'.format(economic.capital)}} before incentives and
                 ${{'{:,.2f}'.format(economic.net_capital)}} after incentives.
                 Net present value{% if economic.years %} over {{economic.years}} year{{'s' if economic.years != 1}}{% endif %} is ${{'{:,.2f}'.format(economic.npv)}}.
                 These figures account for equipment reuse and exclude island design, controls and distribution upgrades.</p>
             {% endif %}
             <h3>Island projects including design, controls and distribution upgrades</h3>
-            <table>
-                <thead><tr>{% for k in summary.keys() %}<th>{{k}}</th>{% endfor %}</tr></thead>
-                {% for i in range(summary["Microgrid Name"] | length) %}
+            {# Keep every metric visible in print even with dozens of islands. #}
+            {% for group in range(summary["Microgrid Name"] | length) | batch(5) %}
+            <div class="tableDiv" role="region" aria-label="Island project results" tabindex="0">
+                <table class="metrics">
+                    <thead><tr><th>Microgrid Name</th>
+                        {% for i in group %}<th>{{ summary["Microgrid Name"][i] | e }}</th>{% endfor %}
+                    </tr></thead>
+                    <tbody>
+                    {% for metric, values in summary.items() if metric != "Microgrid Name" %}
                     <tr>
-                        {% for k in summary.keys() %}
-                            {% if summary[k][i] is string %}<td>{{ summary[k][i] }}</td>
-                            {% elif summary[k][i] is not none %}<td>{{ '{:,}'.format(summary[k][i]) }}</td>
+                        <td>{{ metric | e }}</td>
+                        {% for i in group %}
+                            {% if values[i] is string %}<td>{{ values[i] | e }}</td>
+                            {% elif values[i] is not none %}<td>{{ '{:,}'.format(values[i]) }}</td>
                             {% else %}<td>&mdash;</td>
                             {% endif %}
                         {% endfor %}
                     </tr>
-                {% endfor %}
-            </table>
-        </div>
-        <div id="grid">
-            <div class="over_block">
-                <h3>Report Generated</h3>
-                <div class="chunk">{{now}}</div>
-                <!-- <pre>{{now}}</pre> -->
+                    {% endfor %}
+                    </tbody>
+                </table>
             </div>
-            <div class="over_block">
-                <h3>Design, controls and distribution upgrades</h3>
-                <table>
-                    <tr>
+            {% endfor %}
+        </section>
+        {% if add_cost_rows %}
+        <section>
+            <h3>Design, controls and distribution upgrades</h3>
+            <div class="tableDiv" role="region" aria-label="Upgrade costs" tabindex="0">
+                <table class="upgrades">
+                    <thead><tr>
                         <th>Microgrid</th>
                         <th>Location</th>
                         <th>Recommended Upgrade</th>
                         <th>Component Count</th>
                         <th>Cost Estimate ($)</th>
-                    </tr>{% for row in add_cost_rows %}
+                    </tr></thead>
+                    {% for row in add_cost_rows %}
                     <tr>{% for col_value in row %}
-                        {% if col_value is string %}<td>{{ col_value }}</td>
+                        {% if col_value is string %}<td>{{ col_value | e }}</td>
                         {% elif col_value is not none %}<td>{{ '{:,}'.format(col_value) }}</td>
-                        {% else %}<td>{{ col_value }}</td>{% endif %}
+                        {% else %}<td>&mdash;</td>{% endif %}
                     {% endfor %}</tr>{% endfor %}
                 </table>
             </div>
-            <div class="over_block">
-                <h3>Description</h3>
-                <pre>{{inputs.DESCRIPTION}}</pre>
-            </div>
-        </div>
+        </section>
+        {% endif %}
+        {% if inputs.DESCRIPTION %}
+        <h3>Description</h3>
+        <pre>{{ inputs.DESCRIPTION | e }}</pre>
+        {% endif %}
     </body>
 </html>

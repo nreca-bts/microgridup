@@ -10,6 +10,7 @@ import networkx as nx
 import pandas as pd
 from numpy.random import exponential
 import plotly.graph_objects as go
+from microgridup_plot import style_chart
 import microgridup
 import microgridup_validation as validation
 from omf.solvers import opendss
@@ -280,6 +281,7 @@ def main(in_csv, data, in_dss, out_html):
 		font = dict(
 			family="sans-serif",
 			color="black"))
+	style_chart(fig)
 	caidi_groupings_html = fig.to_html(full_html=False, default_height='300px')
 	# - Generate resilience statistics for SAIDI, SAIFI, CAIDI, ASAI, and MAIFI. Compare stats by year and by no microgrids vs. microgrids
 	microgrid_events = pd.concat(categories.values())
@@ -298,13 +300,14 @@ def main(in_csv, data, in_dss, out_html):
 			hovertemplate=['%{x} %{y:.8f}' if column == 'ASAI' else '%{x} %{y:.3f}' for column in df.columns],
 			hoverlabel_namelength=-1)
 		for year in years
-		for kind, name, color in (('raw', 'Without Microgrid', '#fa9563'), ('new', 'Microgrid', '#48cb11'))])
+		for kind, name, color in (('raw', 'Without Microgrid', '#c47736'), ('new', 'Microgrid', '#237344'))])
 	fig.update_layout(
 		title = 'Original and Adjusted Resilience Metrics by Year',
 		legend = legend_spec,
 		font = dict(
 			family="sans-serif",
 			color="black"))
+	style_chart(fig)
 	years_grouping_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='300px')
 	# - Generate outage table
 	# Use the same residual events as the annual statistics, including unprotected meters.
@@ -358,6 +361,7 @@ def main(in_csv, data, in_dss, out_html):
 		font = dict(
 			family="sans-serif",
 			color="black"))
+	style_chart(fig)
 	outage_timeline_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
 	# A single standalone document keeps all three figures usable offline.
 	with open(out_html, 'w', encoding='utf-8') as report:

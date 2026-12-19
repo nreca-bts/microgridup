@@ -18,7 +18,15 @@ class CurrentReportTests(unittest.TestCase):
 		with patch.object(mgu, '_capital_breakdown', side_effect=lambda name, cap: {'PV': cap}), \
 				patch.object(mgu.go.Figure, 'to_html', autospec=True, return_value='') as render:
 			mgu.summary_charts(stats)
-		self.assertEqual(render.call_count, 4)
+		self.assertEqual(render.call_count, 5)
+		figures = {call.args[0].layout.title.text: call.args[0] for call in render.call_args_list}
+		mix = figures['Generation by Technology']
+		self.assertEqual(mix.layout.yaxis.ticksuffix, ' kW')
+		self.assertFalse(any('Storage' in bar.name for bar in mix.data))
+		storage = figures['Battery Energy Capacity']
+		self.assertEqual(storage.layout.yaxis.ticksuffix, ' kWh')
+		self.assertEqual([bar.name for bar in storage.data], ['Existing Storage (kWh)', 'New Storage (kWh)'])
+		self.assertEqual(list(storage.data[1].y), stats['New Battery Energy Storage (kWh)'])
 		for call in render.call_args_list:
 			figure = call.args[0]
 			self.assertEqual(figure.layout.xaxis.type, 'category')

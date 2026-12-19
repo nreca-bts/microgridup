@@ -7,6 +7,7 @@ from types import MappingProxyType
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+from microgridup_plot import style_chart
 import jinja2 as j2
 from omf.solvers.opendss import dssConvert
 from omf import distNetViz, geo
@@ -772,6 +773,7 @@ def _build_cost_breakdown_chart(stats, legend_spec, chart_height):
 		xanchor='left',
 		font={'size': 12}
 	)
+	style_chart(cost_breakdown_fig)
 	return cost_breakdown_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 
 
@@ -809,6 +811,7 @@ def summary_charts(stats):
 			color="black"
 		)
 	)
+	style_chart(gen_load_fig)
 	gen_load_html = gen_load_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Renewable versus fossil chart.
 	gen_mix_fig = go.Figure(
@@ -832,15 +835,6 @@ def summary_charts(stats):
 				x=column_labels,
 				y=stats['New Wind (kW)'],
 			), go.Bar(
-				name='Existing Storage (kWh)',
-				x=column_labels,
-				y=stats['Existing Battery Energy Storage (kWh)'],
-				visible='legendonly'
-			), go.Bar(
-				name='New Storage (kWh)',
-				x=column_labels,
-				y=stats['New Battery Energy Storage (kWh)'],
-			), go.Bar(
 				name='Existing Fossil',
 				x=column_labels,
 				y=stats['Existing Fossil Generation (kW)'],
@@ -854,15 +848,37 @@ def summary_charts(stats):
 	)
 	gen_mix_fig.update_layout(
 		xaxis={'type': 'category'},
-		title = 'Microgrid Generation Mix, Existing and New',
+		title = 'Generation by Technology',
 		legend = legend_spec,
-		yaxis = {'ticksuffix': " kW/kWh"},
+		yaxis = {'ticksuffix': " kW"},
 		font = dict(
 			family="sans-serif",
 			color="black"
 		)
 	)
+	style_chart(gen_mix_fig)
 	gen_mix_html = gen_mix_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
+	# Energy and power need independent scales.
+	storage_fig = go.Figure(data=[
+		go.Bar(
+			name='Existing Storage (kWh)',
+			x=column_labels,
+			y=stats['Existing Battery Energy Storage (kWh)'],
+			visible='legendonly'
+		), go.Bar(
+			name='New Storage (kWh)',
+			x=column_labels,
+			y=stats['New Battery Energy Storage (kWh)'],
+		)
+	])
+	storage_fig.update_layout(
+		xaxis={'type': 'category'},
+		title='Battery Energy Capacity',
+		legend=legend_spec,
+		yaxis={'ticksuffix': ' kWh'}
+	)
+	style_chart(storage_fig)
+	storage_html = storage_fig.to_html(full_html=False, include_plotlyjs=False, default_height=chart_height)
 	# Financial Summary
 	money_summary_fig = go.Figure(
 		data=[
@@ -897,9 +913,10 @@ def summary_charts(stats):
 			color="black"
 		)
 	)
+	style_chart(money_summary_fig)
 	money_summary_html = money_summary_fig.to_html(full_html=False, include_plotlyjs=True, default_height=chart_height)
 	cost_breakdown_html = _build_cost_breakdown_chart(stats, legend_spec, chart_height)
-	all_html = money_summary_html + cost_breakdown_html + gen_load_html + gen_mix_html
+	all_html = money_summary_html + cost_breakdown_html + gen_load_html + gen_mix_html + storage_html
 	return all_html
 
 
