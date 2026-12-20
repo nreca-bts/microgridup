@@ -399,11 +399,13 @@ before deleting the old container.
 
 ## Using MicrogridUP
 
-[Watch the NRECA Research walkthrough of MicrogridUP v2 (5:20)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4)
+[Watch the NRECA Research walkthrough of MicrogridUP v2 (5:20)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf)
 
-Compare one central microgrid with four local islands at the fictional
-Lehigh Air Force Base. Test a 48-hour outage, check voltages and see
-how faults inside the base affect hospital service.
+At the fictional Lehigh Air Force Base, a hospital and nine other
+critical loads need 48 hours of backup power. [Estimate loads or use
+meter readings (0:50)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=50.25), [upload a circuit or use the
+wizard (1:11)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=71), then [compare the central and four-island
+standby projects (4:11)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=251).
 
 [Download the MP4 (62 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) ·
 [English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) ·

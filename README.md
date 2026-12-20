@@ -4,6 +4,10 @@ MicrogridUP is planning software that quickly identifies detailed microgrid inve
 
 ### MicrogridUP video walkthrough (5:20)
 
+Unmute the player to hear the narration, or [open the video directly](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf).
+
+https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf
+
 Can a hospital and nine other critical loads stay online for 48 hours? Follow NRECA Research through a MicrogridUP v2 study of the fictional Lehigh Air Force Base. Start with meter readings or estimate loads from building data. Upload a circuit model or build one with the wizard. Then compare the cost, outage coverage and hospital downtime for one central microgrid and four local islands.
 
 [Download the video (MP4, 62 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) · [English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) · [Chapters](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Chapters.vtt) · [Transcript and study notes](docs/walkthrough/MicrogridUP-Transcript.txt) · [Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
