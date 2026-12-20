@@ -32,18 +32,7 @@ def _render(source, target):
 	inputs.setdefault('ADDITIONAL_LOADSHAPE_CSV', None)
 	inputs.setdefault('OUTAGE_CSV', None)
 	inputs['MODEL_DIR'] = source.name
-	# A previous run may have left obsolete comparison folders. Only restore the
-	# comparisons actually offered by the last published navigation page.
-	report = (source / 'output_final.html').read_text()
-	frames = re.findall(r'<iframe\b[^>]*?\b(?:data-)?src=["\']([^"\']+)["\']', report)
-	folders = {name: f'reopt_{name}' for name in names}
-	central, economic = [
-		name not in names and f'reopt_{name}/cleanMicrogridDesign.html' in frames
-		for name in ('mgCentral', 'mgEconomic')]
-	if central:
-		folders['mgCentral'] = 'reopt_mgCentral'
-	if economic:
-		folders['mgEconomic'] = 'reopt_mgEconomic'
+	folders, central, economic = report_folders(source, names)
 	control = source / 'output_control.html'
 	completed = bool(inputs.get('FAULTED_LINES') and control.is_file() and
 		'timezcontrol_inrush_plot.html' in control.read_text())
@@ -67,6 +56,27 @@ def _render(source, target):
 	mgu._write_reports(inputs, stats, upgrades, folders, central, economic, completed, logger, refreshed=True)
 	if saved_warnings is not None:
 		warnings.write_bytes(saved_warnings)
+
+
+def report_folders(source, names):
+	"""Name the REopt folders whose design pages a published report shows, and whether it offers each comparison.
+
+	These are the folders of the islands in names and of the central and economic comparisons that the report's navigation page embeds.
+	Return the folders by name, then whether the central and the economic comparisons are offered.
+	"""
+	# A previous run may have left obsolete comparison folders. Only restore the
+	# comparisons actually offered by the last published navigation page.
+	report = (source / 'output_final.html').read_text()
+	frames = re.findall(r'<iframe\b[^>]*?\b(?:data-)?src=["\']([^"\']+)["\']', report)
+	folders = {name: f'reopt_{name}' for name in names}
+	central, economic = [
+		name not in names and f'reopt_{name}/cleanMicrogridDesign.html' in frames
+		for name in ('mgCentral', 'mgEconomic')]
+	if central:
+		folders['mgCentral'] = 'reopt_mgCentral'
+	if economic:
+		folders['mgEconomic'] = 'reopt_mgEconomic'
+	return folders, central, economic
 
 
 def _worker(source, target, result):
