@@ -4,13 +4,9 @@ MicrogridUP is planning software that quickly identifies detailed microgrid inve
 
 ### MicrogridUP video walkthrough (5:20)
 
-Unmute the player to hear the narration, or [open the video directly](https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630).
+Can a hospital and nine other critical loads stay online for 48 hours? Follow NRECA Research through a MicrogridUP v2 study of the fictional Lehigh Air Force Base. Start with meter readings or estimate loads from building data. Upload a circuit model or build one with the wizard. Then compare the cost, outage coverage and hospital downtime for one central microgrid and four local islands.
 
-https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630
-
-How would you keep a hospital and nine other critical loads running through a 48-hour outage? Follow NRECA Research through the fictional Lehigh Air Force Base example. Build a circuit with the wizard or upload an existing model, then compare the cost and hospital downtime for one central microgrid and four local microgrids.
-
-[Download the video (MP4, 84 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) · [English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) · [Transcript and study notes](docs/walkthrough/MicrogridUP-Transcript.txt) · [Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
+[Download the video (MP4, 62 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) · [English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) · [Chapters](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Chapters.vtt) · [Transcript and study notes](docs/walkthrough/MicrogridUP-Transcript.txt) · [Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
 
 ## Installation
 
@@ -49,9 +45,11 @@ The fictional Lehigh Air Force Base uses load and feeder data modeled on public 
 
 ![Lehigh circuit with four color-coded microgrids. Diamonds mark switches and rings mark critical loads.](docs/screenshots/lehigh-partitions.png)
 
-**Overview** compares the four islands with one pooled design for the same ten critical meters. REopt sizes each design for a 48-hour outage around its critical peak. The replay tests an outage starting at every hour of the year. All four islands meet the target together for 6,625 of 8,760 starts (75.63%). The pooled estimate meets it for 8,506 starts (97.10%).
+**Overview** compares the four islands with one pooled design for the same ten critical meters. REopt sizes each design for a 48-hour outage around its critical peak. The replay tests an outage starting at every hour of the year. All four islands meet the target together for 6,625 of 8,760 starts (75.63%). The bundled study gives the pooled estimate 3,000 gallons of diesel. It meets the target for 8,506 starts (97.10%).
 
 ![Lehigh report comparing 48-hour coverage, fuel use, net present value and capital costs after tax incentives.](docs/screenshots/lehigh-overview.png)
+
+To match the video, select **Whole site** under **Limit applies to** in Step 4 and enter **12,000 gallons**. Each island still gets 3,000 gallons. The pooled estimate now gets the full 12,000 gallons and meets the target for 8,562 starts (97.74%).
 
 Check the Control tab for voltage and generator rating violations during the common outage. The pooled mgCentral estimate has no switching or feeder simulation. To study a physical central island, run the single-island example. It also includes the three noncritical residential meters at bus 670 behind the isolation switch. Both bundled Lehigh studies limit diesel generation to outages.
 
