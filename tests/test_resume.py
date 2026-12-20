@@ -92,7 +92,7 @@ class ResumeTests(unittest.TestCase):
 		self.stop_after_three()
 		previous = json.loads(Path('.mgu-stage').read_text())
 		self.assertEqual(previous['islands']['mg3']['status'], 'failed')
-		with resume.stage(Path.cwd(), {'mg3': 360}):
+		with resume.stage(Path.cwd(), self.allowance('mg3', 360)):
 			design.run_reopt(self.data, self.logger, True)
 		self.assertEqual(self.solves, ['reopt_mg3'])
 		self.assertEqual(self.data['REOPT_INPUTS']['maxRuntimeSeconds'], 240)
@@ -109,6 +109,33 @@ class ResumeTests(unittest.TestCase):
 		self.retry()
 		self.assertEqual(self.solves, [])
 		self.assertEqual(len(self.profiles), 1)
+
+	def allowance(self, name, seconds):
+		"""The extra time as the /run route passes it, for the island of the failed attempt with this name."""
+		return {name: dict(seconds=seconds, loads=list(self.data['MICROGRIDS'][name]['loads']))}
+
+	def test_extra_time_follows_the_loads_of_the_island_that_timed_out(self):
+		self.stop_after_three()
+		limits = self.allowance('mg3', 360)
+		islands = self.data['MICROGRIDS']
+		# The retry numbers the islands the other way round, so the old mg3 is now mg0.
+		self.data['MICROGRIDS'] = {'mg0': islands['mg3'], 'mg1': islands['mg1'], 'mg2': islands['mg2'], 'mg3': islands['mg0']}
+		with resume.stage(Path.cwd(), limits):
+			design.run_reopt(self.data, self.logger, True)
+		for name in self.data['MICROGRIDS']:
+			inputs = json.loads(Path(f'reopt_{name}/allInputData.json').read_text())
+			self.assertEqual(int(inputs['maxRuntimeSeconds']), 360 if name == 'mg0' else 240, name)
+		warnings = Path('user_warnings.txt')
+		self.assertNotIn('timed out in the failed attempt', warnings.read_text() if warnings.exists() else '')
+		# The retry leaves the loads of the old mg3 out of every island.
+		self.data['MICROGRIDS'] = {'mg0': islands['mg0'], 'mg1': islands['mg1'], 'mg2': islands['mg2']}
+		with resume.stage(Path.cwd(), limits):
+			design.run_reopt(self.data, self.logger, True)
+		for name in self.data['MICROGRIDS']:
+			inputs = json.loads(Path(f'reopt_{name}/allInputData.json').read_text())
+			self.assertEqual(int(inputs['maxRuntimeSeconds']), 240, name)
+		self.assertIn('mg3 timed out in the failed attempt, but no microgrid of this run has the same loads.',
+			Path('user_warnings.txt').read_text())
 
 	def test_changed_tariff_on_retry_of_first_run_solves_two_islands(self):
 		os.chdir(self.source.parent.parent)
