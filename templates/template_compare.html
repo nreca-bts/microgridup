@@ -135,7 +135,7 @@
             {% endif %}
             {% for study in studies %}
             <details>
-                <summary>{{ study.name }} · Electrical warnings in the saved report ({{ study.electrical | length }})</summary>
+                <summary>{{ study.name }} · Electrical warnings ({{ study.electrical | length }})</summary>
                 {% if study.electrical %}
                 <ul>{% for message in study.electrical %}<li>{{ message }}</li>{% endfor %}</ul>
                 {% else %}
