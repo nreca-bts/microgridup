@@ -101,8 +101,19 @@ class PageCopies(LehighCopies):
 		os.chdir(self.tmp)
 		self.client = gui.app.test_client()
 
+	def staged(self, path):
+		'''
+		Copy a circuit to the staged upload of the project "west", whose path is the "fileName" that the page posts for an uploaded circuit
+
+		:return: the path of the staged circuit
+		:rtype: str
+		'''
+		staged = self.tmp / 'uploads' / 'BASE_DSS_west'
+		shutil.copyfile(path, staged)
+		return str(staged)
+
 	def preview(self, path, method, quantity=0, critical=CRITICAL):
-		return self.client.post('/previewPartitions', json={'modelDir': 'west', 'fileName': str(path), 'critLoads': critical, 'method': method,
+		return self.client.post('/previewPartitions', json={'modelDir': 'west', 'fileName': self.staged(path), 'critLoads': critical, 'method': method,
 			'mgQuantity': quantity})
 
 	def run_microgrids(self, path, method, quantity=0, params='{}', critical=CRITICAL):
@@ -149,7 +160,7 @@ class PreparationTests(PageCopies):
 		path = self.copy([REVERSED_692675], BREAKER_ON_ONE_BUS)
 		before = path.read_text()
 		self.preview(path, 'branch')
-		self.assertEqual(path.read_text(), before)
+		self.assertEqual((self.tmp / 'uploads' / 'BASE_DSS_west').read_text(), before)
 
 
 class CircuitCheckTests(PageCopies):
@@ -310,7 +321,8 @@ class RouteTests(PageCopies):
 class CountRouteTests(PageCopies):
 	'''The route that fills the dropdown of counts of Step 3.'''
 	def counts(self, method, critical=CRITICAL, file_name=None, **extra):
-		return self.client.post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': file_name or str(LEHIGH), 'critLoads': critical,
+		file_name = file_name if file_name == 'circuit.dss' else self.staged(file_name or LEHIGH)
+		return self.client.post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': file_name, 'critLoads': critical,
 			'method': method, **extra})
 
 	def test_the_route_offers_the_counts_of_each_method(self):
@@ -347,7 +359,7 @@ class CountRouteTests(PageCopies):
 class AssignedPreviewTests(PageCopies):
 	'''The preview of Load Grouping and Manual, which posts what the user assigned and typed as Run Project posts it.'''
 	def assigned_preview(self, path, method, params, critical=CRITICAL, **extra):
-		return self.client.post('/previewPartitions', json={'modelDir': 'west', 'fileName': str(path), 'critLoads': critical, 'method': method,
+		return self.client.post('/previewPartitions', json={'modelDir': 'west', 'fileName': self.staged(path), 'critLoads': critical, 'method': method,
 			'mgQuantity': 0, 'partitionParams': json.loads(params), **extra})
 
 	def test_load_grouping_and_manual_preview_the_microgrids_of_their_run(self):
