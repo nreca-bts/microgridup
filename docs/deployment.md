@@ -6,6 +6,8 @@ Both releases use that digest. Desktop promotion and the standard `deploy` optio
 
 ## Versioned releases
 
+See the [v2.1.0 release notes](releases.md) for the latest changes.
+
 Change `VERSION` to an unused tag such as `v2.0.0` in the final PR of a release.
 The first successful main build for that version creates a Git tag at the tested
 commit and gives the verified image the same tag in GHCR. Production deployments
@@ -43,7 +45,9 @@ The original operator can re-run `check` or `deploy` while `main` still points t
 
 ### Verify the editor
 
-The full build checks the release container in Chrome before publishing. The host command checks the service and the HTTPS sign-in challenge. It has no site password.
+The full build checks the release container in Chrome before publishing. During a deployment, the host checks the running container through `/healthcheck` and verifies the HTTPS sign-in challenge. It has no site password.
+
+Starting in v2.1.0, each worker's first health check renders New Project and Help, checks the versioned editor and wizard scripts against their served contents, and reads the sample Lehigh circuit and 8,760-hour CSV. These internal requests never open a saved project or start a study. Workers cache successful checks until restart. If a check fails, the endpoint returns HTTP 503 with the affected path in `failed_check` and tries again on the next request.
 
 After a successful deploy or rollback, open `/static/editor-check.html` on the site in your signed-in browser. This loads New Project, checks the name and CSV fields, opens the circuit builder and verifies that Run Project is enabled. It uses the same scripts and browser cache as a real session. It sends no files, saves no drafts and starts no study.
 

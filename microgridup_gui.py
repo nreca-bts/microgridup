@@ -522,6 +522,11 @@ def compare_projects():
 
 @app.route('/healthcheck')
 def healthcheck():
+	from microgridup_readiness import check_image, NotReady
+	try:
+		check_image(app)
+	except NotReady as error:
+		return jsonify(status='unavailable', failed_check=str(error), **build_info()), 503
 	return jsonify(status="running", **build_info())
 
 @app.route('/rfile/<project>/<filename>')
