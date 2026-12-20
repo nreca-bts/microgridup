@@ -399,15 +399,19 @@ before deleting the old container.
 
 ## Using MicrogridUP
 
-[Watch the NRECA Research walkthrough (5:20)](https://github.com/user-attachments/assets/8511c335-49cc-4ac5-b080-cf594ebf5630)
-or [download the MP4 (84 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4)
-and [get the Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
-to follow along. The example compares one central microgrid with four local
-microgrids for a 48-hour outage. See the
-[transcript and study assumptions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt)
-for the standby generator settings used in the video.
-[English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) and
-[chapter times](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Chapters.vtt) are available separately.
+[Watch the NRECA Research walkthrough of MicrogridUP v2 (5:20)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf)
+
+At the fictional Lehigh Air Force Base, a hospital and nine other
+critical loads need 48 hours of backup power. [Estimate loads or use
+meter readings (0:50)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=50.25), [upload a circuit or use the
+wizard (1:11)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=71), then [compare the central and four-island
+standby projects (4:11)](https://github.com/user-attachments/assets/97c6a8ac-c330-49ff-8ef7-28e3a0306caf#t=251).
+
+[Download the MP4 (62 MB)](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.mp4) ·
+[English captions](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP.vtt) ·
+[Chapter times](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Chapters.vtt) ·
+[Transcript and study notes](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt) ·
+[Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
 
 ### General Guidance/Tips
 
@@ -499,13 +503,16 @@ in this browser profile. Anyone using that profile can open it. Choose
 to restore its critical loads and layout, then preview before running.
 **Delete draft** removes the local copy and leaves the form unchanged.
 
-The walkthrough video uses ten critical loads and compares two manual
-layouts. To reproduce that study, follow the settings in the
-[transcript](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/MicrogridUP-Transcript.txt).
-The video shows the circuit controls in Step 2. They are now in Step 1.
-For the video's standby comparison, choose **Each microgrid** and
-10,000 gallons in Step 4. That gives the four-island design four times
-the fuel inventory of the single-island design.
+To follow the video, duplicate `lehigh4mgs` on the Home screen and
+choose **Edit** on the copy. Keep its ten critical meters and 48-hour
+target. In Step 4, open **Generator fuel**. Under **Limit applies to**,
+choose **Whole site** and enter **12,000 gallons**. Clear any individual
+tank limits. This gives each of the four islands 3,000 gallons and
+the single central island the full 12,000 gallons.
+
+Open `Start-here.txt` in the [Lehigh practice files](https://raw.githubusercontent.com/nreca-bts/microgridup/main/docs/walkthrough/Lehigh-Example.zip)
+for the generator ratings and layout instructions. In **Compare**, use
+central standby as the baseline and four-island standby as the alternative.
 
 #### Step 1. Site and data
 
