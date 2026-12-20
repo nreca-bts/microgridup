@@ -193,7 +193,8 @@ function initializeValidation(in_data) {
             '{"meter1": 10, "meter2": 5}'));
     const reoptValidationController = new REoptParametersController(reoptValidationModel);
     // - Get the actual parameter values from allInputData.json and use them to set the values of the dynamic inputs
-    const parameters = Object.entries(in_data.REOPT_INPUTS);
+    // The template renders the solve mode selector under Simulation settings.
+    const parameters = Object.entries(in_data.REOPT_INPUTS).filter(([key]) => key !== 'solverTolerance');
     parameters.push(
         ['singlePhaseRelayCost', in_data.singlePhaseRelayCost],
         ['threePhaseRelayCost', in_data.threePhaseRelayCost],

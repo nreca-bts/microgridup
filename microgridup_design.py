@@ -324,41 +324,56 @@ def run_reopt(data, logger, invalidate_cache):
 	record_stage('resources')
 	resources = _create_production_factor_series_csv(immutable_data, logger, refresh_profiles, version=version)
 	checkpoints = resume.IslandCheckpoints(retry, version, resources) if version and resources else None
-	# - Run REopt for each microgrid
-	process_argument_lists = []
-	for mg_name in data['MICROGRIDS']:
-		process_argument_lists.append([data, mg_name, checkpoints, invalidate_cache])
-		# - Uncomment to run in single-process mode
-		# _run(immutable_data, mg_name, logger, invalidate_cache)
-	# - Uncomment to run in multiprocessing mode
-	# - Cap the number of simultaneous REopt runs based on available memory if needed
-	max_workers = _get_max_reopt_workers(len(process_argument_lists), logger)
+	# Keep queued islands out of the elapsed time. The coordinator is the
+	# only writer of the progress file, even with spawned workers.
+	jobs = {name: dict(status='queued') for name in data['MICROGRIDS']}
+	limits = resume.retry_limits()
+	max_workers = _get_max_reopt_workers(len(jobs), logger)
+	waiting = iter(jobs)
+	active = {}
+	errors = []
+	unexpected_error = None
+	issues = {}
 	with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
-		total = len(process_argument_lists)
-		record_stage('sizing', finished=0, total=total)
-		futures = {executor.submit(_multiprocessing_run, *args): args[1] for args in process_argument_lists}
-		# - Wait for every run, then stop with each failed microgrid's error. The first unexpected error is chained so its traceback is logged too
-		errors = []
-		unexpected_error = None
-		issues = {}
-		for finished, f in enumerate(concurrent.futures.as_completed(futures), start=1):
-			record_stage('sizing', finished=finished, total=total)
-			mg_name = futures[f]
-			e = f.exception()
-			if e is None:
-				continue
-			if isinstance(e, ReoptRunError):
-				issues[mg_name] = solver_issue(e)
-				errors.append(f'Microgrid "{mg_name}": {e}')
-			elif isinstance(e, concurrent.futures.process.BrokenProcessPool):
-				issues[mg_name] = 'memory'
-				errors.append(f'Microgrid "{mg_name}": the process running its REopt step stopped abruptly, most likely because there wasn\'t enough memory.')
-			else:
-				issues[mg_name] = 'worker'
-				errors.append(f'Microgrid "{mg_name}": {type(e).__name__}: {e}')
-				unexpected_error = unexpected_error or e
+		finished = 0
+		while True:
+			while len(active) < max_workers and (name := next(waiting, None)) is not None:
+				job = jobs[name]
+				if name in limits:
+					job['limit'] = max(limits[name], int(_get_mg_specific_reopt_inputs(immutable_data, name)['maxRuntimeSeconds']))
+				try:
+					active[executor.submit(_multiprocessing_run, data, name, checkpoints, invalidate_cache, job.get('limit'))] = name
+					job.update(status='running', started=time.time())
+				except concurrent.futures.process.BrokenProcessPool:
+					job.update(status='failed')
+					issues[name] = 'memory'
+					errors.append(f'Microgrid "{name}": the REopt worker pool stopped before this job could start.')
+					finished += 1
+			record_stage('sizing', finished=finished, total=len(jobs), islands=jobs, issues=issues)
+			if not active:
+				break
+			done, _ = concurrent.futures.wait(active, return_when=concurrent.futures.FIRST_COMPLETED)
+			for future in done:
+				name = active.pop(future)
+				job = jobs[name]
+				finished += 1
+				job.update(seconds=max(0, int(time.time() - job.pop('started'))))
+				e = future.exception()
+				if e is None:
+					job.update(status='reused' if future.result() else 'complete')
+					continue
+				job.update(status='failed')
+				if isinstance(e, ReoptRunError):
+					issues[name] = solver_issue(e)
+					errors.append(f'Microgrid "{name}": {e}')
+				elif isinstance(e, concurrent.futures.process.BrokenProcessPool):
+					issues[name] = 'memory'
+					errors.append(f'Microgrid "{name}": the process running its REopt step stopped abruptly, most likely because there wasn\'t enough memory.')
+				else:
+					issues[name] = 'worker'
+					errors.append(f'Microgrid "{name}": {type(e).__name__}: {e}')
+					unexpected_error = unexpected_error or e
 		if errors:
-			record_stage('sizing', issues=issues)
 			raise Exception('\n'.join(errors)) from unexpected_error
 
 
@@ -514,16 +529,16 @@ def create_economic_microgrid(data, logger, invalidate_cache):
 	_microgrid_design_output(directory, logger)
 
 
-def _multiprocessing_run(data, mg_name, checkpoints, invalidate_cache):
+def _multiprocessing_run(data, mg_name, checkpoints, invalidate_cache, retry_limit=None):
 	'''
 	This function calls _run() with the expected argument types
 	'''
 	immutable_data = microgridup.get_immutable_dict(data)
 	logger = microgridup.setup_logging('logs.log', mg_name)
-	_run(immutable_data, mg_name, logger, invalidate_cache, checkpoints)
+	return _run(immutable_data, mg_name, logger, invalidate_cache, checkpoints, retry_limit)
 
 
-def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
+def _run(data, mg_name, logger, invalidate_cache, checkpoints=None, retry_limit=None):
 	'''
 	Generate full microgrid design for given microgrid spec dictionary and circuit file (used to gather distribution assets). Generate the microgrid
 	specs for REOpt.
@@ -534,7 +549,7 @@ def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
 	:type mg_name: str
 	:param logger: a logger
 	:type logger: Logger
-	:rtype: None
+	:returns: True when this retry reused a verified checkpoint.
 	'''
 	assert isinstance(data, MappingProxyType)
 	assert 'MICROGRIDS' in data
@@ -546,6 +561,11 @@ def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
 	# Rebuild the requested inputs before checking a cache. Historical island
 	# runs often used the entire feeder's normal load, even for a single meter.
 	mg_specific_reopt_inputs = _get_mg_specific_reopt_inputs(data, mg_name)
+	if retry_limit is not None:
+		# Only this solver request gets extra time. Preserve the settings
+		# used to compare islands and size the pooled design.
+		mg_specific_reopt_inputs['maxRuntimeSeconds'] = retry_limit
+		logger.warning('Retrying %s with a %s second REopt limit.', mg_name, retry_limit)
 	lat, lon = microgridup_hosting_cap.get_microgrid_coordinates(data['MICROGRIDS'][mg_name])
 	existing = microgridup_hosting_cap.get_microgrid_existing_generation_dict(data['MICROGRIDS'][mg_name])
 	with tempfile.TemporaryDirectory(dir='.') as staging:
@@ -560,10 +580,10 @@ def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
 		# Only an explicit retry can bypass the GUI's fresh-run default. Keep
 		# the existing consistency checks and regenerate reports on every hit.
 		reuse = checkpoints is not None and checkpoints.matches(reopt_dirname, inputs)
-		if not _prepare_reopt_run(fresh, reopt_dirname, inputs, invalidate_cache and not reuse, logger):
+		if not _prepare_reopt_run(fresh, reopt_dirname, inputs, invalidate_cache and not reuse, logger, resuming=reuse):
 			if reuse:
 				logger.warning('Resuming %s from the verified solve in the previous attempt.', reopt_dirname)
-			return
+			return reuse
 	# - Run REopt
 	_maybe_inject_wind_speed_fallback(reopt_dirname, lat, lon, logger)
 	# - Keep the prepared inputs, so that a second REopt run can start from them as the first did
@@ -583,11 +603,12 @@ def _run(data, mg_name, logger, invalidate_cache, checkpoints=None):
 	# A moved outage no longer solves the original request.
 	if checkpoints and moved is None:
 		checkpoints.save(reopt_dirname, inputs, logger)
+	return False
 
 
-def _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
+def _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger, *, resuming=False):
 	'''Install refreshed model inputs unless a matching completed solve can be used.'''
-	if not invalidate_cache and _reopt_cache_matches(directory, inputs):
+	if not invalidate_cache and _reopt_cache_matches(directory, inputs, resuming=resuming):
 		logger.info('Using cached REopt results for %s', directory)
 		# Render again so cached designs also show current costs and solver warnings.
 		_microgrid_design_output(directory, logger)
@@ -599,7 +620,7 @@ def _prepare_reopt_run(fresh, directory, inputs, invalidate_cache, logger):
 	return True
 
 
-def _reopt_cache_matches(reopt_dirname, inputs):
+def _reopt_cache_matches(reopt_dirname, inputs, *, resuming=False):
 	'''Require matching inputs and a complete solve of those profiles.'''
 	folder = Path(reopt_dirname)
 	try:
@@ -617,7 +638,10 @@ def _reopt_cache_matches(reopt_dirname, inputs):
 		if cached.get('urdbResponse', '') != inputs.get('urdbResponse', ''):
 			return False
 		# OMF stamps these fields during creation and execution.
-		if any(cached[k] != v for k, v in inputs.items() if k not in ('created', 'runTime', 'urdbResponse')):
+		ignored = {'created', 'runTime', 'urdbResponse'}
+		if resuming:
+			ignored.add('maxRuntimeSeconds')
+		if any(cached[k] != v for k, v in inputs.items() if k not in ignored):
 			return False
 		for key in ('loadShape', 'criticalLoadShape'):
 			if (folder / (key + '.csv')).read_text() != inputs[key]:
@@ -1546,12 +1570,51 @@ def _generator_loading_warning(inputs, outputs):
 		return None
 	start = int(inputs['outage_start_hour']) - 1
 	generation = microgridup_hosting_cap._dispatch_series(outputs, 'powerDiesel1')[start:start + duration]
-	low = generation[(generation > .001) & (generation < minimum - .01)]
-	if low.size:
-		return (f'Generator output falls below the selected {fraction * 100:.4g}% minimum '
+	indices = np.flatnonzero((generation > .001) & (generation < minimum - .01))
+	if indices.size:
+		low = generation[indices]
+		message = (f'Generator output falls below the selected {fraction * 100:.4g}% minimum '
 			f'({minimum:,.2f} kW) in {low.size} of {duration} outage hours, reaching {low.min():,.3f} kW. '
 			'REopt enforces minimum loading only while grid-connected. Check individual generator operating limits.')
+		return dict(message=message, minimum=minimum, start=start, duration=duration,
+			indices=(start + indices).tolist(), output=low.tolist())
 	return None
+
+
+def _mark_low_generation(fig, loading, *, detail):
+	"""Use the plotted calendar and the same total generator output as the outage warning."""
+	times = fig.data[0].x
+	if times is None or len(times) != 8760:
+		return  # A partial legacy chart cannot be indexed by hour of year.
+	indices = loading['indices']
+	output = loading['output']
+	# The load stack excludes battery charging. Flag the hours above the
+	# stack there and mark the actual kW on the generator detail chart.
+	if detail:
+		# Plotly can select the stack beneath a marker on hover.
+		hints = [''] * len(times)
+		for i, kw in zip(indices, output):
+			hints[i] = (f'<br>Hour {i + 1} · Generator output {kw:,.3f} kW'
+				f'<br>Minimum {loading["minimum"]:,.2f} kW')
+		fig.update_traces(customdata=hints,
+			hovertemplate='%{x}<br>%{fullData.name} · %{y:,.4~f} kW%{customdata}<extra></extra>')
+	else:
+		fig.update_layout(yaxis2=dict(overlaying='y', visible=False, range=[0, 1], fixedrange=True))
+	fig.add_scatter(name='Generator below minimum', mode='markers',
+		x=[times[i] for i in indices], y=output if detail else [.975] * len(indices),
+		yaxis='y' if detail else 'y2', customdata=[[i + 1, kw] for i, kw in zip(indices, output)],
+		marker=dict(symbol='triangle-down', size=10, color='#913915', line=dict(color='white', width=1)),
+		hovertemplate=('%{x} · Hour %{customdata[0]}<br>Generator output %{customdata[1]:,.3f} kW'
+			f'<br>Minimum {loading["minimum"]:,.2f} kW<extra></extra>'))
+	# Even a two-day outage occupies only a few pixels in the annual view.
+	start = loading['start']
+	window = [times[max(0, start - 1)], times[min(8759, start + loading['duration'])]]
+	fig.update_layout(margin_t=105, title_y=.95, title_yanchor='top', updatemenus=[dict(
+		type='buttons', direction='right', showactive=False, x=0, xanchor='left', y=1.02, yanchor='bottom',
+		font_size=12, buttons=[
+			dict(label='Zoom to outage', method='relayout', args=[{'xaxis.range': window}]),
+			dict(label='Full year', method='relayout', args=[{'xaxis.autorange': True}]),
+		])])
 
 
 def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
@@ -1561,6 +1624,10 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 	legend_spec = {'orientation':'h', 'xanchor':'left'}#, 'x':0, 'y':-0.2}
 	with open(f'{reopt_dirname}/allOutputData.json') as file:
 		allOutData = json.load(file)
+	with open(f'{reopt_dirname}/allInputData.json') as f:
+		all_input_data = json.load(f)
+	loading = _generator_loading_warning(all_input_data, allOutData)
+	anchor = 'dieselData1' if allOutData.get('dieselData1') not in (None, '[]') else 'powerGenerationData1'
 	# Make timeseries charts
 	plotlyData = {
 		'Generation Serving Load':'powerGenerationData1',
@@ -1629,7 +1696,10 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 				fig.update_xaxes(hoverformat='%b %d, %Y · %H:%M')
 			fig.update_yaxes(rangemode="tozero")
 			style_chart(fig)
-			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
+			if loading and v in ('powerGenerationData1', 'dieselData1'):
+				_mark_low_generation(fig, loading, detail=v == 'dieselData1')
+			fig_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px',
+				div_id='generator-dispatch' if v == anchor else None)
 			all_html = all_html + fig_html
 		except Exception as e:
 			if strict and (v in allOutData or v == 'powerGenerationData1'):
@@ -1638,8 +1708,6 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 			logger.warning(f'Failed to generate chart {k} from {reopt_dirname}: {e}')
 			continue
 	# Make generation overview chart
-	with open(f'{reopt_dirname}/allInputData.json') as f:
-		all_input_data = json.load(f)
 	with open(f'{reopt_dirname}/results.json') as f:
 		results = json.load(f)
 	df = _generation_overview(all_input_data, allOutData, results['ElectricLoad']).round(4)
@@ -1716,9 +1784,8 @@ def _microgrid_design_output(reopt_dirname, logger, *, strict=False):
 	financials = microgridup_hosting_cap._generation_financials(reopt_dirname, allOutData, sizes)
 	name = Path(reopt_dirname).name.removeprefix('reopt_')
 	warnings = microgridup_study.solver_warnings(name, results, allOutData.get('solverStatus1'))
-	loading = _generator_loading_warning(all_input_data, allOutData)
 	if loading:
-		warnings.append(f'{name} — {loading}')
+		warnings.append(f'{name} — {loading["message"]}')
 	if (sizes['battery_pow_existing'] or sizes['battery_cap_existing']) and not (sizes['battery_pow_total'] or sizes['battery_cap_total']):
 		warnings.append(f"{name} has {sizes['battery_pow_existing']:g} kW / {sizes['battery_cap_existing']:g} kWh "
 			"of existing storage. REopt selected no storage, so this design gives the batteries no dispatch or outage credit.")
@@ -1816,7 +1883,7 @@ def _create_production_factor_series_csv(data, logger, invalidate_cache, *, vers
 		allInputData['batteryCapacityMax'] = 0
 		# Reuse only a complete pair of profiles for the same requested
 		# location, calendar and effective load (which sets the turbine class).
-		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime')}
+		request = {k: v for k, v in allInputData.items() if k not in ('created', 'runTime', 'maxRuntimeSeconds')}
 		key = sha256(json.dumps([version, request], sort_keys=True).encode())
 
 		def fingerprint(contents):

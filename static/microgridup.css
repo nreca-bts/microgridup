@@ -81,13 +81,17 @@ td:first-child, th:first-child, .upgrades :is(td, th):nth-child(-n+3) {
 }
 .notes summary { color: #75500e; cursor: pointer; margin-top: .3rem; }
 .notes li + li { margin-top: .25rem; }
+.notes .review-group { border-top: 1px solid #be852942; margin-top: .4rem; }
+.notes .review-group summary { font-weight: bold; }
+.notes .review-group summary:hover { text-decoration: underline; }
 .notes.critical { border-color: #a63629; color: #872718; background: #fff1ec; }
+.notes.critical h3 { margin-top: .5rem; }
 .shortfall { color: #8a4310; font-weight: bold; }
 .footnote { color: #4b554f; font-size: .9rem; }
 @media print {
     @page { margin: 14mm; }
     body { margin: 0; color: black; font-size: 10pt; }
-    .generated button, .modebar-container, .hoverlayer, .notes summary { display: none; }
+    .generated button, .modebar-container, .hoverlayer { display: none; }
     .footnote, .generated { color: black; font-size: 9pt; }
     details { margin: .65rem 0; }
     details > summary { display: block; font-weight: bold; break-after: avoid; }

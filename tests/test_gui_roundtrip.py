@@ -174,7 +174,7 @@ class ProjectCopyTests(unittest.TestCase):
 		site = {'latitude': '42.312345', 'longitude': '0'}
 		reopt = dict(self.inputs['REOPT_INPUTS'], batterySocMinFraction=0.2, urdbResponse='')
 		form = {key: json.dumps(value) if isinstance(value, bool) else str(value) for key, value in reopt.items()}
-		form.update(site, MODEL_DIR='solar', DESCRIPTION='', QSTS_STEPS='10',
+		form.update(site, MODEL_DIR='solar', DESCRIPTION='', QSTS_STEPS='10', solverTolerance='0.15',
 			singlePhaseRelayCost='300', threePhaseRelayCost='1000', jsCircuitModel='[]',
 			OUTAGES_PATH='outages.csv', DSS_PATH='circuit.dss', FAULTED_LINES='',
 			CRITICAL_LOADS='["solar"]', MG_DEF_METHOD='', mgQuantity='1',
@@ -189,10 +189,13 @@ class ProjectCopyTests(unittest.TestCase):
 		self.addCleanup(os.chdir, Path.cwd())
 		with patch.object(mgu, 'get_immutable_dict', side_effect=StopIteration), self.assertRaises(StopIteration):
 			mgu.main(data)
-		with patch.object(gui, 'render_template', return_value='ok') as render:
-			self.assertEqual(self.client.get('/edit/solar').status_code, 200)
+		with patch.object(gui, 'render_template', wraps=gui.render_template) as render:
+			response = self.client.get('/edit/solar')
+			self.assertEqual(response.status_code, 200)
 			reopened = render.call_args.kwargs['in_data']
 		self.assertEqual(reopened['WIZARD_LOCATION'], {'latitude': 42.312345, 'longitude': 0.0})
+		self.assertEqual(reopened['REOPT_INPUTS']['solverTolerance'], 0.15)
+		self.assertIn('value="0.15" selected', response.get_data(as_text=True))
 		self.assertNotIn('estimated_wizard_location', reopened)
 
 	def test_custom_name_cannot_overwrite_default_microgrid(self):

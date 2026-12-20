@@ -13,43 +13,53 @@
             <button type="button" onclick="window.print()">Print overview</button>
         </div>
         {% if headline %}<p>{{ headline | e }}</p>{% endif %}
-        {% if service and not control_completed %}
-        <section class="notes critical" aria-label="Electrical verification">
+        {% set limited = warnings is mapping and 'Solver' in warnings.values() | map(attribute=0) %}
+        {% if inputs.get('REOPT_INPUTS', {}).get('solverTolerance') == 0.15 %}
+        <p class="footnote"><strong>Quick solve</strong> · REopt targeted a 15% relative gap. A lower-cost design may exist.
+            {% if study and not limited %}<a href="#study-details">Study details</a>{% endif %}</p>
+        {% endif %}
+        {% set unverified = service and not control_completed %}
+        {% if warnings is string %}
+            {% set messages = warnings.splitlines() | map('trim') | reject('in', ['', 'None']) | unique(case_sensitive=true) | list %}
+        {% else %}
+            {% set messages = (warnings or {}) | list %}
+        {% endif %}
+        {% if unverified or messages %}
+        <section class="notes{% if unverified %} critical{% endif %}" aria-label="Design warnings">
+            {% if unverified %}
             <strong>Electrical performance unverified.</strong> There is no completed electrical control simulation for this run.
             See the <a href="output_control.html" data-report="Control" target="_blank" rel="noopener">Control</a> tab for details.
-        </section>
-        {% endif %}
-        {% if warnings and warnings | trim not in ('', 'None') %}
-        {% set messages = warnings.splitlines() | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list if warnings is string else warnings %}
-        <section class="notes" aria-label="Design warnings">
+            {% endif %}
+            {% if messages %}
             <h3>Design warnings{% if warnings is mapping and 'Note' in warnings.values() | map(attribute=0) %} and notes{% endif %} ({{ messages | length }})</h3>
-            {% if warnings is mapping and 'Solver' in warnings.values() | map(attribute=0) %}
-            <p><strong>REopt stopped early.</strong> The report uses feasible results. Minimum cost was not proven.</p>
+            {% if limited %}
+            <p><strong>REopt stopped early.</strong> The report uses feasible results. Minimum cost was not proven.
+                {% if study %}<a href="#study-details">Study details</a>{% endif %}</p>
             {% endif %}
             {% macro warning_list(group) %}
             <ul>
             {% for message in group %}
                 {% if warnings is mapping %}{% set kind, label, target = warnings[message] %}{% endif %}
-                <li>{% if kind == 'Note' %}<strong>Note.</strong> {% endif %}{{ message | e }}{% if target %}
+                <li>{% if kind == 'Note' %}<strong>Note.</strong> {% endif %}{{ message | e }}{% if target and kind != 'Solver' %}
                     <a href="{{ target | e }}"{% if not target.startswith('#') %} data-report="{{ label | e }}" target="_blank" rel="noopener"{% endif %}>{{ label | e }}</a>{% endif %}</li>
             {% endfor %}
             </ul>
             {% endmacro %}
-            {% set ordered = messages | list %}
-            {{ warning_list(ordered[:3]) }}
-            {% if ordered | length > 3 %}
-            <details id="more-warnings">
-                <summary>{{ ordered | length - 3 }} more</summary>
-                {{ warning_list(ordered[3:]) }}
+            {{ warning_list(messages[:3]) }}
+            {# Preserve the three highest-priority messages. Open the rest by topic. #}
+            {% set groups = {} %}
+            {% set topics = {'Note': 'Notes', 'Solver': 'REopt limits', 'Dispatch': 'Generator loading'} %}
+            {% for message in messages[3:] %}
+                {% set kind, label, target = warnings[message] if warnings is mapping else ('Warning', '', '') %}
+                {% set topic = topics.get(kind) or topics.get(label) or label or 'Other warnings' %}
+                {% set _ = groups.setdefault(topic, []).append(message) %}
+            {% endfor %}
+            {% for topic, items in groups.items() %}
+            <details class="review-group">
+                <summary>{{ topic | e }} ({{ items | length }})</summary>
+                {{ warning_list(items) }}
             </details>
-            <script>
-                window.addEventListener('beforeprint', () => {
-                    const more = document.getElementById('more-warnings');
-                    if (more.open) return;
-                    more.open = true;
-                    window.addEventListener('afterprint', () => { more.open = false; }, {once: true});
-                });
-            </script>
+            {% endfor %}
             {% endif %}
         </section>
         {% endif %}
@@ -145,7 +155,7 @@
             {% if economic_available and economic %}
             <h3>Full site without an outage (mgEconomic)</h3>
             <p>This case uses the project tariff and equipment limits for all meters, including those outside the islands.
-                {{ economic.solver_notes | join(' ') | e }}</p>
+                {% for note in economic.solver_notes if note not in messages %}{{ note | e }} {% endfor %}</p>
             <div class="tableDiv" role="region" aria-label="Full site economics" tabindex="0">
             <table>
                 <thead><tr><th>Year 1 before tax ($)</th><th>Business as usual</th><th>mgEconomic</th><th>Savings</th></tr></thead>
@@ -245,19 +255,38 @@
         <script>
             // Open the existing report tab when embedded. Standalone reports use relative links.
             document.addEventListener('click', event => {
+                if (event.target.closest('a[href="#study-details"]')) {
+                    const details = document.getElementById('study-details');
+                    if (details) details.open = true;
+                }
                 const link = event.target.closest('a[data-report]');
                 if (!link || !window.frameElement || event.ctrlKey || event.metaKey || event.shiftKey) return;
-                const tab = parent.document.querySelector(`#reports button[data-content="${link.dataset.report}"]`);
+                const dispatch = link.dataset.report === 'Dispatch';
+                let report = link.dataset.report;
+                if (dispatch) {
+                    // Match the saved island URL, including spaces, before the tab loads its chart.
+                    const islands = parent.document.querySelectorAll('section[data-content^="island-"] iframe');
+                    const frame = Array.from(islands).find(el =>
+                        new URL(el.dataset.src || el.src, document.baseURI).href === link.href.split('#')[0]);
+                    if (!frame) return;
+                    report = frame.closest('section').dataset.content;
+                }
+                const tab = parent.document.querySelector(`#reports button[data-content="${report}"]`);
                 if (!tab) return;
                 event.preventDefault();
                 tab.click();
                 // Opening the tab assigns src to its deferred frames. Match the linked chart
                 // and align its bottom edge so the fixed header stays above the plot.
                 const frames = parent.document.querySelectorAll('article > section:not(.hidden) iframe');
-                const chart = Array.from(frames).find(frame => frame.src === link.href);
+                const chart = Array.from(frames).find(frame => frame.src === link.href.split('#')[0]);
                 if (chart) {
                     chart.focus({preventScroll: true});
                     chart.scrollIntoView({block: 'end'});
+                    if (dispatch) {
+                        const reveal = () => chart.contentDocument?.getElementById('generator-dispatch')?.scrollIntoView();
+                        if (chart.contentDocument?.getElementById('generator-dispatch')) reveal();
+                        else chart.addEventListener('load', reveal, {once: true});
+                    }
                 }
             });
         </script>

@@ -136,8 +136,7 @@ class RetryTests(unittest.TestCase):
 			self.assertIn('/west/retry/', old.json['map_url'])
 		self.assertEqual(self.contents(), self.published)
 
-	def test_changed_settings_and_files_survive_another_failure_and_publish_together(self):
-		query = self.retry_query()
+	def retry_form(self):
 		form = {k: json.dumps(v) if isinstance(v, bool) else str(v) for k, v in self.settings.items()}
 		form.update(MODEL_DIR='west', DESCRIPTION='new description', QSTS_STEPS='20', singlePhaseRelayCost='300',
 			threePhaseRelayCost='1000', OUTAGES_PATH='outages.csv', HISTORICAL_OUTAGES='outages.csv',
@@ -145,6 +144,29 @@ class RetryTests(unittest.TestCase):
 			PARTITION_PARAMS=json.dumps({'mg0': self.group}), mgParameterOverrides='{}', onEditFlow='true',
 			circuit_version=gui._circuit_version(self.failed / 'circuit.dss'), LOAD_CSV_NAME='loads_original.csv',
 			ADDITIONAL_LOADSHAPE_NAME='additional_loadshape.csv', ADDITIONAL_LOADSHAPE_METER='school')
+		return form
+
+	def test_extra_time_is_scoped_to_the_failed_attempt_and_computed_on_the_server(self):
+		form = dict(self.retry_form(), retryLonger='999999')
+		self.assertEqual(self.client.post('/run' + self.retry_query(), data=form).status_code, 409)
+		(self.failed / '0cancelled.txt').rename(self.failed / '0crashed.txt')
+		(self.failed / '.mgu-stage').write_text(json.dumps(dict(stage='sizing', issues={'mg0': 'timeout'},
+			islands={'mg0': dict(status='failed', seconds=242, limit=240)})))
+		self.assertIn('mg0 up to 360 s', self.client.get('/retry/west').text)
+		self.assertEqual(self.client.get('/check_status/west').json['islands'],
+			[dict(name='mg0', status='failed', seconds=242)])
+		with patch.object(gui.multiprocessing, 'Process') as worker:
+			response = self.client.post('/run' + self.retry_query(), data=form)
+			self.assertEqual(response.status_code, 302, response.data)
+			data, source, limits = worker.call_args.kwargs['args']
+		self.assertEqual(source, self.failed)
+		self.assertEqual(limits, {'mg0': 360})
+		self.assertNotIn('retryLonger', data)
+		self.assertEqual(self.contents(), self.published)
+
+	def test_changed_settings_and_files_survive_another_failure_and_publish_together(self):
+		query = self.retry_query()
+		form = self.retry_form()
 		with patch.object(gui.multiprocessing, 'Process') as worker:
 			response = self.client.post('/run' + query, data=form)
 			self.assertEqual(response.status_code, 302, response.data)
@@ -165,7 +187,7 @@ class RetryTests(unittest.TestCase):
 
 		with patch.object(gui.progress, 'supervise', fail), patch.object(resume, 'stage', wraps=resume.stage) as stage:
 			gui._run_project(data, source)
-			stage.assert_called_once_with(self.failed)
+			stage.assert_called_once_with(self.failed, None)
 		self.assertFalse((self.failed / mgu.INPUTS_PENDING).exists())
 		self.assertEqual(self.contents(), self.published)
 		self.assertIn('new description', self.client.get('/retry/west').text)

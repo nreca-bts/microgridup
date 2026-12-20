@@ -2,6 +2,8 @@
 from pathlib import Path
 from playwright.sync_api import expect
 
+from tests.browser_upload import upload_circuit
+
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
 
@@ -46,6 +48,11 @@ def saved_drafts(page):
     kvar = page.get_by_label('clinic kvar at peak', exact=True)
     kvar.fill('14.5')
     page.locator('#outageDuration').fill('36')
+    page.get_by_text('Simulation settings', exact=True).click()
+    solve_mode = page.locator('#solverTolerance')
+    expect(solve_mode).to_have_value('0.05')
+    solve_mode.select_option('0.15')
+    expect(page.locator('#run-summary')).to_contain_text('Quick solve')
     page.locator('#project-next').scroll_into_view_if_needed()
     save.click()
     expect(status).to_contain_text('Saved draft · clinic')
@@ -55,6 +62,8 @@ def saved_drafts(page):
     expect(page.locator('#latitude')).to_have_value('39.78')
     expect(page.locator('#circuitTableView')).to_contain_text('350,400 kWh')
     expect(page.locator('#outageDuration')).to_have_value('36')
+    expect(solve_mode).to_have_value('0.15')
+    expect(page.locator('#run-summary')).to_contain_text('Quick solve')
     expect(rate).to_have_value('-12.5')
     expect(page.locator('#load-summary')).to_contain_text('35 kW coincident peak')
     assert not posts, posts
@@ -93,7 +102,7 @@ def saved_drafts(page):
     page.locator('#LOAD_CSV').set_input_files(FIXTURES / 'lehigh_load.csv')
     page.locator('#upload').check()
     page.locator('#BASE_DSS_NAME').set_input_files(FIXTURES / 'lehigh_base_phased.dss')
-    page.locator('#upload-file-btn').click()
+    upload_circuit(page)
     page.locator('#criticalLoadsSelect input').first.check()
     page.locator('#partitionMethod').select_option('branch')
     page.once('dialog', lambda dialog: dialog.dismiss())
@@ -108,7 +117,7 @@ def saved_drafts(page):
     expect(page.locator('#load-summary')).to_contain_text('15')
     assert page.locator('#BASE_DSS_NAME').evaluate('input => input.files[0].name') == 'lehigh_base_phased.dss'
     assert not posts, posts
-    page.locator('#upload-file-btn').click()
+    upload_circuit(page)
     expect(page.locator('#criticalLoadsSelect input:checked')).to_have_count(1)
     expect(page.locator('#partitionMethod')).to_have_value('branch')
     page.once('dialog', lambda dialog: dialog.accept())

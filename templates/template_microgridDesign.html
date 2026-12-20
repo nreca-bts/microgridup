@@ -28,6 +28,9 @@
         </style>
     </head>
     <body>
+        {% if allInputData.get('solverTolerance') | float == 0.15 %}
+        <p style="margin: 0 4%">Quick solve (15% gap target). A lower-cost design may exist.</p>
+        {% endif %}
         {% if solver_warning %}<p role="status" style="margin: 0 4%">{{ solver_warning | e }}</p>{% endif %}
         {% if financials %}
         <h3>Generation and storage costs</h3>

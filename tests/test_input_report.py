@@ -38,3 +38,26 @@ class InputReportTests(unittest.TestCase):
 		self.assertEqual(form, {'MODEL_DIR': 'test'})
 		self.assertEqual(result['urdbResponse'], '')
 		self.assertEqual(result['batterySocMinFraction'], 0.2)
+		self.assertNotIn('solverTolerance', result)
+
+	def test_standard_uses_legacy_defaults_and_rejects_unknown_modes(self):
+		form = {k: json.dumps(v) if isinstance(v, bool) else str(v) for k, v in self.reopt.items()}
+		with self.assertRaisesRegex(ValueError, 'Standard or Quick solve'):
+			gui._get_reopt_inputs(dict(form, solverTolerance='15'))
+		form['solverTolerance'] = '0.05'
+		self.assertNotIn('solverTolerance', gui._get_reopt_inputs(form))
+		self.assertEqual(form, {})
+		self.assertNotIn('value="0.15" selected', mgu._render_input_report(self.data, self.project))
+
+	def test_only_project_wide_solve_modes_are_valid(self):
+		check = gui.microgridup_validation._check_design_settings
+		self.reopt['solverTolerance'] = 0.15
+		check(self.data)
+		self.reopt['solverTolerance'] = 15
+		with self.assertRaisesRegex(ValueError, 'solverTolerance'):
+			check(self.data)
+		self.reopt['solverTolerance'] = 0.05
+		island = next(iter(self.data['MICROGRIDS'].values()))
+		island['parameter_overrides']['reopt_inputs']['solverTolerance'] = 0.15
+		with self.assertRaisesRegex(ValueError, 'whole project'):
+			check(self.data)

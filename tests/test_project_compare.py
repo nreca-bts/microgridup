@@ -59,6 +59,75 @@ class CompareProjects(unittest.TestCase):
 		self.assertIn('8,759</td><td>—</td><td>—', page)
 		self.assertIn('load profiles', page)
 
+	def test_saved_cost_qualifications_stay_with_their_study_and_case(self):
+		(self.root / 'one/reopt_mg0/results.json').write_text(json.dumps(dict(
+			status='optimal', status_bau='timed-out', relative_gap_bau=.115)))
+		(self.root / 'two/reopt_mg1/results.json').write_text(json.dumps(dict(
+			status='suboptimal', termination_status='NODE_LIMIT', relative_gap=.078)))
+		(self.root / 'two/user_warnings.txt').write_text(
+			'mg1 reached the REopt node limit. Old copy.\nmgCentral reached the REopt time limit.\n'
+			'mg0 — Generator output falls below the selected 30% minimum.\n')
+		with patch.object(gui.microgridup, 'main') as solver:
+			page = self.client.get(self.url).get_data(as_text=True)
+			rows = self.export()
+			solver.assert_not_called()
+		self.assertIn('existing-system baseline reached the REopt time limit', page)
+		self.assertIn('Estimated savings may change.', page)
+		self.assertIn('mg1 reached the REopt node limit', page)
+		self.assertIn('A lower-cost design may exist.', page)
+		self.assertNotIn('Old copy', page)
+		self.assertNotIn('mgCentral', page)
+		self.assertLess(page.index('relative gap 11.50%'), page.index('Saved project results'))
+		self.assertEqual(page.count('relative gap 7.80%'), 1)
+		baseline, alternative = [row for row in rows if row[0] == 'Solver notes']
+		self.assertIn('11.50%', baseline[2])
+		self.assertEqual(baseline[3], '')
+		self.assertEqual(alternative[2], '')
+		self.assertIn('7.80%', alternative[3])
+		self.assertTrue(any(row[0] == 'Electrical warnings' and 'Generator output' in row[3] for row in rows))
+
+	def test_compare_tolerates_legacy_metadata_and_uses_saved_warnings(self):
+		(self.root / 'one/reopt_mg0/results.json').write_text('broken')
+		(self.root / 'one/reopt_mg0/allOutputData.json').write_text('{"solverStatus1":"timed-out"}')
+		(self.root / 'two/reopt_mg1/results.json').write_text('[]')
+		(self.root / 'two/user_warnings.txt').write_text('mg1 reached the REopt time limit. Cost <unknown>.')
+		page = self.client.get(self.url).get_data(as_text=True)
+		self.assertIn('mg0 reached the REopt time limit.', page)
+		self.assertIn('Cost &lt;unknown&gt;', page)
+		self.assertNotIn('relative gap 0.00%', page)
+		self.assertEqual(len([r for r in self.export() if r[0] == 'Solver notes']), 2)
+
+	def test_compare_uses_build_ids_even_when_displayed_release_matches(self):
+		left, right = (self.root / project / 'study_run.json' for project in ('one', 'two'))
+		run = dict(version='v2.0.0+changes', microgridup='a'*40, omf='c'*40)
+		left.write_text(json.dumps(run))
+		right.write_text(json.dumps(dict(run, analysis_seconds=180)))
+		self.assertNotIn('software versions', self.client.get(self.url).get_data(as_text=True))
+		right.write_text(json.dumps(dict(run, microgridup='b'*40, omf='d'*40)))
+		page = self.client.get(self.url).get_data(as_text=True)
+		self.assertIn('software versions', page)
+		self.assertIn('OMF revision', page)
+		self.assertIn('MicrogridUP revision', page)
+		rows = self.export()
+		self.assertIn(['Software versions', 'MicrogridUP revision', 'a'*40, 'b'*40, '', ''], rows)
+		self.assertIn(['Software versions', 'OMF revision', 'c'*40, 'd'*40, '', ''], rows)
+		right.write_text('broken')
+		self.assertIn(['Software versions', 'MicrogridUP', 'v2.0.0+changes', '', '', ''], self.export())
+
+	def test_implicit_standard_is_distinct_from_quick_solve_only(self):
+		self.inputs('two', REOPT_INPUTS=dict(year=2017, solverTolerance=.05))
+		self.assertFalse(any(r[1] == 'REopt target gap (%)' for r in self.export()))
+		self.inputs('two', REOPT_INPUTS=dict(year=2017, solverTolerance=.15))
+		(self.root / 'two/reopt_mg0/results.json').write_text('{"status":"optimal","relative_gap":0.1195}')
+		page = self.client.get(self.url).get_data(as_text=True)
+		self.assertIn('Quick solve used a 15% target.', page)
+		self.assertIn('relative gap of 11.95%', page)
+		self.assertIn(['Study inputs', 'REopt target gap (%)', '5.0', '15.0', '', ''], self.export())
+		(self.root / 'two/reopt_mg1/results.json').write_text('{"status":"timed-out","relative_gap":0.21}')
+		page = self.client.get(self.url).get_data(as_text=True)
+		self.assertLess(page.index('relative gap 21.00%'), page.index('more REopt notes'))
+		self.assertEqual(page.count('21.00%'), 1)
+
 	def test_reject_invalid_unfinished_or_changed_studies(self):
 		for name in ('', 'one', '../two'):
 			self.assertEqual(self.client.get('/compare?baseline=one&alternative=' + name).status_code, 400)

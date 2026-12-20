@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from playwright.sync_api import expect
 
+from tests.browser_upload import upload_circuit
+
 
 def building_estimates(page):
 	page.goto('/new')
@@ -104,7 +106,7 @@ def mixed_estimates(page):
 	picker.set_input_files(file)
 	page.locator('#upload').check()
 	page.locator('#BASE_DSS_NAME').set_input_files(fixtures / 'lehigh_base_phased.dss')
-	page.locator('#upload-file-btn').click()
+	upload_circuit(page)
 	panel = page.locator('#building-estimator')
 	panel.locator('summary').click()
 	expect(panel.get_by_label('Keep 12 existing CSV meters')).to_be_checked()

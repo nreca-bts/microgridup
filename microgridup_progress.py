@@ -35,7 +35,7 @@ HINTS = {
 	'resources': 'Check the site coordinates and weather service connection, then retry the run.',
 	'memory': 'The solver process stopped unexpectedly. Check available memory before retrying.',
 	'baseline': 'REopt could not compare the existing system and proposed design. Check existing generation and outage duration. This does not establish infeasibility.',
-	'timeout': 'The solver reached its time limit without a usable result. Review Maximum REopt Run-time under Simulation settings.',
+	'timeout': 'REopt ran out of time without a usable result. Retry with more time or review Simulation settings.',
 	'fuel': 'Check the diesel inventory and any tank limit for this microgrid against the outage duration.',
 	'battery': 'Check battery power, energy limits and minimum state of charge for this microgrid.',
 	'result': 'The saved dispatch did not pass verification. Review the first failed check in the log before retrying.',
@@ -68,6 +68,11 @@ def record_stage(stage, **details):
 	"""Best effort, only for supervised GUI attempts in the current project."""
 	try:
 		if Path('.mgu-run').is_file():
+			if stage not in ('inputs', 'hosting', 'resources', 'sizing'):
+				# Sizing can finish between polls. Preserve its final rows through report generation.
+				islands = _snapshot(Path.cwd()).get('islands')
+				if islands:
+					details['islands'] = islands
 			tmp = Path('.mgu-stage.tmp')
 			tmp.write_text(json.dumps(dict(stage=stage, **details)))
 			tmp.replace('.mgu-stage')
@@ -85,6 +90,55 @@ def _snapshot(directory):
 	return {}
 
 
+def retry_limits(directory, inputs):
+	"""Suggest extra seconds only for islands that timed out in the last attempt."""
+	state = _snapshot(directory)
+	issues = state.get('issues')
+	jobs = state.get('islands', {})
+	if state.get('stage') != 'sizing' or not isinstance(issues, dict) or not isinstance(jobs, dict):
+		return {}
+	islands = inputs.get('MICROGRIDS')
+	if not isinstance(islands, dict):
+		return {}
+	limits = {}
+	for name, island in islands.items():
+		if issues.get(name) != 'timeout':
+			continue
+		try:
+			settings = island.get('parameter_overrides', {}).get('reopt_inputs', {})
+			original = settings.get('maxRuntimeSeconds', inputs['REOPT_INPUTS']['maxRuntimeSeconds'])
+			seconds = int(jobs.get(name, {}).get('limit', original))
+		except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+			continue
+		if 0 < seconds < 86400:
+			limits[name] = min(86400, max(30, seconds + (seconds + 1) // 2))
+	return limits
+
+
+def island_activity(state, now=None):
+	"""Expose only fixed states and elapsed times, never worker exceptions or absolute times."""
+	jobs = state.get('islands')
+	if not isinstance(jobs, dict):
+		return []
+	rows = []
+	for name, job in jobs.items():
+		if not isinstance(job, dict) or job.get('status') not in ('queued', 'running', 'complete', 'reused', 'failed'):
+			continue
+		if now is None and job['status'] in ('queued', 'running'):
+			continue
+		row = dict(name=name, status=job['status'])
+		if job['status'] == 'running' and type(job.get('started')) in (float, int) and 0 < job['started'] <= now:
+			row['seconds'] = int(now - job['started'])
+		elif type(job.get('seconds')) is int and job['seconds'] >= 0:
+			row['seconds'] = job['seconds']
+		rows.append(row)
+	return rows
+
+
+def stopped_islands(directory):
+	return island_activity(_snapshot(directory))
+
+
 def activity(directory):
 	"""Ages are server-relative so refreshing or changing the client clock is harmless."""
 	state = _snapshot(directory)
@@ -98,6 +152,9 @@ def activity(directory):
 		return {}  # The supervisor finished between polls.
 	now = time.time()
 	data = dict(stage=label, elapsed_seconds=max(0, int(now - started)))
+	islands = island_activity(state, now)
+	if islands:
+		data['islands'] = islands
 	try:
 		updated = (directory / 'logs.log').stat().st_mtime
 		if updated >= started:

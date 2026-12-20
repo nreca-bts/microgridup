@@ -738,7 +738,7 @@ These screening estimates cannot establish outage survival. See
    unmatched settings. Re-enter those you want to keep on the new
    islands before clicking **Discard unmatched overrides**.
 4. Open **Simulation settings** if you need to change the interconnection
-   analysis length or REopt time limit. Click **Run Project** when
+   analysis length, REopt time limit or solve mode. Click **Run Project** when
    ready. The status page refreshes until the [results](#outputs) open.
 
 ## Outputs
@@ -1346,8 +1346,19 @@ values across designs.</td>
 a solution, MicrogridUP checks its hourly load balance, outage dispatch,
 generator and battery limits, and fuel use. The Overview and individual
 report flag a time-limited result. A longer run may find a lower cost.
-If no usable solution exists, check the outage and technology limits
-before increasing the run time.</td>
+If a microgrid times out without a usable solution, select <strong>Retry latest attempt</strong>.
+You can allow 50% more time for just the timed-out microgrids, up to 86,400 seconds.
+The retry reuses verified results when only the time allowance changes.
+The running page shows the status and elapsed time of each microgrid.</td>
+</tr>
+<tr class="even">
+<td><strong>REopt solve mode</strong></td>
+<td>Standard (5% gap target)</td>
+<td>Quick solve raises the relative gap target to 15% for the whole project.
+REopt can stop sooner when the cost of a feasible design is close enough
+to the solver’s lower bound. A lower-cost design may exist. The time limit
+and feasibility checks stay the same. A time-limited result can have a
+larger gap than the target.</td>
 </tr>
 </tbody>
 </table>
