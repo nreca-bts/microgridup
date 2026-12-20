@@ -248,11 +248,15 @@ class SwitchMoveTests(unittest.TestCase):
 	def test_past_the_time_limit_the_counts_are_offered_unchecked(self):
 		with TemporaryDirectory() as tmp:
 			path = self.copy_without_650_coordinates(tmp)
+			# - The route reads the copy as the staged upload of the project "west" in a temporary MGU_DIR, as the page names an uploaded circuit
+			staged = Path(tmp, 'uploads', 'BASE_DSS_west')
+			staged.parent.mkdir()
+			path.replace(staged)
 			# - With no time to check, the list offers every count whose switches can move, the count 1 among them, unchecked and with the flag
-			with patch.object(gui, 'PARTITION_COUNT_TIME_LIMIT_S', 0):
-				self.assertEqual(gui.get_partition_counts(str(path), 'bottomUp', CRITICAL), {'counts': [1, 3, 4, 5], 'missing': [], 'dropped': [],
+			with patch.object(gui, 'PARTITION_COUNT_TIME_LIMIT_S', 0), patch.object(gui.microgridup, 'MGU_DIR', tmp):
+				self.assertEqual(gui.get_partition_counts(str(staged), 'bottomUp', CRITICAL), {'counts': [1, 3, 4, 5], 'missing': [], 'dropped': [],
 					'checked': False, 'checkLimitSeconds': 0})
-				response = gui.app.test_client().post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': str(path), 'critLoads': CRITICAL,
+				response = gui.app.test_client().post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': str(staged), 'critLoads': CRITICAL,
 					'method': 'criticalLoads'})
 				self.assertEqual(response.get_json(), {'counts': [1, 3], 'missing': [], 'dropped': [], 'checked': False, 'checkLimitSeconds': 0})
 
