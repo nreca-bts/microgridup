@@ -26,12 +26,12 @@ into four separate islands?
 00:00:20.480 --> 00:00:23.773 line:1%
 Let's compare both designs in MicrogridUP.
 
-00:00:25.000 --> 00:00:26.795 line:1%
+00:00:25.000 --> 00:00:26.895 line:1%
 Start with the data you have.
 
-00:00:26.795 --> 00:00:30.611 line:1%
-A list of buildings and their hourly loads
-is enough to begin.
+00:00:26.895 --> 00:00:30.199 line:1%
+Even floor area can help you
+estimate demand.
 
 00:00:31.000 --> 00:00:33.550 line:1%
 If you have a circuit model,
@@ -40,64 +40,70 @@ you can upload it.
 00:00:33.550 --> 00:00:36.241 line:1%
 Otherwise, use the built-in wizard.
 
-00:00:37.200 --> 00:00:40.281 line:1%
-Follow the setup guide at microgridup.org.
+00:00:37.200 --> 00:00:40.194 line:1%
+Find the setup commands
+in the GitHub README.
 
-00:00:40.281 --> 00:00:44.661 line:1%
-Start the Docker container and open
-the local address in your browser.
+00:00:40.194 --> 00:00:41.931 line:1%
+Start the Docker container,
 
-00:00:45.100 --> 00:00:47.522 line:1%
-Click the plus sign to create a project.
+00:00:41.931 --> 00:00:44.686 line:1%
+then open the local address
+in your browser.
 
-00:00:47.522 --> 00:00:49.547 line:1%
-Give it a name you'll recognize.
+00:00:45.100 --> 00:00:46.485 line:1%
+Click New Project.
 
-00:00:50.400 --> 00:00:53.121 line:1%
-Under Load Profile, choose a CSV file
+00:00:46.485 --> 00:00:49.877 line:1%
+Give it a name, then open
+Estimate loads by building.
 
-00:00:53.121 --> 00:00:56.732 line:1%
-with one year of hourly power readings,
-in kilowatts.
+00:00:50.400 --> 00:00:52.252 line:1%
+Choose a climate and building type.
 
-00:00:57.000 --> 00:00:58.516 line:1%
+00:00:52.252 --> 00:00:56.735 line:1%
+Estimate hourly loads from floor area,
+annual energy, or peak demand.
+
+00:00:57.000 --> 00:01:00.397 line:1%
+If you have meter readings,
+choose the load file instead.
+
+00:01:00.397 --> 00:01:03.777 line:1%
+Use one year of hourly power in kilowatts.
+
+00:01:04.400 --> 00:01:05.916 line:1%
 Here's Lehigh's file.
 
-00:00:58.516 --> 00:01:01.569 line:1%
-Each column after the hour
-represents one meter.
+00:01:05.916 --> 00:01:09.235 line:1%
+Each column heading needs to match
+a meter on the circuit.
 
-00:01:01.569 --> 00:01:03.665 line:1%
-Look for the hospital in the header.
+00:01:09.235 --> 00:01:10.699 line:1%
+Look for the hospital.
 
-00:01:04.400 --> 00:01:08.051 line:1%
-That name connects the meter readings
-to the hospital on the circuit.
+00:01:11.100 --> 00:01:14.541 line:1%
+For an existing model,
+choose Upload circuit from file.
 
-00:01:08.051 --> 00:01:10.694 line:1%
-Use the same spelling in both places.
+00:01:14.541 --> 00:01:17.042 line:1%
+Select your file and click Upload.
 
-00:01:11.100 --> 00:01:13.709 line:1%
-In Step 2, let's try the wizard first.
+00:01:17.800 --> 00:01:21.394 line:1%
+To try the wizard instead,
+choose Build circuit manually.
 
-00:01:13.709 --> 00:01:17.435 line:1%
-Select Build circuit manually
-to start with a simple feeder.
+00:01:21.394 --> 00:01:24.212 line:1%
+Check the starter equipment
+against what's on site.
 
-00:01:17.800 --> 00:01:20.549 line:1%
-The starter circuit includes
-sample equipment.
+00:01:24.500 --> 00:01:26.530 line:1%
+Under Add New, choose a load.
 
-00:01:20.549 --> 00:01:23.120 line:1%
-Remove anything you don't have on site.
+00:01:26.530 --> 00:01:28.580 line:1%
+Select the hospital from your list,
 
-00:01:24.500 --> 00:01:26.652 line:1%
-Under Add new, choose a load.
-
-00:01:26.652 --> 00:01:28.725 line:1%
-Select the hospital from the file,
-
-00:01:28.725 --> 00:01:31.069 line:1%
+00:01:28.580 --> 00:01:30.969 line:1%
 then choose the feeder that supplies it.
 
 00:01:31.650 --> 00:01:32.926 line:1%
@@ -111,20 +117,20 @@ and submit the circuit.
 That gives you a first design
 to refine with your utility.
 
-00:01:40.000 --> 00:01:43.122 line:1%
-For the full Lehigh study,
-we already have a circuit model.
+00:01:40.000 --> 00:01:43.063 line:1%
+To follow along with our study,
+go back to Home.
 
-00:01:43.122 --> 00:01:47.115 line:1%
-Choose Upload circuit from file,
-select it, and click Upload.
+00:01:43.063 --> 00:01:46.873 line:1%
+Next to the four-microgrid Lehigh example,
+click Edit.
 
-00:01:47.250 --> 00:01:49.725 line:1%
-Now we can see the loads on the circuit.
+00:01:47.250 --> 00:01:50.897 line:1%
+In Backup requirements,
+check the meters that need power.
 
-00:01:49.725 --> 00:01:53.259 line:1%
-Mark the hospital and every other meter
-that needs backup.
+00:01:50.897 --> 00:01:53.438 line:1%
+You can search for the hospital by name.
 
 00:01:54.000 --> 00:01:55.787 line:1%
 Lehigh has 15 meters.
@@ -136,227 +142,223 @@ We need 10 during an outage.
 The warehouse, for example,
 can go offline.
 
-00:02:00.600 --> 00:02:02.162 line:1%
-Go back to Resilience.
+00:02:00.600 --> 00:02:02.906 line:1%
+Set the target to 48 hours.
 
-00:02:02.162 --> 00:02:06.525 line:1%
-Once the circuit is in place,
-you can pick the line that loses power.
+00:02:02.906 --> 00:02:06.777 line:1%
+Then expand Control simulation
+and historical outages.
 
-00:02:07.100 --> 00:02:10.452 line:1%
-Set a 48-hour outage
-on the incoming feeder.
+00:02:07.100 --> 00:02:10.062 line:1%
+Here, the incoming line
+is already selected.
 
-00:02:10.452 --> 00:02:13.477 line:1%
-Choosing None skips
-the control simulation.
+00:02:10.062 --> 00:02:13.298 line:1%
+Lehigh also includes
+an outage history file.
 
-00:02:13.900 --> 00:02:16.030 line:1%
-You can also load an outage history.
+00:02:13.900 --> 00:02:17.948 line:1%
+For this fictional base,
+the file contains 100 simulated faults
 
-00:02:16.030 --> 00:02:19.886 line:1%
-Here we'll use 100 simulated faults
-to test our designs.
+00:02:17.948 --> 00:02:19.965 line:1%
+at different points on the circuit.
 
-00:02:20.100 --> 00:02:22.731 line:1%
-Step 3 sets the electrical boundaries.
+00:02:20.100 --> 00:02:22.253 line:1%
+Step 3 shows the partitions.
 
-00:02:22.731 --> 00:02:26.306 line:1%
-Choose a method and preview
-the proposed groups on the map.
+00:02:22.253 --> 00:02:25.790 line:1%
+Use the list to select the switch
+for the hospital group.
 
-00:02:26.700 --> 00:02:29.006 line:1%
-Trace the hospital back to its switch.
+00:02:26.700 --> 00:02:28.594 line:1%
+The diamond marks the switch.
 
-00:02:29.006 --> 00:02:33.053 line:1%
-Everything behind that switch
-shares an island when the switch opens.
+00:02:28.594 --> 00:02:32.868 line:1%
+When it opens, the hospital and
+its neighbors can operate as an island.
 
-00:02:33.350 --> 00:02:35.822 line:1%
-To compare specific layouts,
-choose Manual.
+00:02:33.350 --> 00:02:35.302 line:1%
+The rings show critical loads.
 
-00:02:35.822 --> 00:02:39.831 line:1%
-For one large microgrid,
-assign the loads to a single group.
+00:02:35.302 --> 00:02:37.739 line:1%
+Here, it's the hospital plus two homes.
 
-00:02:40.150 --> 00:02:43.639 line:1%
-In a second project,
-keep the same 10 critical meters.
+00:02:37.739 --> 00:02:39.618 line:1%
+The warehouse can switch off.
 
-00:02:43.639 --> 00:02:45.903 line:1%
-This time, create four groups.
+00:02:40.150 --> 00:02:41.697 line:1%
+To try a different layout,
 
-00:02:47.000 --> 00:02:49.900 line:1%
-For each group, enter
-the existing generation,
+00:02:41.697 --> 00:02:43.669 line:1%
+click Partition circuit differently,
 
-00:02:49.900 --> 00:02:54.000 line:1%
-the connection point for new equipment,
-and the switch that isolates it.
+00:02:43.669 --> 00:02:46.671 line:1%
+then choose Manual
+and assign loads to groups.
 
-00:02:54.250 --> 00:02:58.525 line:1%
-The hospital shares its island with
-two residential meters and the warehouse.
+00:02:47.000 --> 00:02:50.341 line:1%
+Keep the same 10 critical meters
+in both layouts.
 
-00:02:58.525 --> 00:03:00.779 line:1%
-Only the first three need backup.
+00:02:50.341 --> 00:02:53.966 line:1%
+That way, we're comparing
+the same backup requirement.
 
-00:03:01.100 --> 00:03:04.820 line:1%
-In Step 4, allow solar,
-batteries, and generators.
+00:02:54.250 --> 00:02:56.621 line:1%
+Step 4 sets equipment and prices.
 
-00:03:04.820 --> 00:03:07.348 line:1%
-Check prices against local quotes.
+00:02:56.621 --> 00:03:00.476 line:1%
+Check your choices and replace
+sample costs with local quotes.
 
-00:03:08.000 --> 00:03:10.811 line:1%
-Review your electricity rates
-and fuel assumptions,
+00:03:01.100 --> 00:03:03.281 line:1%
+Pay special attention to fuel.
 
-00:03:10.811 --> 00:03:12.686 line:1%
-then click Run Project.
+00:03:03.281 --> 00:03:07.133 line:1%
+Is the limit for the whole site,
+or for each microgrid?
 
-00:03:13.000 --> 00:03:16.963 line:1%
-MicrogridUP sizes the equipment,
-checks how it affects the feeder,
+00:03:08.000 --> 00:03:10.805 line:1%
+Here, each island gets 3,000 gallons.
 
-00:03:16.963 --> 00:03:18.370 line:1%
-and simulates the outage.
+00:03:10.805 --> 00:03:12.535 line:1%
+Review the study and run it.
 
-00:03:18.370 --> 00:03:20.632 line:1%
-A full run can take hours.
+00:03:13.000 --> 00:03:15.133 line:1%
+MicrogridUP sizes equipment,
 
-00:03:21.000 --> 00:03:22.962 line:1%
-Let's open the completed study.
+00:03:15.133 --> 00:03:17.889 line:1%
+checks the feeder, and simulates outages.
 
-00:03:22.962 --> 00:03:24.946 line:1%
-On Overview, compare the upfront cost
+00:03:17.889 --> 00:03:20.503 line:1%
+Open the report to see what needs work.
 
-00:03:24.946 --> 00:03:28.475 line:1%
-with the net present value
-over the life of the project.
+00:03:21.000 --> 00:03:23.812 line:1%
+On Overview, find Critical load coverage.
 
-00:03:29.000 --> 00:03:32.918 line:1%
-The first four-island design
-costs about $6 million.
+00:03:23.812 --> 00:03:28.493 line:1%
+How often can all four islands
+power every critical meter for two days?
 
-00:03:32.918 --> 00:03:35.279 line:1%
-Let's see what that buys the hospital.
+00:03:29.000 --> 00:03:34.662 line:1%
+The model tests all 8,760
+possible starting hours in the year.
 
-00:03:35.500 --> 00:03:39.712 line:1%
-The hospital group averages
-more than 3,000 hours of backup.
+00:03:35.500 --> 00:03:40.160 line:1%
+All four islands meet the target
+together in about 76% of cases.
 
-00:03:39.712 --> 00:03:42.278 line:1%
-But an outage can start at any hour.
+00:03:40.160 --> 00:03:42.282 line:1%
+Over 2,000 fall short.
 
-00:03:42.550 --> 00:03:45.418 line:1%
-We checked every possible starting hour
-in the year.
+00:03:42.550 --> 00:03:44.178 line:1%
+Open Missed starts.
 
-00:03:45.418 --> 00:03:49.491 line:1%
-In 240 cases, the group fell short
-of two days.
+00:03:44.178 --> 00:03:48.678 line:1%
+Pick a failed hour to see which island
+fell short and how long it lasted.
 
-00:03:49.700 --> 00:03:51.664 line:1%
-Keep the existing equipment.
+00:03:49.700 --> 00:03:52.477 line:1%
+For standby power,
+keep existing equipment.
 
-00:03:51.664 --> 00:03:55.666 line:1%
-Add diesel generators
-that run only during outages.
+00:03:52.477 --> 00:03:55.933 line:1%
+Set both new solar and storage limits
+to zero.
 
-00:03:56.150 --> 00:03:59.827 line:1%
-In Step 5, override the generator size
-for each island.
+00:03:56.150 --> 00:03:58.331 line:1%
+Under per-microgrid overrides,
 
-00:03:59.827 --> 00:04:03.542 line:1%
-For the hospital, set both limits
-to 800 kilowatts.
+00:03:58.331 --> 00:04:02.944 line:1%
+set both generator limits to 800 kilowatts
+for the hospital group.
 
-00:04:03.800 --> 00:04:07.925 line:1%
-We allowed about 10% above each group's
-peak, including existing generators.
+00:04:03.800 --> 00:04:07.471 line:1%
+Count existing generators and allow
+10% above peak.
 
-00:04:07.925 --> 00:04:10.915 line:1%
-Now rerun both layouts with standby power.
+00:04:07.471 --> 00:04:10.437 line:1%
+Give both layouts the same total fuel.
 
-00:04:11.050 --> 00:04:13.188 line:1%
-With fuel and working generators,
+00:04:11.050 --> 00:04:12.775 line:1%
+Choose Compare projects.
 
-00:04:13.188 --> 00:04:17.797 line:1%
-both cover two days
-for all 8,760 starts.
+00:04:12.775 --> 00:04:16.842 line:1%
+With working generators, both standby
+designs cover two days
 
-00:04:18.650 --> 00:04:22.127 line:1%
-One microgrid costs $2.76 million.
+00:04:16.842 --> 00:04:18.379 line:1%
+for every starting hour.
 
-00:04:22.127 --> 00:04:24.754 line:1%
+00:04:18.650 --> 00:04:21.909 line:1%
+One costs about $2.76 million.
+
+00:04:21.909 --> 00:04:24.660 line:1%
 Four cost $3.61 million.
 
-00:04:24.754 --> 00:04:25.941 line:1%
+00:04:24.660 --> 00:04:25.921 line:1%
 Why pay more?
 
-00:04:26.100 --> 00:04:27.255 line:1%
-Look at this fault.
+00:04:26.100 --> 00:04:27.375 line:1%
+Here's one reason.
 
-00:04:27.255 --> 00:04:30.166 line:1%
-A broken line between the generator
-and the hospital
+00:04:27.375 --> 00:04:30.920 line:1%
+This fault cuts the line from
+the central generator to the hospital
 
-00:04:30.166 --> 00:04:33.080 line:1%
-cuts off central power
+00:04:30.920 --> 00:04:32.624 line:1%
 for over four hours.
 
-00:04:33.300 --> 00:04:37.227 line:1%
-Put the generator on the hospital side,
-and power stays on.
+00:04:33.300 --> 00:04:35.728 line:1%
+With a generator on the hospital side,
 
-00:04:37.227 --> 00:04:40.036 line:1%
-The outage history shows
-why that matters.
+00:04:35.728 --> 00:04:38.057 line:1%
+that fault causes no interruption.
 
-00:04:40.550 --> 00:04:42.633 line:1%
+00:04:38.057 --> 00:04:40.013 line:1%
+Now check the whole record.
+
+00:04:40.550 --> 00:04:42.570 line:1%
 Across 100 simulated faults,
 
-00:04:42.633 --> 00:04:46.171 line:1%
-the hospital loses 37 hours
-with central backup,
+00:04:42.570 --> 00:04:46.372 line:1%
+hospital downtime falls from 37 hours
+with central backup
 
-00:04:46.171 --> 00:04:48.582 line:1%
-and just over seven with local backup.
+00:04:46.372 --> 00:04:48.589 line:1%
+to just over seven locally.
 
-00:04:48.900 --> 00:04:51.328 line:1%
-I'd advance four microgrids for Lehigh.
+00:04:48.900 --> 00:04:50.529 line:1%
+I'd advance four islands.
 
-00:04:51.328 --> 00:04:56.135 line:1%
-The extra $850,000 buys protection
-from faults on base.
+00:04:50.529 --> 00:04:53.200 line:1%
+For about $850,000 more,
 
-00:04:56.350 --> 00:04:59.257 line:1%
-Before construction,
-resolve the feeder overloads,
+00:04:53.200 --> 00:04:56.215 line:1%
+modeled hospital downtime drops 80%.
 
-00:04:59.257 --> 00:05:02.931 line:1%
-confirm fuel storage,
-and price the upgrades separately.
+00:04:56.350 --> 00:04:58.105 line:1%
+Check Control before you commit.
 
-00:05:02.940 --> 00:05:04.647 line:1%
+00:04:58.105 --> 00:05:02.937 line:1%
+Central backup had voltage violations
+in 22 of the 48 hours.
+
+00:05:02.940 --> 00:05:05.195 line:1%
 [Click]
-Start with the hospital.
+Start with the hospital group.
 
-00:05:04.647 --> 00:05:06.853 line:1%
-Its 800-kilowatt generator
+00:05:05.195 --> 00:05:10.059 line:1%
+Verify the fuel supply and price
+the feeder upgrades before you build.
 
-00:05:06.853 --> 00:05:10.259 line:1%
-keeps backup power close
-to the patients who depend on it.
+00:05:11.350 --> 00:05:13.508 line:1%
+Get MicrogridUP on GitHub.
 
-00:05:11.350 --> 00:05:12.823 line:1%
-Download MicrogridUP
-
-00:05:12.823 --> 00:05:17.169 line:1%
-and try the Lehigh example
-at microgridup.org.
+00:05:13.508 --> 00:05:17.018 line:1%
+Open the Lehigh example
+and try your own design.
 
 00:05:17.520 --> 00:05:19.800 line:1%
 [Music fades]

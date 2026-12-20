@@ -7,33 +7,36 @@ The 48-hour challenge
 Start a project
 
 00:00:50.250 --> 00:01:11.000
-Match meter names to the circuit
+Estimate loads or use meter data
 
 00:01:11.000 --> 00:01:40.000
-Build a simple circuit with the wizard
+Upload a circuit or use the wizard
 
-00:01:40.000 --> 00:02:00.400
-Upload an existing circuit and select critical loads
+00:01:40.000 --> 00:02:00.500
+Select critical loads at Lehigh
 
-00:02:00.400 --> 00:02:20.000
-Set the outage location and duration
+00:02:00.500 --> 00:02:20.000
+Set the target and outage history
 
-00:02:20.000 --> 00:03:00.830
-Compare one microgrid with four
+00:02:20.000 --> 00:02:54.000
+Inspect microgrid boundaries
 
-00:03:00.830 --> 00:03:21.000
-Choose equipment and run the model
+00:02:54.000 --> 00:03:21.000
+Set equipment costs and fuel limits
 
 00:03:21.000 --> 00:03:49.600
-Read the first results
+Read the 48-hour coverage results
 
-00:03:49.600 --> 00:04:18.540
-Test a standby design
+00:03:49.600 --> 00:04:11.000
+Test standby generation
 
-00:04:18.540 --> 00:04:48.660
-Compare costs and hospital downtime
+00:04:11.000 --> 00:04:26.000
+Compare projects
 
-00:04:48.660 --> 00:05:11.000
+00:04:26.000 --> 00:04:48.700
+Check faults inside the base
+
+00:04:48.700 --> 00:05:11.000
 Recommendation for Lehigh
 
 00:05:11.000 --> 00:05:20.000
