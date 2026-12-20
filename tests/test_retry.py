@@ -160,7 +160,7 @@ class RetryTests(unittest.TestCase):
 			self.assertEqual(response.status_code, 302, response.data)
 			data, source, limits = worker.call_args.kwargs['args']
 		self.assertEqual(source, self.failed)
-		self.assertEqual(limits, {'mg0': 360})
+		self.assertEqual(limits, {'mg0': {'seconds': 360, 'loads': ['school']}})
 		self.assertNotIn('retryLonger', data)
 		self.assertEqual(self.contents(), self.published)
 
@@ -258,6 +258,56 @@ class RetryTests(unittest.TestCase):
 		self.assertNotIn('Retry latest attempt', self.client.get('/load/west').text)
 		self.assertEqual(self.client.get('/retry/west').status_code, 409)
 		self.assertEqual(self.contents(), self.published)
+
+	def rename_to_east(self):
+		response = self.client.post('/rename' + self.edit_query(), json={'project': 'west', 'new_name': 'east'})
+		self.assertEqual(response.status_code, 200, response.data)
+		self.assertFalse(self.failed.exists())
+		return self.live.with_name('east')
+
+	def test_rename_keeps_an_attempt_that_stopped_before_saving_its_inputs(self):
+		# The rerun saved allInputData.json, then stopped while copying its files, so main never removed the marker.
+		(self.failed / '0cancelled.txt').rename(self.failed / '0crashed.txt')
+		(self.failed / mgu.INPUTS_PENDING).touch()
+		(self.failed / 'logs.log').write_text('copy failed\n')
+		self.assertEqual(self.client.get('/check_status/west').json['status'], 'crashed')
+		self.assertEqual(self.client.get('/retry/west').status_code, 409)
+		east = self.rename_to_east()
+		self.assertEqual(self.client.get('/check_status/east').json['status'], 'crashed')
+		page = self.client.get('/load/east').text
+		self.assertIn('Edit last successful study', page)
+		self.assertNotIn('Retry latest attempt', page)
+		self.assertEqual(self.client.get('/get_logs/east').json['logs'], ['copy failed\n'])
+		self.assertIn('clinic design', self.client.get('/edit/east').text)
+		self.assertEqual(json.loads((east / 'allInputData.json').read_text())['MODEL_DIR'], 'east')
+		self.assertEqual(self.client.get('/retry/east').status_code, 409)
+
+	def test_rename_after_a_killed_attempt_keeps_its_retry(self):
+		# A killed server leaves .mgu-run, with no lock held, and 0running.txt.
+		(self.failed / '0cancelled.txt').unlink()
+		(self.failed / '.mgu-run').write_text('a' * 32)
+		(self.failed / '0running.txt').touch()
+		self.assertEqual(self.client.get('/check_status/west').json['status'], 'interrupted')
+		self.assertIn('school design', self.client.get('/retry/west').text)
+		form = dict(self.retry_form(), MODEL_DIR='east')
+		east = self.rename_to_east()
+		attempt = gui._pending(east)
+		self.assertEqual(self.client.get('/check_status/east').json['status'], 'interrupted')
+		page = self.client.get('/load/east').text
+		self.assertIn('href="/retry/east">Retry latest attempt', page)
+		self.assertIn('href="/edit/east">Edit last successful study', page)
+		self.assertIn('clinic design', self.client.get('/edit/east').text)
+		page = self.client.get('/retry/east').text
+		self.assertIn('school design', page)
+		revision = re.search(r'id="retry-note" data-revision="([a-f0-9]+)"', page)[1]
+		with patch.object(gui.multiprocessing, 'Process') as worker:
+			response = self.client.post('/run?retry=' + revision, data=form)
+			self.assertEqual(response.status_code, 302, response.data)
+			data, source = worker.call_args.kwargs['args']
+		self.assertEqual(source, attempt)
+		self.assertEqual(data['MODEL_DIR'], 'east')
+		for key in ('LOAD_CSV', 'BASE_DSS', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV'):
+			self.assertEqual(Path(data[key]).parent, attempt)
 
 	def test_interrupted_first_run_can_retry_without_a_previous_report(self):
 		shutil.rmtree(self.live)
