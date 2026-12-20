@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 
 import microgridup
+import microgridup_design as design
+from microgridup_reports import report_folders
 from microgridup_resilience import hourly_survival
 import microgridup_study as study_info
 
@@ -115,7 +117,16 @@ def _study(directory, inputs):
 		'island settings': {}, 'island overrides': {}, 'equipment ratings': {}}
 	details['software versions'] = study_info.software_versions(study_info.saved_metadata(directory / study_info.RUN_FILE))
 	warnings = directory / 'user_warnings.txt'
-	messages = study_info.warnings_by_priority(warnings.read_text(), directory) if warnings.is_file() else {}
+	text = warnings.read_text() if warnings.is_file() else ''
+	# The overview checks the generator output of every design page it shows each time it is built, and a report refresh keeps the
+	# saved user_warnings.txt as it was. Check the same REopt folders the same way, so the low generator output warnings match the
+	# overview. A warning that user_warnings.txt already holds is counted once
+	for name, folder in report_folders(directory, sorted(islands))[0].items():
+		loading = design._generator_loading_warning(json.loads((directory / folder / 'allInputData.json').read_text()),
+			json.loads((directory / folder / 'allOutputData.json').read_text()))
+		if loading:
+			text += f'\n{name} — {loading["message"]}'
+	messages = study_info.warnings_by_priority(text, directory)
 	quick = inputs['REOPT_INPUTS'].get('solverTolerance') == .15
 	solver, solved_gaps = [], []
 	reports, durations, fuel, years = [], [], [], set()
