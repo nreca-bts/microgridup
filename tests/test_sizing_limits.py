@@ -1,10 +1,12 @@
 """Exercise REopt equipment limits and the boundary between grid and outage operation."""
+from datetime import datetime, timedelta
 import json
 import logging
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import microgridup_design as design
 import microgridup_study as study
@@ -134,6 +136,47 @@ class SizingLimitTests(unittest.TestCase):
 			self.assertIn('east reached the REopt time limit', text)
 			self.assertIn('30% minimum (3.00 kW) in 1 of 3 outage hours, reaching 1.000 kW', text)
 		self.inputs['minGenLoading'] = 0
+		self.assertIsNone(design._generator_loading_warning(self.inputs, self.outputs))
+
+	def test_outage_markers_match_warning_and_use_each_plots_calendar(self):
+		# A stopped hour and the first hour at full load must not be marked.
+		def stack(x):
+			return json.dumps([{'x': x, 'y': self.outputs['powerDiesel1'], 'stackgroup': 'one'}])
+		hours = list(range(8760))
+		dates = [(datetime(2017, 1, 1) + timedelta(hours=i)).isoformat() for i in hours]
+		self.outputs.update(powerGenerationData1=stack(hours), dieselData1=stack(dates), solarData1=stack(hours), windData1='[]')
+		self.verify()
+		with patch.object(design.go.Figure, 'to_html', autospec=True, return_value='') as render:
+			design._microgrid_design_output(str(self.folder), logging.getLogger(__name__), strict=True)
+		load, solar, diesel = [call.args[0] for call in render.call_args_list[:3]]
+		self.assertEqual(render.call_args_list[2].kwargs['div_id'], 'generator-dispatch')
+		self.assertEqual(len(solar.data), 1)
+		self.assertFalse(solar.layout.updatemenus)
+		for fig, times in ((load, hours), (diesel, dates)):
+			self.assertEqual(len(fig.data), 2)
+			flag = fig.data[1]
+			self.assertEqual(list(flag.x), [times[-1]])
+			self.assertEqual(list(flag.customdata[0]), [8760, 1])
+			self.assertIsNone(flag.stackgroup)
+			self.assertIn('Minimum 3.00 kW', flag.hovertemplate)
+			zoom, reset = fig.layout.updatemenus[0].buttons
+			self.assertEqual(zoom.args[0]['xaxis.range'], [times[-4], times[-1]])
+			self.assertTrue(reset.args[0]['xaxis.autorange'])
+		self.assertEqual(load.data[1].yaxis, 'y2')
+		self.assertEqual(list(diesel.data[1].y), [1])
+		self.assertEqual(diesel.data[0].customdata[-2], '')
+		self.assertIn('Hour 8760 · Generator output 1.000 kW', diesel.data[0].customdata[-1])
+
+	def test_mark_only_running_hours_strictly_below_the_outage_minimum(self):
+		self.inputs.update(outage_start_hour=1, outageDuration=5)
+		self.outputs['powerDiesel1'][:6] = [1.5, 0, .001, 2.99, 3, 1.25]
+		loading = design._generator_loading_warning(self.inputs, self.outputs)
+		self.assertEqual(loading['indices'], [0])
+		self.assertEqual(loading['output'], [1.5])
+		partial = design.go.Figure([{'x': [1], 'y': [1.5]}])
+		design._mark_low_generation(partial, loading, detail=True)
+		self.assertEqual(len(partial.data), 1)
+		self.outputs['powerDiesel1'][0] = 3
 		self.assertIsNone(design._generator_loading_warning(self.inputs, self.outputs))
 
 	def test_no_phantom_outage_in_economic_benchmark(self):

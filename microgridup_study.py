@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import re
+from urllib.parse import quote
 
 RUN_FILE = Path('study_run.json')
 VERSION = re.compile(r'v[0-9]+[.][0-9]+[.][0-9]+(?:[+](?:changes|rebuild))?')
@@ -24,6 +25,28 @@ def build_info():
 def record_run(seconds):
 	"""Use the original release even if a report is refreshed on a newer host."""
 	RUN_FILE.write_text(json.dumps(dict(**build_info(), analysis_seconds=round(seconds, 1)), indent=2))
+
+
+def saved_metadata(path):
+	"""Older projects may lack solve status or the original build record."""
+	try:
+		data = json.loads(path.read_text())
+	except (OSError, ValueError):
+		return {}
+	return data if isinstance(data, dict) else {}
+
+
+def software_versions(run):
+	"""Retain exact revisions for comparison, even if two builds display the same tag."""
+	versions = {}
+	version = run.get('version')
+	if isinstance(version, str) and VERSION.fullmatch(version):
+		versions['MicrogridUP'] = version
+	for key, label in [('microgridup', 'MicrogridUP revision'), ('omf', 'OMF revision')]:
+		revision = run.get(key)
+		if isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
+			versions[label] = revision
+	return versions
 
 
 def headline(inputs, summary, service):
@@ -77,6 +100,12 @@ def procurement(summary, service):
 	return rows
 
 
+def relative_gap(results, suffix=''):
+	gap = results.get('relative_gap' + suffix)
+	if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0:
+		return f'{gap:.2%}'
+
+
 def solver_warnings(name, results, saved_status=None):
 	"""Qualify the estimate for the case that stopped early, including a baseline-only stop."""
 	warnings = []
@@ -88,8 +117,8 @@ def solver_warnings(name, results, saved_status=None):
 		limit = 'time limit' if status == 'timed-out' else 'solver limit'
 		if status == 'suboptimal' and stop in ('ITERATION_LIMIT', 'NODE_LIMIT', 'OBJECTIVE_LIMIT', 'SOLUTION_LIMIT'):
 			limit = stop.lower().replace('_', ' ')
-		gap = results.get('relative_gap' + suffix)
-		detail = f' (relative gap {gap:.2%})' if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0 else ''
+		gap = relative_gap(results, suffix)
+		detail = f' (relative gap {gap})' if gap else ''
 		effect = 'Estimated savings may change.' if suffix else 'A lower-cost design may exist.'
 		warnings.append(f'{case} reached the REopt {limit}. Using a feasible solution{detail}. {effect}')
 	return warnings
@@ -98,22 +127,15 @@ def solver_warnings(name, results, saved_status=None):
 def details(inputs, folders):
 	"""Read saved data only, including for projects created before build IDs were captured."""
 	rows = []
-	try:
-		run = json.loads(RUN_FILE.read_text())
-	except (OSError, ValueError):
-		run = {}
-	if isinstance(run, dict):
-		for key, label in [('microgridup', 'MicrogridUP'), ('omf', 'OMF')]:
-			revision = run.get(key)
-			version = run.get('version')
-			if key == 'microgridup' and isinstance(version, str) and VERSION.fullmatch(version):
-				rows.append((label, version))
-			elif isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision):
-				rows.append((label, revision[:12]))
-		if run.get('analysis_seconds') is not None:
-			rows.append(('Analysis time', f"{run['analysis_seconds']} s"))
-	if not any(label in ('MicrogridUP', 'OMF') for label, _ in rows):
-		rows.insert(0, ('Build revisions', 'Not recorded'))
+	run = saved_metadata(RUN_FILE)
+	versions = software_versions(run)
+	for label in ('MicrogridUP', 'OMF'):
+		if revision := versions.get(label) or versions.get(label + ' revision', '')[:12]:
+			rows.append((label, revision))
+	if not versions:
+		rows.append(('Build revisions', 'Not recorded'))
+	if run.get('analysis_seconds') is not None:
+		rows.append(('Analysis time', f"{run['analysis_seconds']} s"))
 	files = [Path(str(inputs[k]).replace('\\', '/')).name
 		for k in ('BASE_DSS', 'LOAD_CSV', 'OUTAGE_CSV', 'ADDITIONAL_LOADSHAPE_CSV') if inputs.get(k)]
 	rows.append(('Saved inputs', ', '.join(files)))
@@ -121,29 +143,40 @@ def details(inputs, folders):
 	for key, label in [('year', 'Load year'), ('analysisYears', 'Analysis years')]:
 		if key in settings:
 			rows.append((label, settings[key]))
+	quick = settings.get('solverTolerance') == .15
+	if quick:
+		rows.append(('Solver mode', 'Quick solve (15% target)'))
 	for name, folder in folders.items():
 		path = Path(folder, 'results.json')
 		if path.is_file():
-			solve = json.loads(path.read_text())
+			solve = saved_metadata(path)
 			seconds = solve.get('solver_seconds')
 			timing = f' ({seconds:.1f} s)' if isinstance(seconds, (int, float)) else ''
-			rows.append((f'REopt · {name}', str(solve.get('status') or 'Status not recorded') + timing))
+			status = str(solve.get('status') or 'Status not recorded')
+			if quick and status == 'optimal':
+				status = '15% target met'
+				if gap := relative_gap(solve):
+					status += f' · relative gap {gap}'
+			rows.append((f'REopt · {name}', status + timing))
 			if solve.get('status_bau') in ('timed-out', 'suboptimal'):
 				rows.append((f'REopt · {name} baseline', solve['status_bau']))
 	return rows
 
 
-def warning_hint(message):
+def warning_hint(message, directory=Path('.')):
 	"""Link common messages to existing evidence. Keep unrecognized warnings visible."""
 	if ' reached the REopt ' in message and 'limit.' in message:
 		return 'Solver', 'Study details', '#study-details'
+	if match := re.match(r'([^/\\]+) — Generator output falls below the selected ', message):
+		folder = 'reopt_' + match[1]
+		return 'Warning', 'Dispatch', f'{quote(folder)}/cleanMicrogridDesign.html#generator-dispatch'
 	if message.startswith('Supporting critical loads across microgrids assumes'):
 		return 'Note', 'Upgrade costs', '#upgrades'
 	if message.startswith(('Skipping the central comparison', 'Skipping the economic comparison')):
 		return 'Note', 'Inputs', 'view_inputs.html'
 	if 'outage starts' in message or 'hourly survival' in message:
 		return 'Warning', 'Coverage', '#coverage'
-	if 'Oneline diagram' in message and Path('circuit_oneline.html').is_file():
+	if 'Oneline diagram' in message and (directory / 'circuit_oneline.html').is_file():
 		return 'Warning', 'Oneline', 'circuit_oneline.html'
 	if 'Oneline diagram' in message or 'loads use phases' in message or 'no coordinates' in message:
 		return 'Warning', 'Map', 'circuit_map/geoJson_offline.html'
@@ -155,7 +188,7 @@ def warning_hint(message):
 		return 'Warning', 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'
 	if message.startswith(('Grid-connected OpenDSS power', 'Grid-connected dispatch')):
 		chart = 'timeseries_gen.csv.plot.html'
-		return ('Warning', 'Interconnection', chart) if Path(chart).is_file() else ('Warning', '', '')
+		return ('Warning', 'Interconnection', chart) if (directory / chart).is_file() else ('Warning', '', '')
 	if message.startswith('Grid-connected'):
 		return 'Warning', 'Interconnection', 'timeseries_load.csv.plot.html'
 	if message.startswith(('Control simulation', 'Control simulates', 'Islanded')) or any(phrase in message for phrase in (
@@ -167,13 +200,13 @@ def warning_hint(message):
 	return 'Warning', 'Inputs', 'view_inputs.html'
 
 
-def warnings_by_priority(text):
+def warnings_by_priority(text, directory=Path('.')):
 	"""Keep actionable warnings above informational notes and suppress exact duplicates."""
 	items = {}
 	for message in text.splitlines():
 		message = message.strip()
 		if message and message != 'None':
-			items[message] = warning_hint(message)
+			items[message] = warning_hint(message, directory)
 
 	def priority(row):
 		message, (kind, label, _) = row
@@ -181,7 +214,9 @@ def warnings_by_priority(text):
 			return 0
 		if label == 'Coverage':
 			return 1
-		return 3 if kind == 'Note' else 2
+		if label in ('Dispatch', 'Interconnection'):
+			return 2
+		return {'Warning': 3, 'Solver': 4, 'Note': 5}[kind]
 
 	return dict(sorted(items.items(), key=priority))
 

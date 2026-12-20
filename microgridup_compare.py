@@ -10,7 +10,7 @@ import re
 
 import microgridup
 from microgridup_resilience import hourly_survival
-from microgridup_study import warnings_by_priority
+import microgridup_study as study_info
 
 
 # Only additive measures can be totaled across islands. A shared-meter NPV
@@ -30,6 +30,7 @@ LABELS = {
 	'fuelAvailable': 'Fuel limit (gal)', 'dieselFuelCostGal': 'Fuel price ($/gal)', 'dieselMax': 'Generator maximum (kW)',
 	'discountRate': 'Discount rate (%/year)', 'omCostEscalator': 'O&M escalation (%/year)',
 	'minGenLoading': 'Minimum generator loading (%)', 'batterySocMinFraction': 'Minimum state of charge (%)',
+	'solverTolerance': 'REopt target gap (%)',
 }
 
 
@@ -43,7 +44,7 @@ def _number(value):
 def _setting(key, value):
 	"""Use the editor's units, including the fractions saved by REopt."""
 	label = LABELS.get(key) or re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', key).replace('_', ' ').capitalize()
-	if key in ('discountRate', 'omCostEscalator', 'minGenLoading', 'batterySocMinFraction') or key.endswith('ItcPercent'):
+	if key in ('discountRate', 'omCostEscalator', 'minGenLoading', 'batterySocMinFraction', 'solverTolerance') or key.endswith('ItcPercent'):
 		if key.endswith('ItcPercent'):
 			label = key.removesuffix('ItcPercent').capitalize() + ' tax credit (%)'
 		if value is not None:
@@ -54,7 +55,9 @@ def _setting(key, value):
 
 
 def _project_settings(inputs):
-	project = dict(_setting(key, value) for key, value in inputs['REOPT_INPUTS'].items())
+	# Older projects used the standard 5% target implicitly.
+	settings = {'solverTolerance': .05, **inputs['REOPT_INPUTS']}
+	project = dict(_setting(key, value) for key, value in settings.items())
 	for key in ('QSTS_STEPS', 'FAULTED_LINES', 'LOAD_GROWTH_PERCENT', 'ADDITIONAL_LOADSHAPE_METER',
 			'singlePhaseRelayCost', 'threePhaseRelayCost'):
 		if key in inputs:
@@ -85,6 +88,23 @@ def _island_details(details, name, island, critical, report):
 			details['island overrides'][f'{name} · {label}'] = value
 
 
+def _solver_notes(folder, name, quick, messages):
+	"""Only compare the islands that contributed to the displayed costs."""
+	result = study_info.saved_metadata(folder / 'results.json')
+	if not result.get('status'):
+		result['status'] = study_info.saved_metadata(folder / 'allOutputData.json').get('solverStatus1')
+	limits, gaps = study_info.solver_warnings(name, result), []
+	for suffix, case in (('', name), ('_bau', name + ' existing-system baseline')):
+		status = result.get('status' + suffix)
+		if not status:
+			# Some older runs retained the warning but no structured status.
+			limits.extend(message for message in messages if message.startswith(case + ' reached the REopt '))
+		elif status == 'optimal' and quick:
+			if gap := study_info.relative_gap(result, suffix):
+				gaps.append(f'{case} met the Quick solve target with a relative gap of {gap}.')
+	return limits, gaps
+
+
 def _study(directory, inputs):
 	islands = inputs['MICROGRIDS']
 	if not isinstance(islands, dict) or not islands or any(not name or Path(name).name != name for name in islands):
@@ -93,6 +113,11 @@ def _study(directory, inputs):
 	critical = meters.intersection(load.casefold() for load in inputs['CRITICAL_LOADS'])
 	details = {'assigned meters': {}, 'existing equipment': {}, 'study inputs': _project_settings(inputs), 'fuel per island': {},
 		'island settings': {}, 'island overrides': {}, 'equipment ratings': {}}
+	details['software versions'] = study_info.software_versions(study_info.saved_metadata(directory / study_info.RUN_FILE))
+	warnings = directory / 'user_warnings.txt'
+	messages = study_info.warnings_by_priority(warnings.read_text(), directory) if warnings.is_file() else {}
+	quick = inputs['REOPT_INPUTS'].get('solverTolerance') == .15
+	solver, solved_gaps = [], []
 	reports, durations, fuel, years = [], [], [], set()
 	# Keep one mask for the same 8,760 start hours across every island.
 	covered = [True] * 8760 if critical else None
@@ -112,6 +137,9 @@ def _study(directory, inputs):
 		island = islands[name]
 		_island_details(details, name, island, critical, report)
 		reopt = (island.get('parameter_overrides') or {}).get('reopt_inputs') or {}
+		limits, gaps = _solver_notes(folder, name, quick, messages)
+		solver.extend(limits)
+		solved_gaps.extend(gaps)
 		year = settings.get('year', reopt.get('year', inputs['REOPT_INPUTS'].get('year')))
 		years.add(str(year))
 		details['fuel per island'][f'{name} (gal)'] = fuel[-1]
@@ -136,11 +164,13 @@ def _study(directory, inputs):
 	values.update({'Islands': len(islands), 'Assigned loads': len(meters), 'Assigned critical loads': len(critical),
 		'Total fuel allowance (gal)': sum(fuel) if None not in fuel else None,
 		STARTS: sum(covered) if covered is not None else None})
-	warnings = directory / 'user_warnings.txt'
-	messages = warnings_by_priority(warnings.read_text()) if warnings.is_file() else {}
-	electrical = [text for text, (_, label, _) in messages.items() if label in ('Interconnection', 'Control')
+	electrical = [text for text, (_, label, _) in messages.items() if label in ('Interconnection', 'Control', 'Dispatch')
 		or text.startswith('Grid-connected') or 'Oneline diagram' in text]
-	return dict(name=directory.name, values=values, details=details, electrical=electrical,
+	# Keep early stops visible even when other islands met the Quick solve target.
+	if quick:
+		solver.append('Quick solve used a 15% target. A lower-cost design may exist.')
+		solver.extend(solved_gaps)
+	return dict(name=directory.name, values=values, details=details, electrical=electrical, solver=solver,
 		covered=covered, years=years, critical=critical, durations=set(durations),
 		target=', '.join(map(str, sorted(set(durations)))), fuel=sorted(set(fuel), key=lambda v: math.inf if v is None else v))
 
@@ -283,7 +313,8 @@ def comparison_csv(results, download):
 			for label, count in starts['counts'].items():
 				write(f"{starts['year']} · {starts['target']} h", label, None, None, None, count)
 		for study in results['studies']:
-			for warning in study['electrical']:
-				write('Electrical warnings', study['name'], warning if study is left else None,
-					warning if study is right else None, None, None)
+			for title, notes in [('Solver notes', study['solver']), ('Electrical warnings', study['electrical'])]:
+				for warning in notes:
+					write(title, study['name'], warning if study is left else None,
+						warning if study is right else None, None, None)
 	return stream.getvalue()
