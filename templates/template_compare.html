@@ -18,6 +18,9 @@
         .differences tr > * { text-align: left; }
         .differences caption { text-align: left; margin: .75rem 0 .35rem; font-weight: bold; }
         .note { border-left: 3px solid #a76610; background: #fff1d4; padding: .65rem .85rem; }
+        .solver-notes p, .solver-notes ul { margin: .2rem 0; }
+        .solver-notes ul { padding-left: 1.25rem; }
+        .solver-notes details { margin: .25rem 0; }
         main a, summary { color: var(--green); }
         summary { cursor: pointer; overflow-wrap: anywhere; }
         details { margin-top: .75rem; }
@@ -70,7 +73,11 @@
                     {% for key, a, b in changes %}
                         <tr><th scope="row">{{ key }}</th>
                         {% for value in (a, b) %}
+                            {% if label == 'software versions' and value and key.endswith(' revision') %}
+                            <td title="{{ value }}">{{ value[:12] }}</td>
+                            {% else %}
                             <td>{{ '—' if value is none else ('Empty' if value == '' else value) }}</td>
+                            {% endif %}
                         {% endfor %}
                         </tr>
                     {% endfor %}
@@ -78,6 +85,20 @@
                 </table>
                 {% endfor %}
             </details>
+            {% endif %}
+            {% if studies[0].solver or studies[1].solver %}
+            <section class="note solver-notes" aria-label="REopt cost estimates">
+                {% for project in studies if project.solver %}
+                <p><strong>{{ project.name }}</strong> · {{ project.solver[0] }}</p>
+                {% if project.solver | length > 1 %}
+                <details>
+                    <summary>{{ project.name }} · {{ project.solver | length - 1 }} more REopt {{ 'note' if project.solver | length == 2 else 'notes' }}</summary>
+                    <ul>{% for note in project.solver[1:] %}<li>{{ note }}</li>{% endfor %}</ul>
+                </details>
+                {% endif %}
+                {% endfor %}
+                <p>Each relative gap applies to the solver’s objective. Capital costs can change by a different percentage.</p>
+            </section>
             {% endif %}
             <table aria-label="Saved project results">
                 <thead>

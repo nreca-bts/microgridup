@@ -52,6 +52,17 @@ class StudyDetailsTests(unittest.TestCase):
 			study.RUN_FILE.write_text('broken')
 			self.assertIn(('Build revisions', 'Not recorded'), study.details(self.inputs, {}))
 
+	def test_quick_solve_reports_recorded_gap_and_distinguishes_limits(self):
+		self.inputs['REOPT_INPUTS']['solverTolerance'] = .15
+		Path('reopt_a').mkdir()
+		Path('reopt_a/results.json').write_text(json.dumps(dict(status='optimal', relative_gap=.1234)))
+		Path('reopt_b').mkdir()
+		Path('reopt_b/results.json').write_text(json.dumps(dict(status='timed-out', relative_gap=.22)))
+		details = dict(study.details(self.inputs, {'a': 'reopt_a', 'b': 'reopt_b'}))
+		self.assertEqual(details['Solver mode'], 'Quick solve (15% target)')
+		self.assertEqual(details['REopt · a'], '15% target met · relative gap 12.34%')
+		self.assertEqual(details['REopt · b'], 'timed-out')
+
 	def test_voltage_and_equipment_links_point_to_the_matching_evidence(self):
 		message = 'More than one load voltage is specified on microgrid mg0. Check Oneline diagram.'
 		self.assertEqual(study.warning_hint(message)[1], 'Map')
@@ -93,10 +104,11 @@ class StudyDetailsTests(unittest.TestCase):
 		hints = study.warnings_by_priority('one\ntwo\nthree\n' + warning)
 		template = Path(__file__).resolve().parents[1] / 'templates/template_overview.html'
 		page = Template(template.read_text()).render(inputs={}, summary={'Microgrid Name': []}, warnings=hints)
-		first, rest = page.split('<details id="more-warnings">')
+		first, rest = page.split('<details class="review-group">', 1)
 		self.assertIn('REopt stopped early', first)
 		self.assertIn('Minimum cost was not proven', first)
 		self.assertIn(warning, rest)
+		self.assertIn('<summary>REopt limits (1)</summary>', rest)
 		self.assertEqual(study.solver_warnings('clinic', dict(status='optimal', status_bau='optimal')), [])
 
 	def test_long_lists_keep_electrical_limits_and_missed_starts_in_view(self):
@@ -106,10 +118,23 @@ class StudyDetailsTests(unittest.TestCase):
 		hints = study.warnings_by_priority('\n'.join(messages))
 		template = Path(__file__).resolve().parents[1] / 'templates/template_overview.html'
 		page = Template(template.read_text()).render(inputs={}, summary={'Microgrid Name': []}, warnings=hints)
-		first, rest = page.split('<details id="more-warnings">')
+		first, rest = page.split('<details class="review-group">', 1)
 		for message in messages[3:]:
 			self.assertIn(message, first)
 		for message in messages[:3]:
 			self.assertIn(message, rest)
 		self.assertIn('hosting_capacity/traditionalGraphTable.html', rest)
-		self.assertIn('<summary>3 more</summary>', rest)
+		for group in ('Interconnection', 'Inputs', 'Notes'):
+			self.assertIn(f'<summary>{group} (1)</summary>', rest)
+
+	def test_dispatch_warning_links_and_solver_notes_appear_once(self):
+		warning = 'East & West — Generator output falls below the selected 30% minimum'
+		limit, = study.solver_warnings('mgEconomic', {'status': 'timed-out'})
+		hints = study.warnings_by_priority(f'{warning}\n{limit}\n{warning}')
+		template = Path(__file__).resolve().parents[1] / 'templates/template_overview.html'
+		page = Template(template.read_text()).render(inputs={}, summary={'Microgrid Name': []},
+			warnings=hints, economic_available=True, economic=dict(solver_notes=[limit], rows=[], capital=1, net_capital=1, npv=0))
+		self.assertEqual(page.count(limit), 1)
+		self.assertEqual(page.count('East &amp; West — Generator'), 1)
+		self.assertIn('href="reopt_East%20%26%20West/cleanMicrogridDesign.html#generator-dispatch" data-report="Dispatch"', page)
+		self.assertNotIn('Dispatch', study.warning_hint('../bad — Generator output falls below the selected 30% minimum'))
