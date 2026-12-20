@@ -27,9 +27,6 @@ class ComparisonTests(unittest.TestCase):
 		self.addCleanup(os.chdir, Path.cwd())
 		os.chdir(folder.name)
 		self.data = json.loads((EXAMPLE / 'allInputData.json').read_text())
-		# The test solver serves every critical meter with diesel alone.
-		# Give the pooled case all four islands' fuel for this fixture.
-		self.data['REOPT_INPUTS']['fuelAvailable'] *= len(self.data['MICROGRIDS'])
 		self.logger = logging.getLogger(__name__)
 
 		for filename in ('loads.csv', 'circuit.dss'):
@@ -152,6 +149,16 @@ class ComparisonTests(unittest.TestCase):
 			inputs = json.loads(Path('reopt_' + name, 'allInputData.json').read_text())
 			self.assertEqual(inputs['fuelAvailable'], 12000)
 		self.assertEqual(self.data['REOPT_INPUTS']['fuelAvailable'], 3500)
+
+	@patch.object(design, '_microgrid_design_output')
+	@patch.object(design.__neoMetaModel__, 'runForeground', side_effect=write_solved_profiles)
+	def test_pooled_design_gets_the_fuel_of_every_island(self, *_):
+		# The example enters 3,000 gal for each of its four microgrids. The test solver serves the pooled critical meters with diesel alone.
+		self.assertEqual(self.data['REOPT_INPUTS']['fuelAvailable'], 3000)
+		self.assertNotIn('SITE_FUEL_GAL', self.data)
+		self.assertTrue(self.compare())
+		inputs = json.loads(Path('reopt_mgCentral', 'allInputData.json').read_text())
+		self.assertEqual(inputs['fuelAvailable'], 12000)
 
 	def test_pooled_design_uses_island_meters_assets_and_settings(self):
 		# A failed run can leave the directory without usable results.
