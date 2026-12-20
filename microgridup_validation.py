@@ -3134,9 +3134,13 @@ def _check_design_settings(data):
 	problems = []
 	relay_keys = ('singlePhaseRelayCost', 'threePhaseRelayCost')
 	project = data['REOPT_INPUTS']
+	if project.get('solverTolerance', 0.05) not in (0.05, 0.15):
+		problems.append('REopt solverTolerance must be 0.05 (Standard) or 0.15 (Quick solve).')
 	runs = [('Project', project, data)]
 	for name, island in data['MICROGRIDS'].items():
 		overrides = island['parameter_overrides']
+		if 'solverTolerance' in overrides['reopt_inputs']:
+			problems.append(f'Microgrid "{name}": choose one REopt solve mode for the whole project.')
 		if any(key in overrides for key in relay_keys) or overrides['reopt_inputs']:
 			runs.append((f'Microgrid "{name}"', {**project, **overrides['reopt_inputs']}, overrides))
 	for label, settings, costs in runs:

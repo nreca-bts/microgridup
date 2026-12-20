@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { monitorRun, runTiming } from '../../static/js/progress.js';
+import { islandText, monitorRun, runTiming } from '../../static/js/progress.js';
 
 async function scenario(states) {
     const events = [];
@@ -24,6 +24,14 @@ async function scenario(states) {
 }
 
 describe('Run monitoring', () => {
+    it('shows worker time separately from queueing and retains failed island details', async () => {
+        assert.equal(islandText({name: 'mg0', status: 'queued'}), 'mg0 · queued');
+        assert.equal(islandText({name: 'mg0', status: 'running', seconds: 71}), 'mg0 · running · 1m 11s');
+        const islands = [{name: 'mg1', status: 'failed', seconds: 241}];
+        const run = await scenario([{status: 'crashed', islands}]);
+        assert.deepEqual(run.events.at(-2).at(-1), islands);
+    });
+
     it('shows elapsed time and the last log entry without treating a quiet solver as stalled', () => {
         assert.equal(runTiming({}), '');
         assert.equal(runTiming({elapsed_seconds: 0}), '0s elapsed');

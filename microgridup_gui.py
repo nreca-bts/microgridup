@@ -152,7 +152,7 @@ def _prepare_original(project, directory, data):
 				shutil.copyfile(project / name, directory / name)
 
 
-def _run_in_staging(data, *, project, directory, retry_source=None):
+def _run_in_staging(data, *, project, directory, retry_source=None, retry_limits=None):
 	# Only the isolated solver and its children use this root. File inputs point
 	# at the version selected in the editor or at newly staged uploads.
 	# A stopped copy can leave the previous meters beside a new circuit.
@@ -162,7 +162,7 @@ def _run_in_staging(data, *, project, directory, retry_source=None):
 	microgridup.PROJ_DIR = str(directory.parent)
 	if retry_source == directory:
 		import microgridup_resume
-		with microgridup_resume.stage(directory):
+		with microgridup_resume.stage(directory, retry_limits):
 			microgridup.main(data)
 		return
 	microgridup.main(data)
@@ -223,7 +223,7 @@ def _swap_report(project, directory):
 	shutil.rmtree(previous, ignore_errors=True)
 
 
-def _run_project(data, retry_source=None):
+def _run_project(data, retry_source=None, retry_limits=None):
 	from functools import partial
 	project = Path(microgridup.PROJ_DIR, data['MODEL_DIR'])
 	_restore_interrupted_publish(project)
@@ -239,7 +239,7 @@ def _run_project(data, retry_source=None):
 	if directory == retry_source:
 		(directory / 'output_final.html').unlink(missing_ok=True)
 	progress.clear_markers(directory)
-	solver = partial(_run_in_staging, project=project, directory=directory, retry_source=retry_source)
+	solver = partial(_run_in_staging, project=project, directory=directory, retry_source=retry_source, retry_limits=retry_limits)
 	try:
 		result = progress.supervise(directory, solver, data)
 		if result == 'complete' and directory != project:
@@ -262,10 +262,10 @@ class _ProjectRun:
 	def __setstate__(self, fd):
 		self.lock = os.fdopen(fd.detach(), 'ab')
 
-	def __call__(self, data, retry_source=None):
+	def __call__(self, data, retry_source=None, retry_limits=None):
 		with self.lock:
 			try:
-				_run_project(data, retry_source)
+				_run_project(data, retry_source, retry_limits)
 			finally:
 				self.lock.truncate(0)
 
@@ -602,6 +602,10 @@ def check_status(project):
 		run_id = progress.run_id(attempt)
 		if run_id:
 			payload.update(run_id=run_id, inputs_ready=_inputs_ready(attempt), **progress.activity(attempt))
+	elif status in ('crashed', 'cancelled', 'interrupted'):
+		islands = progress.stopped_islands(_attempt(Path(microgridup.PROJ_DIR, project)))
+		if islands:
+			payload['islands'] = islands
 	return jsonify(payload)
 
 
@@ -609,10 +613,12 @@ def check_status(project):
 def retry(project):
 	directory = Path(microgridup.PROJ_DIR, project)
 	status = _project_status(directory)
-	form = _retry_form(_attempt(directory), status)
+	attempt = _attempt(directory)
+	form = _retry_form(attempt, status)
 	if not form:
 		return 'This attempt is no longer available. Reopen the project to check its status.', 409
-	return render_template('template_new.html', in_data=form, iframe_mode=False, editing=True)
+	limits = progress.retry_limits(attempt, form) if status == 'crashed' else {}
+	return render_template('template_new.html', in_data=form, iframe_mode=False, editing=True, retry_limits=limits)
 
 
 @app.route('/edit/<project>')
@@ -1620,6 +1626,15 @@ def run():
 	absolute_model_directory = str(_editor_directory(model_name))
 	print(f'-------------------------------Running {model_name}.-------------------------------')
 	data = {**request.form}
+	# Only the server can identify a timed-out island in this locked revision.
+	# The allowance belongs to this attempt, not the project's economic inputs.
+	limits = {}
+	if data.pop('retryLonger', None):
+		if 'retry_source' not in g or not (g.retry_source / '0crashed.txt').is_file():
+			return jsonify(message='Reopen the failed attempt to retry it with more time.'), 409
+		limits = progress.retry_limits(g.retry_source, _saved_inputs(g.retry_source))
+		if not limits:
+			return jsonify(message='The failed attempt changed. Reopen the study before retrying.'), 409
 	if data.pop('onEditFlow', None) == 'false' and Path(absolute_model_directory).exists():
 		return jsonify(message=f'A project named "{model_name}" already exists. Reload before running.'), 409
 	data['BASE_DSS'] = _get_uploaded_file_filepath(absolute_model_directory, 'circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}', request, None, 'DSS_PATH')
@@ -1694,6 +1709,8 @@ def run():
 	# Kickoff the run
 	lock = g.project_locks[model_name]
 	args = (data, g.retry_source) if 'retry_source' in g else (data,)
+	if limits:
+		args += (limits,)
 	new_proc = multiprocessing.Process(target=_ProjectRun(lock), args=args)
 	lock.write(b'run')
 	lock.flush()
@@ -1852,6 +1869,12 @@ def _get_reopt_inputs(data):
 		'windMacrsOptionYears':         int(data['windMacrsOptionYears']),
 		'windItcPercent':               float(data['windItcPercent']),
 		'maxRuntimeSeconds':            int(data['maxRuntimeSeconds'])}
+	# Leave standard requests identical to older projects. OMF defaults to a 5% relative gap.
+	tolerance = data.pop('solverTolerance', '0.05')
+	if tolerance not in ('0.05', '0.15'):
+		raise ValueError('Choose Standard or Quick solve under Simulation settings.')
+	if tolerance == '0.15':
+		reopt_inputs['solverTolerance'] = 0.15
 	for k in reopt_inputs:
 		data.pop(k, None)
 	return reopt_inputs

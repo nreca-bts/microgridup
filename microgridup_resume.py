@@ -12,9 +12,9 @@ _retry = ContextVar('microgridup_retry', default=None)
 
 
 @contextmanager
-def stage(directory):
+def stage(directory, limits=None):
 	"""Scope the previous attempt to this launch, even if validation fails before REopt."""
-	token = _retry.set(Path(directory).resolve())
+	token = _retry.set((Path(directory).resolve(), limits or {}))
 	try:
 		yield
 	finally:
@@ -22,7 +22,12 @@ def stage(directory):
 
 
 def retrying():
-	return _retry.get() == Path.cwd()
+	attempt = _retry.get()
+	return attempt is not None and attempt[0] == Path.cwd()
+
+
+def retry_limits():
+	return _retry.get()[1] if retrying() else {}
 
 
 def solver_version(logger):
@@ -63,7 +68,9 @@ class IslandCheckpoints:
 	def _digest(self, folder, inputs):
 		# Compare the complete prepared request too. Removed overrides would be
 		# invisible to a comparison of only the keys left in the new request.
-		request = {k: v for k, v in inputs.items() if k not in ('created', 'runTime')}
+		# A different wall-clock budget does not invalidate an already verified
+		# design. The original solver input file is still hashed in full.
+		request = {k: v for k, v in inputs.items() if k not in ('created', 'runTime', 'maxRuntimeSeconds')}
 		key = [self.version, self.resources, folder.name, request]
 		digest = sha256(json.dumps(key, sort_keys=True).encode())
 		for name in _REQUIRED + _OPTIONAL:

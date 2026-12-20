@@ -109,15 +109,34 @@
                 overflow-y: auto;
                 max-height: 50vh;
             }
-            #run-notice, #run-timing, #previous-report, #run-hints {
+            #run-notice, #run-timing, #previous-report, #run-hints, #island-progress {
                 margin: .35rem 4% 1rem;
+            }
+            #island-progress:not(:empty) {
+                display: flex;
+                flex-wrap: wrap;
+                gap: .4rem;
+                padding: 0;
+                list-style: none;
+                font: .9rem/1.4 Arial, sans-serif;
+                font-variant-numeric: tabular-nums;
+            }
+            #island-progress li {
+                padding: .2rem .5rem;
+                background: #eee;
+                border-radius: .25rem;
+                overflow-wrap: anywhere;
+            }
+            #island-progress [data-status="failed"] {
+                color: #842119;
+                background: #fbeae8;
             }
             #run-timing {
                 color: #555;
                 font-size: .9rem;
                 font-variant-numeric: tabular-nums;
             }
-            #run-timing:empty, #run-notice:empty {
+            #run-timing:empty, #run-notice:empty, #island-progress:empty {
                 display: none;
             }
             #previous-report a {
@@ -220,6 +239,7 @@
                 <button hidden type="button" id="cancel-run" class="button">Cancel run</button>
             </div>
             <p id="run-timing"></p>
+            <ul id="island-progress" aria-label="REopt progress by microgrid"></ul>
             <p id="run-notice" role="status"></p>
             {% if hints %}
             <ul id="run-hints">
@@ -274,7 +294,7 @@
             </div>
         </main>
         <script type="module">
-            import { showProgress } from '/static/js/progress.js?stage=1';
+            import { showProgress } from '/static/js/progress.js?stage=2';
             showProgress({{ model_name | tojson }}, {{ (in_data | length > 0) | tojson }}, {{ status | tojson }});
         </script>
     </body>

@@ -87,6 +87,29 @@ class ResumeTests(unittest.TestCase):
 		design.run_reopt(self.data, self.logger, True)
 		self.assertEqual(len(self.solves), 4)
 
+	def test_retry_increases_only_timed_out_island_and_preserves_verified_results(self):
+		Path('.mgu-run').touch()
+		self.stop_after_three()
+		previous = json.loads(Path('.mgu-stage').read_text())
+		self.assertEqual(previous['islands']['mg3']['status'], 'failed')
+		with resume.stage(Path.cwd(), {'mg3': 360}):
+			design.run_reopt(self.data, self.logger, True)
+		self.assertEqual(self.solves, ['reopt_mg3'])
+		self.assertEqual(self.data['REOPT_INPUTS']['maxRuntimeSeconds'], 240)
+		jobs = json.loads(Path('.mgu-stage').read_text())['islands']
+		for name, job in jobs.items():
+			self.assertEqual(job['status'], 'complete' if name == 'mg3' else 'reused')
+			self.assertGreaterEqual(job['seconds'], 0)
+			inputs = json.loads(Path(f'reopt_{name}/allInputData.json').read_text())
+			self.assertEqual(int(inputs['maxRuntimeSeconds']), 360 if name == 'mg3' else 240)
+		# Changing only the budget should not rerun an already verified solve.
+		self.data['REOPT_INPUTS']['maxRuntimeSeconds'] = 480
+		self.solves.clear()
+		self.rendered.clear()
+		self.retry()
+		self.assertEqual(self.solves, [])
+		self.assertEqual(len(self.profiles), 1)
+
 	def test_changed_tariff_on_retry_of_first_run_solves_two_islands(self):
 		os.chdir(self.source.parent.parent)
 		self.source.rename('first-run')

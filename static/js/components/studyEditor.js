@@ -141,7 +141,8 @@ function review(fuel, overrides) {
         rate + (value('solarCanExport') === 'true' ? ' · Export credit $' + value('wholesaleCost') + '/kWh' : ' · No exports') +
             (value('solarCanCurtail') === 'true' ? ' · Curtailment allowed' : ' · No curtailment'),
         value('analysisYears') + ' years · ' + value('discountRate') + '% discount · ' + value('omCostEscalator') + '% O&M escalation',
-        value('QSTS_STEPS') + ' hourly interconnection steps · ' + value('maxRuntimeSeconds') + ' s REopt timeout',
+        value('QSTS_STEPS') + ' hourly interconnection steps · ' + value('maxRuntimeSeconds') + ' s REopt timeout' +
+            (field('solverTolerance')?.value === '0.15' ? ' · Quick solve (15% gap target)' : ''),
         ...overrideLines(overrides)
     ].filter(Boolean);
     const different = Object.keys(overrides).length > 1 && differentSettings(overrides,

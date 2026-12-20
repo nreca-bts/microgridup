@@ -41,6 +41,11 @@ class BackendInputTests(unittest.TestCase):
 		for name, mg in islands.items():
 			with self.subTest(island=name):
 				request = self.request_for(data, name)
+				if len(islands) == 1:
+					# Quick solve changes only the gap target. The scenario must stay identical.
+					original = run.call_args.args[0]
+					quick = dict(original, REOPT_INPUTS=dict(original['REOPT_INPUTS'], solverTolerance=0.15))
+					self.assertEqual(request, self.request_for(mgu.get_immutable_dict(quick), name, tolerance=0.15))
 				loads = list(mg['loads'])
 				critical = [meter for meter in loads if meter in data['CRITICAL_LOADS']]
 				priority = meters[critical].sum(axis=1)
@@ -52,7 +57,7 @@ class BackendInputTests(unittest.TestCase):
 				self.assertEqual(request['ElectricUtility']['outage_start_time_step'], start)
 				self.assertEqual(request['ElectricUtility']['outage_end_time_step'], start + 47)
 
-	def request_for(self, data, name):
+	def request_for(self, data, name, tolerance=0.05):
 		# SystemExit bypasses OMF's ordinary exception handler, which writes solver failures to disk.
 		with patch.object(design, '_wind_toolkit_covers', return_value=True), \
 				patch.object(design.reopt_jl, 'run_reopt_jl', side_effect=SystemExit('request ready')) as julia, \
@@ -64,7 +69,7 @@ class BackendInputTests(unittest.TestCase):
 		# Verify what reaches Julia, including every island in the parallel run.
 		mackelroy = data['MODEL_DIR'] == 'mackelroy'
 		self.assertEqual(julia.call_args.kwargs['max_runtime_s'], 360 if mackelroy else 240)
-		self.assertEqual(julia.call_args.kwargs['tolerance'], 0.05)
+		self.assertEqual(julia.call_args.kwargs['tolerance'], tolerance)
 		if mackelroy:
 			self.assertFalse(request['Generator']['only_runs_during_grid_outage'])
 		return request

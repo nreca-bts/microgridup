@@ -47,6 +47,16 @@ class SizingLimitTests(unittest.TestCase):
 		else:
 			design._raise_for_failed_reopt_run(str(self.folder))
 
+	def test_quick_solve_marks_report_and_keeps_feasibility_checks(self):
+		self.inputs['solverTolerance'] = 0.15
+		self.outputs.update(powerGenerationData1='[]', solarData1='[]', windData1='[]', dieselData1='[]')
+		self.verify()
+		self.assertFalse(design._reopt_cache_matches(self.folder, dict(self.inputs, solverTolerance='0.05')))
+		self.assertFalse(design._prepare_reopt_run(None, str(self.folder), self.inputs, False, logging.getLogger(__name__)))
+		self.assertIn('Quick solve (15% gap target)', (self.folder / 'cleanMicrogridDesign.html').read_text())
+		self.results['ElectricUtility']['electric_to_load_series_kw'][-1] = 1
+		self.verify(error='Grid imports')
+
 	def test_verified_early_stop_keeps_dispatch_and_warns_in_report_and_cache(self):
 		self.results.update(primal_status='FEASIBLE_POINT', termination_status='SOLUTION_LIMIT', relative_gap=.125,
 			status_bau='optimal', primal_status_bau='FEASIBLE_POINT', termination_status_bau='OPTIMAL')

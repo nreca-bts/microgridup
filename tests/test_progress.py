@@ -66,6 +66,30 @@ class ProgressTests(unittest.TestCase):
 		self.addCleanup(temp.cleanup)
 		self.folder = Path(temp.name)
 
+	def test_retry_budget_tracks_only_failed_timeouts_in_this_project(self):
+		state = dict(stage='sizing', issues={'mg0': 'timeout', 'mg1': 'timeout', 'mg2': 'fuel', 'other': 'timeout'},
+			islands={'mg0': dict(status='failed', limit=360), 'mg1': dict(status='failed')})
+		inputs = dict(REOPT_INPUTS={'maxRuntimeSeconds': 240}, MICROGRIDS={'mg0': {}, 'mg1': {}, 'mg2': {}})
+		snapshot = self.folder / '.mgu-stage'
+		snapshot.write_text(json.dumps(state))
+		self.assertEqual(progress.retry_limits(self.folder, inputs), {'mg0': 540, 'mg1': 360})
+		inputs['MICROGRIDS']['mg1'] = dict(parameter_overrides=dict(reopt_inputs={'maxRuntimeSeconds': 80000}))
+		state['islands']['mg0']['limit'] = 86400
+		snapshot.write_text(json.dumps(state))
+		self.assertEqual(progress.retry_limits(self.folder, inputs), {'mg1': 86400})
+		snapshot.write_text('{')
+		self.assertEqual(progress.retry_limits(self.folder, inputs), {})
+
+	def test_island_progress_hides_worker_details_and_excludes_wait_time(self):
+		state = dict(stage='sizing', islands={'mg0': dict(status='queued'),
+			'mg1': dict(status='running', started=40.75), 'mg2': dict(status='failed', seconds=7, error='private'),
+			'mg3': dict(status='reused', seconds=0), 'invalid': dict(status='unknown')})
+		(self.folder / '.mgu-stage').write_text(json.dumps(state))
+		rows = progress.island_activity(state, 60)
+		self.assertEqual(rows, [dict(name='mg0', status='queued'), dict(name='mg1', status='running', seconds=19),
+			dict(name='mg2', status='failed', seconds=7), dict(name='mg3', status='reused', seconds=0)])
+		self.assertEqual(progress.stopped_islands(self.folder), rows[2:])
+
 	def test_cancel_children_only_for_the_current_attempt(self):
 		worker = multiprocessing.Process(target=progress.supervise,
 			args=(self.folder, _simulate_solver, self.folder))
@@ -158,6 +182,10 @@ class ProgressTests(unittest.TestCase):
 			with patch.object(Path, 'replace', side_effect=OSError('disk full')):
 				progress.record_stage('report')
 			self.assertIn('Sizing', progress.activity(self.folder)['stage'])
+			progress.record_stage('sizing', finished=1, total=1, islands={'mg0': dict(status='complete', seconds=45)})
+			progress.record_stage('circuit')
+			progress.record_stage('report')
+			self.assertEqual(progress.activity(self.folder)['islands'], [dict(name='mg0', status='complete', seconds=45)])
 			progress.clear_markers(self.folder)
 			self.assertFalse(Path('.mgu-stage').exists())
 			self.assertFalse(Path('.mgu-stage.tmp').exists())

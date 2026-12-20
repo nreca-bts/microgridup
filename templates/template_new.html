@@ -73,7 +73,14 @@
                 });
             </script>
             {% endif %}
-            {% if in_data.retry_revision %}<p id="retry-note" data-revision="{{ in_data.retry_revision }}">Review the latest attempt’s saved settings and files before running again.</p>{% endif %}
+            {% if in_data.retry_revision %}
+            <p id="retry-note" data-revision="{{ in_data.retry_revision }}">Retry reuses verified microgrids with unchanged inputs. Review the saved settings and files before running again.</p>
+            {% if retry_limits %}
+            <label class="chunk"><input form="modelInfoForm" type="checkbox" name="retryLonger" value="yes" checked>
+                Allow more time on this retry only · {% for name, seconds in retry_limits.items() %}{{ name }} up to {{ seconds }} s{% if not loop.last %}, {% endif %}{% endfor %}
+            </label>
+            {% endif %}
+            {% endif %}
             <h3 id="step1-heading">1. Site and data</h3>
             {% if not iframe_mode and not editing %}
             <p class="hint" id="test-files-status" role="status"></p>
@@ -458,7 +465,17 @@
                     <details id="override-options"><summary><span class="tooltip">Per-microgrid overrides<span class="classic">Preview the layout first. Set tank limits under Generator fuel in Step 4.</span></span></summary>
                         <div id="reoptParametersMVC" class="chunk"></div>
                     </details>
-                    <details><summary>Simulation settings</summary><div id="QSTS_STEPS"></div><div id="maxRuntimeSeconds"></div></details>
+                    <details><summary>Simulation settings</summary>
+                        <div id="QSTS_STEPS"></div>
+                        <div id="maxRuntimeSeconds"></div>
+                        <div class="chunk">
+                            <label class="tooltip" for="solverTolerance">REopt solve mode<span class="classic">Quick solve can finish sooner by accepting a larger relative gap between a feasible design’s cost and the solver’s lower bound. The time limit and feasibility checks stay the same.</span></label>
+                            <select id="solverTolerance" name="solverTolerance">
+                                <option value="0.05">Standard (5% gap target)</option>
+                                <option value="0.15"{% if in_data.REOPT_INPUTS.get('solverTolerance') | float == 0.15 %} selected{% endif %}>Quick solve (15% gap target)</option>
+                            </select>
+                        </div>
+                    </details>
                     {% if not iframe_mode %}
                     <p id="project-next" role="status"></p>
                     {% endif %}

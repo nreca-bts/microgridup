@@ -55,7 +55,7 @@ export function monitorRun(project, view, request = requestJson, schedule = setT
         const finished = Object.hasOwn(terminal, state.status);
         view.notice('');
         if (finished) {
-            view.finish(state.status, ...terminal[state.status]);
+            view.finish(state.status, ...terminal[state.status], state.islands);
             if (state.status === 'missing') return;
         } else {
             view.running(state);
@@ -100,11 +100,25 @@ export function runTiming({elapsed_seconds: elapsed, log_age_seconds: age}) {
     return duration(elapsed) + ' elapsed' + activity;
 }
 
+export function islandText({name, status, seconds}) {
+    const time = Number.isInteger(seconds) && seconds >= 0 ? ' · ' + duration(seconds) : '';
+    return name + ' · ' + status + time;
+}
+
 export function showProgress(project, hasInputs, initialStatus) {
     const byId = id => document.getElementById(id);
     const cancel = byId('cancel-run');
     const logs = byId('logs-container');
     const header = byId('header-text');
+    const islands = byId('island-progress');
+    function showIslands(rows = []) {
+        islands.replaceChildren(...rows.map(row => {
+            const item = document.createElement('li');
+            item.textContent = islandText(row);
+            item.dataset.status = row.status;
+            return item;
+        }));
+    }
     monitorRun(project, {
         open(url) { location.replace(url); },
         needsInputs(state) {
@@ -121,8 +135,10 @@ export function showProgress(project, hasInputs, initialStatus) {
             const stage = stopping ? 'Cancelling run…' : state.stage || 'Project running. Updates appear automatically.';
             if (header.textContent !== stage) header.textContent = stage;
             byId('run-timing').textContent = runTiming(state);
+            showIslands(state.islands);
         },
-        finish(status, title, message) {
+        finish(status, title, message, rows) {
+            showIslands(rows);
             document.title = 'MicrogridUP » ' + title;
             byId('span--sectionTitle').textContent = title;
             header.textContent = message;

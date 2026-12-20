@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.browser_drafts import saved_drafts
 from tests.browser_help import help_page
+from tests.browser_upload import upload_circuit
 from tests.editor_check import editor_check
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -302,7 +303,7 @@ def upload_partition_cancel(page):
 	file.set_input_files(FIXTURES / 'lehigh_load.csv')
 	expect(options).not_to_have_count(1)
 	page.locator('[name=BASE_DSS_NAME]').set_input_files(FIXTURES / 'lehigh_base_phased.dss')
-	page.locator('#upload-file-btn').click()
+	upload_circuit(page)
 	page.locator('#backupForm summary').click()
 	page.locator('#outageLocationSelect').select_option(label='650632')
 	params = json.loads((FIXTURES / 'test_params.json').read_text())
