@@ -1,5 +1,6 @@
 """Compare saved results without starting another run."""
 import csv
+import fcntl
 from io import StringIO
 import json
 import re
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import microgridup_design as design
 import microgridup_gui as gui
 
 
@@ -36,6 +38,7 @@ class CompareProjects(unittest.TestCase):
 				folder = directory / f'reopt_{name}'
 				folder.mkdir()
 				(folder / 'allInputData.json').write_text(json.dumps(dict(outageDuration=48, fuelAvailable=100/count)))
+				(folder / 'allOutputData.json').write_text('{}')
 				hours = [48] * 8760
 				hours[i] = 47
 				(folder / 'resultsResilience.json').write_text(json.dumps(dict(resilience_by_time_step=hours)))
@@ -137,6 +140,61 @@ class CompareProjects(unittest.TestCase):
 		self.assertIn(b'incomplete or inconsistent', self.client.get(self.url).data)
 		(self.root / 'one/0running.txt').touch()
 		self.assertIn(b'Both projects must have finished', self.client.get(self.url).data)
+
+	def test_finished_study_compares_while_a_later_attempt_failed_or_runs(self):
+		attempt = gui._pending(self.root / 'two')
+		attempt.mkdir(parents=True)
+		for marker in ('0crashed.txt', '0cancelled.txt'):
+			with self.subTest(marker=marker):
+				(attempt / marker).touch()
+				self.assertEqual(self.client.get('/check_status/two').json['status'], marker[1:-4])
+				self.assertTrue(self.client.get('/project_statuses').json['two']['finished'])
+				self.assertEqual(self.client.get(self.url).status_code, 200)
+				(attempt / marker).unlink()
+		# A running attempt holds the lock of its .mgu-run and writes only in .runs until it publishes
+		with (attempt / '.mgu-run').open('w') as lock:
+			fcntl.flock(lock, fcntl.LOCK_EX)
+			lock.write('0' * 32)
+			lock.flush()
+			self.assertEqual(self.client.get('/check_status/two').json['status'], 'in_progress')
+			self.assertEqual(self.client.get(self.url).status_code, 200)
+		# A study that never finished stays out
+		(self.root / 'two/output_final.html').unlink()
+		self.assertFalse(self.client.get('/project_statuses').json['two']['finished'])
+		self.assertIn(b'Both projects must have finished', self.client.get(self.url).data)
+
+	def test_report_replaced_during_the_comparison_reads_as_a_change(self):
+		def publish(paths, inputs):
+			# A rerun publishes its report with two renames while the files are read
+			saved = self.root / 'two/allInputData.json'
+			replacement = saved.with_name('replacement.json')
+			replacement.write_text(saved.read_text())
+			replacement.replace(saved)
+			raise FileNotFoundError(2, 'No such file or directory', 'ultimate_rep_circuit_plus_mgAll.dss.csv')
+
+		with patch('microgridup_compare.compare', side_effect=publish):
+			page = self.client.get(self.url).data
+		self.assertIn(b'A project changed while the comparison loaded', page)
+
+	def test_low_generator_output_is_read_from_the_saved_dispatch_as_in_the_overview(self):
+		# A report refresh shows this warning in the overview of an older study and keeps its user_warnings.txt as it was
+		folder = self.root / 'two/reopt_mg1'
+		inputs = dict(json.loads((folder / 'allInputData.json').read_text()), minGenLoading=.3, outage_start_hour=1)
+		(folder / 'allInputData.json').write_text(json.dumps(inputs))
+		dispatch = [100.] * 8760
+		dispatch[0] = 20.
+		outputs = dict(sizeDiesel1=100, powerDiesel1=dispatch)
+		(folder / 'allOutputData.json').write_text(json.dumps(outputs))
+		message = 'mg1 — ' + design._generator_loading_warning(inputs, outputs)['message']
+		self.assertIn('in 1 of 48 outage hours', message)
+		for saved in ('', message + '\n'):
+			with self.subTest(saved=saved):
+				(self.root / 'two/user_warnings.txt').write_text(saved)
+				page = self.client.get(self.url).get_data(as_text=True)
+				self.assertEqual(page.count('Generator output falls below the selected 30% minimum'), 1)
+				self.assertNotIn('No electrical warnings were recorded', page.split('two · Electrical warnings')[1])
+				rows = [row for row in self.export() if row[0] == 'Electrical warnings']
+				self.assertEqual(rows, [['Electrical warnings', 'two', '', message, '', '']])
 
 	def inputs(self, project, **updates):
 		path = self.root / project / 'allInputData.json'
