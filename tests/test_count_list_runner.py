@@ -3,10 +3,13 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
 
+import microgridup as mgu
 import microgridup_gen_mgs as partition
 import microgridup_gui as gui
 
@@ -27,11 +30,20 @@ def _exit(*args):
 class CountListRoute(unittest.TestCase):
 	'''The route of the count list, asked through Flask's test client'''
 	def setUp(self):
+		# - Lehigh is the staged upload of the project "west" in a temporary MGU_DIR, as the page names an uploaded circuit
+		tmp = TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.staged = Path(tmp.name, 'uploads', 'BASE_DSS_west')
+		self.staged.parent.mkdir()
+		shutil.copyfile(LEHIGH, self.staged)
+		change = patch.object(mgu, 'MGU_DIR', tmp.name)
+		change.start()
+		self.addCleanup(change.stop)
 		self.client = gui.app.test_client()
 
 	def counts(self, method):
 		'''Ask the route of the count list for Lehigh with the 8 test critical loads, and return the status and the answer'''
-		response = self.client.post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': str(LEHIGH), 'critLoads': CRITICAL, 'method': method})
+		response = self.client.post('/getPartitionCounts', json={'modelDir': 'west', 'fileName': str(self.staged), 'critLoads': CRITICAL, 'method': method})
 		return response.status_code, response.get_json()
 
 

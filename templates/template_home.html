@@ -117,9 +117,15 @@
                     refresh.disabled = false;
                 }
             });
-            card.querySelector('.delete').addEventListener('click', () => {
-                if (confirm(`Permanently delete ${project} and its results?`)) {
-                    location.assign('/delete/' + encodeURIComponent(project));
+            // The server deletes a project only on a POST from a page of this app, which it knows by the headers the browser adds.
+            card.querySelector('.delete').addEventListener('click', async () => {
+                if (!confirm(`Permanently delete ${project} and its results?`)) return;
+                try {
+                    const response = await fetch('/delete/' + encodeURIComponent(project), {method: 'POST'});
+                    if (!response.ok) throw new Error((await response.json()).message);
+                    location.assign('/');
+                } catch (error) {
+                    alert('Could not delete the project. ' + error.message);
                 }
             });
         }
@@ -219,10 +225,11 @@
                     throw new Error('Could not refresh project status.');
                 }
                 const statuses = await response.json();
-                compareFinished([...projects.keys()].filter(name => statuses[name]?.status === 'complete').sort());
+                // A finished report stays available while a later attempt fails, is cancelled or runs.
+                compareFinished([...projects.keys()].filter(name => statuses[name]?.finished).sort());
                 for (const [name, statusElement] of projects) {
                     const responseJson = statuses[name];
-                    statusElement.closest('.box').querySelector('.refresh').hidden = responseJson?.status !== 'complete';
+                    statusElement.closest('.box').querySelector('.refresh').hidden = !responseJson?.finished;
                     if (!Object.hasOwn(statuses, name) || !responseJson.status) {
                         statusElement.textContent = 'Project no longer available';
                         continue;

@@ -20,6 +20,8 @@ from omf.solvers.opendss import dssConvert
           than one source feeds loads of its own, for Branch, Bottom-Up and Critical Loads
         - A ValueError is raised if the circuit has a closed loop, so that a bus is fed from two sides
         - A ValueError is raised if the partition method is not one that MicrogridUP has
+        - A ValueError is raised if a project name that a request of the GUI gives is not lowercase letters, digits and hyphens
+        - A ValueError is raised if a run that the GUI posts has interconnection time steps or a REopt time limit that the page refuses
         - A ValueError is raised if a name in the Existing Generation input of a Manual microgrid is not a generator or battery of the circuit
         - A ValueError is raised if a load, generator or battery is in the island of a Manual microgrid during an outage but not in its lists
         - A ValueError is raised if one microgrid of a partition has no loads, although the circuit has loads. If form_microgrids() also finds no
@@ -1056,6 +1058,23 @@ def _has_coordinates(bus):
 	:rtype: bool
 	'''
 	return all(str(bus.get(key, '')).strip() for key in ('latitude', 'longitude'))
+
+##################################################################################################################
+# - The project name. The GUI checks the project name of a request before it builds a path from it
+##################################################################################################################
+
+def raise_for_invalid_project_name(name):
+	'''
+	Raise a ValueError if a project name that a request gives is not lowercase letters, digits and hyphens, the names that microgridup.main()
+	accepts for MODEL_DIR. A project's files are in the folder of its name below the projects folder, and the preview maps of a project in the
+	folder of its name below static/preview_partition_maps, so a name like ".." or "../x" would name a folder outside them
+
+	:param name: the project name from the request, like "lehigh1mg"
+	:type name: any
+	:rtype: None
+	'''
+	if not isinstance(name, str) or not re.fullmatch('[a-z0-9-]+', name):
+		raise ValueError(f'Invalid project name "{name}". A project name has only lowercase letters, digits and hyphens.')
 
 ##################################################################################################################
 # - The critical loads. The GUI checks them when it previews a partition, and microgridup.main() when a run starts
@@ -3100,6 +3119,32 @@ def interconnection_steps(value):
 	if not steps.is_integer() or steps < 1:
 		raise ValueError('Interconnection analysis needs a positive whole number of hourly time steps.')
 	return int(steps)
+
+
+def raise_for_inputs_outside_page_limits(data):
+	'''
+	Raise a ValueError if a run that the GUI posts has a number that the page of the GUI refuses, so that a hand-made request cannot start a run
+	that the page would not. The page takes 1 to 480 hourly time steps for the interconnection analysis, and 30 to 86,400 seconds for the REopt time
+	limit of the project and of each microgrid (projectInputs.js). A run of microgridup.main() from Python is not bound by the page and gets only
+	the checks of raise_for_invalid_run_inputs()
+
+	:param data: the run's inputs, with QSTS_STEPS, REOPT_INPUTS and MICROGRIDS with their parameter overrides attached
+	:type data: dict or MappingProxyType
+	:rtype: None
+	'''
+	problems = []
+	steps = _input_number(data['QSTS_STEPS'])
+	if not steps.is_integer() or not 1 <= steps <= 480:
+		problems.append(f'Interconnection analysis needs a whole number of hourly time steps from 1 to 480, not "{data["QSTS_STEPS"]}".')
+	# - The time limit of the project, and the one of each microgrid that overrides it
+	runs = [('Project', data['REOPT_INPUTS'])]
+	runs += [(f'Microgrid "{name}"', island['parameter_overrides']['reopt_inputs']) for name, island in data['MICROGRIDS'].items()]
+	for label, settings in runs:
+		if 'maxRuntimeSeconds' in settings:
+			seconds = _input_number(settings['maxRuntimeSeconds'])
+			if not seconds.is_integer() or not 30 <= seconds <= 86400:
+				problems.append(f'{label}: maxRuntimeSeconds must be a whole number of seconds from 30 to 86,400, not "{settings["maxRuntimeSeconds"]}".')
+	_raise_problems('Check these project settings:', problems)
 
 
 def relay_cost(value, key):

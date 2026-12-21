@@ -1,4 +1,5 @@
 """Rebuild report pages without touching the original model or simulation evidence."""
+import fcntl
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -78,6 +79,24 @@ class RefreshTests(unittest.TestCase):
 		self.assertEqual(response.status_code, 400)
 		self.assertIn('do not match mg0', response.json['message'])
 		self.assertEqual((self.project / 'output_final.html').read_text(), 'last good report')
+
+	def test_later_attempt_that_failed_or_runs_leaves_the_report_in_place(self):
+		self.load_sample()
+		attempt = gui._pending(self.project)
+		attempt.mkdir(parents=True)
+		(attempt / '0crashed.txt').touch()
+		response = self.client.post(self.url)
+		self.assertEqual(response.status_code, 200, response.data[:300])
+		self.assertIn('Report refreshed from saved results', (self.project / 'overview.html').read_text())
+		self.assertEqual([path.name for path in attempt.iterdir()], ['0crashed.txt'])
+		# A running attempt holds the project lock until it has published its report
+		uploads = Path(mgu.MGU_DIR) / 'uploads'
+		uploads.mkdir(exist_ok=True)
+		with (uploads / '.project-campus').open('ab') as lock:
+			fcntl.flock(lock, fcntl.LOCK_EX)
+			response = self.client.post(self.url)
+		self.assertEqual(response.status_code, 409)
+		self.assertIn('is busy', response.json['message'])
 
 	def test_incomplete_and_busy_projects_are_unchanged(self):
 		(self.project / '0running.txt').touch()

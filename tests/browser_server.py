@@ -74,7 +74,7 @@ def serve(root, ready=None):
 	(root / 'templates').symlink_to(ROOT / 'templates')
 	mgu.MGU_DIR, mgu.PROJ_DIR = str(root), str(projects)
 	gui.app.static_folder = str(root / 'static')
-	gui.data_dir_blueprint.static_folder = str(root / 'data')
+	gui.data_dir_blueprint.static_folder = str(projects)
 
 	# OMF embeds the real partition data in the preview but pulls Leaflet
 	# and tiles from a CDN. Allow the local schematic and block all remote assets.

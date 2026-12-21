@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from subprocess import Popen
+from urllib.parse import urlsplit
 from matplotlib import pyplot as plt
 import networkx as nx
 from flask_httpauth import HTTPBasicAuth
@@ -66,6 +67,7 @@ def handle_cycle_detected_error(error):
 	return response
 
 @app.errorhandler(400)
+@app.errorhandler(405) # A route asked with a method it doesn't take, such as a GET of /delete/<project>, which takes only a POST.
 @app.errorhandler(413)
 def bad_request(error):
 	response = jsonify(message=str(error), error=error.__class__.__name__)
@@ -92,8 +94,9 @@ def handle_unexpected_error(error):
 	return response
 
 # - Use blueprints to add additional static directories
-# - data_dir_blueprint is needed to access our model results from the data/ folder
-data_dir_blueprint = Blueprint('data_dir_blueprint', __name__, static_folder='data')
+# - data_dir_blueprint serves the model results of data/projects/ at /data/projects/. It serves nothing else of data/, so the users file at
+#   data/static/users.json can't be read through it
+data_dir_blueprint = Blueprint('data_dir_blueprint', __name__, static_folder='data/projects', static_url_path='/data/projects')
 app.register_blueprint(data_dir_blueprint)
 
 # The playbook's relative image links resolve to /media/ beside /doc.
@@ -478,8 +481,9 @@ def list_projects():
 @app.route('/project_statuses')
 def project_statuses():
 	'''Read all project markers without loading the project data again.'''
-	return jsonify({folder.name: {'status': _project_status(folder)} for folder in Path(microgridup.PROJ_DIR).iterdir()
-		if not folder.name.startswith('.') and folder.is_dir()})
+	# A finished report stays comparable and refreshable while a later attempt of the project fails, is cancelled or runs
+	return jsonify({folder.name: {'status': _project_status(folder), 'finished': _published(folder)}
+		for folder in Path(microgridup.PROJ_DIR).iterdir() if not folder.name.startswith('.') and folder.is_dir()})
 
 
 @app.route('/')
@@ -498,14 +502,19 @@ def compare_projects():
 	if names[0] == names[1] or any(not re.fullmatch('[a-z0-9-]+', name) for name in names):
 		return problem('Choose two different finished projects.', 400)
 	paths = [Path(microgridup.PROJ_DIR, name) for name in names]
-	if any(path.is_symlink() or _project_status(path) != 'complete' for path in paths):
+	# A later attempt of a study runs in .runs and does not change its finished report until it succeeds
+	if any(path.is_symlink() or not _published(path) for path in paths):
 		return problem('Both projects must have finished. Check the latest status on Home.')
 	revisions = [_input_revision(path) for path in paths]
 	try:
 		results = compare(paths, [_saved_inputs(path) for path in paths])
 	except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, csv.Error):
+		# A rerun that succeeds, or a report refresh, replaces the project folder with two renames, so a file can be missing for a
+		# moment. A changed revision of the saved inputs says so
+		if any(_input_revision(path) != version for path, version in zip(paths, revisions)):
+			return problem('A project changed while the comparison loaded. Choose the projects again.')
 		return problem('A saved study has incomplete or inconsistent results. Open each report to review the saved files.')
-	if any(not version or _input_revision(path) != version or _project_status(path) != 'complete'
+	if any(not version or _input_revision(path) != version or not _published(path)
 			for path, version in zip(paths, revisions)):
 		return problem('A project changed while the comparison loaded. Choose the projects again.')
 	revision = sha256(''.join(revisions).encode()).hexdigest()
@@ -531,11 +540,17 @@ def healthcheck():
 
 @app.route('/rfile/<project>/<filename>')
 def rfile(project, filename):
+	# - A file of a project comes only from that project's folder. A project name like ".." would name a folder outside the projects folder, so it
+	#   is refused before the folder is built from it
+	microgridup_validation.raise_for_invalid_project_name(project)
 	return send_from_directory(_editor_directory(project), filename)
 	
 @app.route('/rfile/<project>/<subfolder>/<filename>')
 def rnested_file(project, subfolder, filename):
-	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project, subfolder), filename)
+	# - The subfolder and the file name are joined as one path below the project's folder, so that send_from_directory() refuses a subfolder like
+	#   ".." that leaves the project's folder, as it refuses such a file name
+	microgridup_validation.raise_for_invalid_project_name(project)
+	return send_from_directory(os.path.join(microgridup.PROJ_DIR, project), f'{subfolder}/{filename}')
 
 def _starting_run(directory):
 	"""The GUI handed off this project, but main has not published its run marker."""
@@ -575,6 +590,18 @@ def _project_status(directory):
 	if (directory / 'output_final.html').is_file():
 		return 'complete'
 	return 'incomplete'
+
+
+def _published(directory):
+	"""Tell whether the project folder holds a finished report, whatever a later attempt is doing.
+
+	A rerun works in .runs and replaces the project folder only after it succeeds, so a failed, cancelled or running rerun leaves the
+	finished report in place. The folder's own markers decide, the way _project_status judges a project without such an attempt.
+	"""
+	_recover_report(directory)
+	if progress.status(directory) or (directory / '0running.txt').is_file():
+		return False
+	return (directory / 'output_final.html').is_file()
 
 
 @app.route('/load/<project>')
@@ -648,8 +675,16 @@ def edit(project):
 	return render_template('template_new.html', in_data=in_data, iframe_mode=False, editing=True)
 
 
-@app.route('/delete/<project>')
+@app.post('/delete/<project>')
 def delete(project):
+	# - Only a page of this app may delete a project. A browser says where a request comes from in two headers that a page cannot set. On a
+	#   secure address it sends Sec-Fetch-Site, which is "same-origin" only for a request from a page of this app, also behind a proxy that
+	#   changes the Host header. Without it the browser's Origin header, the site of the page that sent the POST, must name the host the
+	#   request went to. A request with neither header is refused too, before anything is deleted
+	site = request.headers.get('Sec-Fetch-Site')
+	from_this_app = site == 'same-origin' if site else urlsplit(request.headers.get('Origin', '')).netloc == request.host
+	if not from_this_app:
+		return jsonify(message=f'The project "{project}" was not deleted. Delete it from the Home page of MicrogridUP.'), 403
 	full_path = f'{microgridup.PROJ_DIR}/{project}'
 	if os.path.exists(full_path) and os.path.isdir(full_path):
 		shutil.rmtree(full_path)
@@ -678,6 +713,16 @@ def test_file(filename):
 	return send_from_directory(Path(app.root_path) / 'tests' / 'fixtures', filename, as_attachment=True)
 
 
+def _running(directory):
+	"""Tell whether a run is writing to this folder, judged the way _project_status judges it.
+
+	A GUI run holds the lock of .mgu-run. A run of microgridup.main() from Python marks the folder only with 0running.txt. A GUI run
+	that was killed leaves .mgu-run and 0running.txt behind, and progress.status calls it interrupted, so those stale markers are not a run.
+	"""
+	state = progress.status(directory)
+	return state in ('in_progress', 'cancelling') or (not state and (directory / '0running.txt').is_file())
+
+
 def _stage_named_project(source, staged, target, rename):
 	"""Build the new project and links without writing to the original report."""
 	from microgridup_reports import _stage_file
@@ -694,7 +739,8 @@ def _stage_named_project(source, staged, target, rename):
 		shutil.copytree(source, staged, ignore=skip_metadata, copy_function=_stage_file, symlinks=True)
 	else:
 		shutil.copytree(source, staged)
-	if (staged / '0running.txt').exists() or (source / '0running.txt').exists():
+	# A run of microgridup.main() from Python takes no project lock and can start during the copy. The markers of a killed run are no run
+	if _running(staged) or _running(source):
 		return jsonify(message='The project started running. Try again later.'), 409
 	(staged / 'allInputData.json').write_text(json.dumps(inputs, indent=4))
 	# A failed run may have saved inputs but no reports yet.
@@ -736,7 +782,8 @@ def _name_project(*, rename):
 		return jsonify(message='Reopen Edit before renaming this project.'), 409
 	if os.path.lexists(target) or os.path.lexists(_pending(target)):
 		return jsonify(message=f'A project named "{new_name}" already exists.'), 409
-	if (source / '0running.txt').exists() or (rename and (_pending(source) / '0running.txt').exists()):
+	# A killed run leaves its markers behind, and /check_status calls that attempt interrupted, not running
+	if _running(source) or (rename and _running(_pending(source))):
 		return jsonify(message='Wait until the project finishes before changing its name or duplicating it.'), 409
 	if not rename and not any((source / f).is_file() for f in ('output_final.html', '0crashed.txt')):
 		return jsonify(message='The project has no completed run to duplicate.'), 409
@@ -750,9 +797,15 @@ def _name_project(*, rename):
 		moves = []
 		if rename and attempt.is_dir():
 			retry = Path(temp, '.attempt')
-			error = _stage_named_project(attempt, retry, _pending(target), True)
-			if error:
-				return error
+			if _inputs_ready(attempt):
+				error = _stage_named_project(attempt, retry, _pending(target), True)
+				if error:
+					return error
+			else:
+				# An attempt that stopped before its inputs were saved cannot be retried, and nothing reads its inputs. It keeps its
+				# log and its status under the new name, as a linked copy like the rest of a rename
+				from microgridup_reports import _stage_file
+				shutil.copytree(attempt, retry, copy_function=_stage_file, symlinks=True)
 			moves.append((retry, _pending(target)))
 		moves.append((staged, target))
 		if rename:
@@ -822,6 +875,24 @@ def _wizard_load_power(load):
 	return f'kw={kw} pf={pf}'
 
 
+def _wizard_rating(ob, key):
+	'''
+	Return the kW or kWh rating of a generator or battery of the circuit builder as a number for its OpenDSS line. The page accepts zero or a
+	positive number for both, so any other value, such as "abc", "" or -50, is refused with the element and the value
+
+	:param ob: the element as the page posts it, with "type", "name" and the rating
+	:type ob: dict
+	:param key: "kw" or "kwh"
+	:type key: str
+	:return: the rating, an int when it is a whole number
+	:rtype: int or float
+	'''
+	value = microgridup_validation._input_number(ob.get(key))
+	if not 0 <= value < math.inf:
+		raise ValueError(f'The {ob["type"]} "{ob["name"]}" needs zero or a positive number for {key}, not "{ob.get(key)}".')
+	return int(value) if value.is_integer() else value
+
+
 @app.route('/wizard_to_dss', methods=['GET','POST'])
 def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=False, on_edit_flow=None):
 	if not model_dir:
@@ -874,12 +945,14 @@ def wizard_to_dss(model_dir=None, lat=None, lon=None, elements=None, test_run=Fa
 			busList.append(f'{obName}_end')
 		elif obType == 'load':
 			dssString += f'new object=load.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 conn=wye model=1 kv={kv} {_wizard_load_power(ob)}\n'
+		# - The ratings of generators and batteries are checked as numbers before they are written, by _wizard_rating()
 		elif obType in ('solar', 'wind'):
-			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={ob["kw"]} pf=1 \n'
+			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kw={_wizard_rating(ob, "kw")} pf=1 \n'
 		elif obType == 'battery':
-			dssString += f'new object=storage.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kwrated={ob["kw"]} kwhstored={ob["kwh"]} kwhrated={ob["kwh"]} dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 \n'
+			kwh = _wizard_rating(ob, 'kwh')
+			dssString += f'new object=storage.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kv={kv} kwrated={_wizard_rating(ob, "kw")} kwhstored={kwh} kwhrated={kwh} dispmode=follow %charge=100 %discharge=100 %effcharge=96 %effdischarge=96 \n'
 		elif obType == 'fossil':
-			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kw={ob["kw"]} pf=1 kv={kv} xdp=0.27 xdpp=0.2 h=2 \n'
+			dssString += f'new object=generator.{obName} bus1={ob["parent"]}_end.1.2.3 phases=3 kw={_wizard_rating(ob, "kw")} pf=1 kv={kv} xdp=0.27 xdpp=0.2 h=2 \n'
 		else:
 			raise Exception(f'Unknown object type "{obType}"')
 	# Convert dssString to a networkx graph.
@@ -1153,6 +1226,8 @@ def _copy_upload_files(directory, dss_path):
 @app.route('/getLoadsFromExistingFile', methods=['POST'])
 def getLoadsFromExistingFile():
 	request_json = request.get_json()
+	# - The project name is checked before the path of its folder is built from it
+	microgridup_validation.raise_for_invalid_project_name(request_json['MODEL_DIR'])
 	project = _editor_directory(request_json['MODEL_DIR'])
 	path = str(project / 'circuit.dss')
 	loads, inventory = _circuit_inventory(path, screen=True)
@@ -1191,6 +1266,8 @@ def _preview_map(omd_path, output_dir, microgrids):
 def previewOldPartitions():
 	request_json = request.get_json()
 	model_dir = request_json['MODEL_DIR']
+	# - The project name is checked before the paths of the circuit and of the map folder are built from it
+	microgridup_validation.raise_for_invalid_project_name(model_dir)
 	filename = str(_editor_directory(model_dir) / 'circuit.dss')
 	MICROGRIDS = request_json['MICROGRIDS']
 	CRITICAL_LOADS = request_json['CRITICAL_LOADS']
@@ -1530,17 +1607,22 @@ def get_partition_counts(dss_path, partition_method, critical_loads):
 
 def _posted_circuit_path(request_json):
 	'''
-	Return the path of the circuit that a request of Step 3 names. An absolute "fileName" is a circuit in the uploads folder, and any other
-	"fileName" is a file in the project folder that "modelDir" names, which is the saved circuit of an edited project
+	Return the path of the circuit that a request of Step 3 names. The page names one of two circuits of the project that "modelDir" names. That is
+	its staged circuit in the uploads folder, by the path that the upload or the circuit builder returned, or the saved circuit of an edited project,
+	by "circuit.dss" in its project folder. Any other "fileName" is refused, so no other file is read as a circuit
 
 	:param request_json: the posted JSON, with "modelDir" and "fileName"
 	:type request_json: dict
 	:return: the path to the circuit file
 	:rtype: str
 	'''
+	# - The project name is checked before a path is built from it
+	microgridup_validation.raise_for_invalid_project_name(request_json['modelDir'])
 	circuit_path = request_json['fileName']
-	if 'retry_source' in g and circuit_path not in ('circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{g.retry_source.name}'):
-		raise ValueError('Select the saved circuit or upload a new one before previewing.')
+	# - Only the two circuits that the page names are read. Any other path, absolute or relative, is refused before it is opened
+	if circuit_path not in ('circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{request_json["modelDir"]}'):
+		raise ValueError(f'"{circuit_path}" is not a circuit of the project "{request_json["modelDir"]}". Select the saved circuit or upload a new one '
+			'before previewing.')
 	if not circuit_path.startswith('/'):
 		circuit_path = str(_editor_directory(request_json['modelDir']) / circuit_path)
 	return circuit_path
@@ -1613,17 +1695,38 @@ def previewPartitions():
 @app.route('/has_cycles', methods=['GET','POST'])
 def has_cycles():
 	model_dir = request.json['MODEL_DIR']
+	# - The project name is checked before the path of its circuit is built from it
+	microgridup_validation.raise_for_invalid_project_name(model_dir)
 	dss_path_indicator = request.json['DSS_PATH_INDICATOR']
 	if dss_path_indicator == 'DIRECT TO UPLOADS FOLDER':
 		dss_path = f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_dir}' # New circuit uploaded/created.
 	elif dss_path_indicator == 'circuit.dss':
 		dss_path = str(_editor_directory(model_dir) / 'circuit.dss')
 	else:
-		print(f'Unexpected dss_path_indicator: {dss_path_indicator}.')
+		# - The page sends one of the two values above. Any other value names no circuit, so the request is refused with a 400
+		raise ValueError(f'Unknown DSS_PATH_INDICATOR "{dss_path_indicator}". It must be "DIRECT TO UPLOADS FOLDER" or "circuit.dss".')
 	# - The Go button of Load Grouping asks the loop check that its preview and its run make, on the circuit prepared the same way. A loop stops
 	#   with a ValueError that names the bus where the loop closes
 	microgridup_validation.raise_for_circuit_with_loop(_prepare_circuit(dss_path)[0])
 	return jsonify(result=False)
+
+def _posted_load_growth(value, directory):
+	'''
+	Return the Global Load Growth of a posted run as a number. The page takes 0 to 500 %, or the rate that the project in directory has saved,
+	which a run of microgridup.main() from Python can set outside that range. Any other value is refused with the value
+
+	:param value: the posted "LOAD_GROWTH_PERCENT", or None when the form has none, which means no growth
+	:type value: str or None
+	:param directory: the folder of the project, or of its failed attempt, that the page was opened on
+	:type directory: str
+	:return: the growth rate in percent
+	:rtype: float
+	'''
+	growth = float(0.0 if value is None else value)
+	if not 0 <= growth <= 500 and growth != _saved_inputs(Path(directory)).get('LOAD_GROWTH_PERCENT'):
+		raise ValueError(f'Global Load Growth must be from 0 to 500 %, or the rate that the project has saved, not "{value}".')
+	return growth
+
 
 @app.route('/run', methods=["POST"])
 def run():
@@ -1637,9 +1740,13 @@ def run():
 	if data.pop('retryLonger', None):
 		if 'retry_source' not in g or not (g.retry_source / '0crashed.txt').is_file():
 			return jsonify(message='Reopen the failed attempt to retry it with more time.'), 409
-		limits = progress.retry_limits(g.retry_source, _saved_inputs(g.retry_source))
+		failed = _saved_inputs(g.retry_source)
+		limits = progress.retry_limits(g.retry_source, failed)
 		if not limits:
 			return jsonify(message='The failed attempt changed. Reopen the study before retrying.'), 409
+		# The retry can change the partition and so the names of its microgrids. Pass the loads of each microgrid that timed out, so
+		# that run_reopt gives its extra seconds to the microgrid with the same loads
+		limits = {name: dict(seconds=seconds, loads=failed['MICROGRIDS'][name]['loads']) for name, seconds in limits.items()}
 	if data.pop('onEditFlow', None) == 'false' and Path(absolute_model_directory).exists():
 		return jsonify(message=f'A project named "{model_name}" already exists. Reload before running.'), 409
 	data['BASE_DSS'] = _get_uploaded_file_filepath(absolute_model_directory, 'circuit.dss', f'{microgridup.MGU_DIR}/uploads/BASE_DSS_{model_name}', request, None, 'DSS_PATH')
@@ -1673,7 +1780,7 @@ def run():
 	# - Format the REopt inputs into the schema we want. This formatting needs to be done here (and not in microgridup.main) because otherwise
 	#   invocations of microgridup.main() would require REopt keys to be at the top level of the user's input dict, which would be really annoying
 	data['REOPT_INPUTS'] = _get_reopt_inputs(data)
-	data['LOAD_GROWTH_PERCENT'] = float(request.form.get('LOAD_GROWTH_PERCENT', 0.0))  # Default to 0% (no growth)
+	data['LOAD_GROWTH_PERCENT'] = _posted_load_growth(request.form.get('LOAD_GROWTH_PERCENT'), absolute_model_directory)  # Default to 0% (no growth)
 	data['LOAD_GROWTH_SPECIFIC'] = json.loads(request.form.get('LOAD_GROWTH_SPECIFIC') or '{}') # Default to empty dict
 	estimates = data.pop('BUILDING_ESTIMATES', None)
 	if estimates:
@@ -1705,6 +1812,8 @@ def run():
 		data['REOPT_INPUTS']['fuelAvailable'] = microgridup_validation.site_fuel_share(data)
 	elif scope != 'island':
 		raise ValueError('Choose a whole-site or per-microgrid fuel limit.')
+	# - A posted run also keeps the limits of the page, which a run of microgridup.main() from Python does not have
+	microgridup_validation.raise_for_inputs_outside_page_limits(data)
 	microgridup_validation.raise_for_invalid_run_inputs(data)
 	# - Remove form keys that are not needed past this point
 	del data['MG_DEF_METHOD']
@@ -2051,7 +2160,9 @@ def refresh_report(project):
 	"""Rebuild a completed study without changing its source data or solver results."""
 	from microgridup_reports import rebuild
 	source = Path(microgridup.PROJ_DIR, project)
-	if _project_status(source) != 'complete':
+	# A failed or cancelled later attempt in .runs leaves the finished report in place. A running one holds the project lock, so
+	# _reserve_projects has already answered that the project is busy
+	if not _published(source):
 		return jsonify(message='Only a completed study can be refreshed.'), 409
 	with TemporaryDirectory(dir=source.parent, prefix='.refresh-') as staging:
 		target = Path(staging, project)

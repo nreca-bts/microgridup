@@ -54,10 +54,10 @@ class ProjectStateTests(unittest.TestCase):
 		(root / 'east' / 'output_final.html').touch()
 		with patch.object(gui, '_saved_inputs', side_effect=AssertionError('unexpected read')):
 			self.assertEqual(self.client.get('/project_statuses').get_json(), {
-				'east': {'status': 'complete'}, 'west': {'status': 'incomplete'}})
+				'east': {'status': 'complete', 'finished': True}, 'west': {'status': 'incomplete', 'finished': False}})
 			(self.project / '0crashed.txt').touch()
 			(root / 'east').rename(root / '.old')
-			self.assertEqual(self.client.get('/project_statuses').get_json(), {'west': {'status': 'crashed'}})
+			self.assertEqual(self.client.get('/project_statuses').get_json(), {'west': {'status': 'crashed', 'finished': False}})
 
 	def test_one_incomplete_save_cannot_block_all_projects(self):
 		for text in ('', '{"MODEL_DIR":', 'null', '[]', '{"CREATION_DATE":"unknown","DESCRIPTION":"West feeder"}'):

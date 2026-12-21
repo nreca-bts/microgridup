@@ -90,7 +90,7 @@ class ProjectWriteTests(unittest.TestCase):
 			dict(type='load', name='school', parent='main', kw=100)]))
 		self.assertEqual(self.client.post('/wizard_to_dss', data=wizard).status_code, 409)
 		self.assertFalse((self.root / 'uploads' / 'BASE_DSS_west').exists())
-		self.assertEqual(self.client.get('/delete/west').status_code, 409)
+		self.assertEqual(self.client.post('/delete/west', headers={'Origin': 'http://localhost'}).status_code, 409)
 		self.assertEqual(self.client.post('/duplicate', json={'project': 'west', 'new_name': 'copy'}).status_code, 409)
 		self.assertEqual(self.client.get('/edit/west').status_code, 200)
 		self.assertTrue(self.saved.exists())

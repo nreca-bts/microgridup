@@ -327,7 +327,17 @@ def run_reopt(data, logger, invalidate_cache):
 	# Keep queued islands out of the elapsed time. The coordinator is the
 	# only writer of the progress file, even with spawned workers.
 	jobs = {name: dict(status='queued') for name in data['MICROGRIDS']}
-	limits = resume.retry_limits()
+	# A retry with more time gives the extra seconds of each microgrid that timed out in the failed attempt to the microgrid of this run with
+	# the same loads, whatever its name is now. Loads are compared as sets of names that ignore case, as OpenDSS does
+	limits = {}
+	for timed_out, allowance in resume.retry_limits().items():
+		loads = {load.casefold() for load in allowance['loads']}
+		match = next((name for name, mg in data['MICROGRIDS'].items() if {load.casefold() for load in mg['loads']} == loads), None)
+		if match is None:
+			microgridup._warn_user(f'{timed_out} timed out in the failed attempt, but no microgrid of this run has the same loads. '
+				'No microgrid gets its extra REopt time.', logger)
+		else:
+			limits[match] = allowance['seconds']
 	max_workers = _get_max_reopt_workers(len(jobs), logger)
 	waiting = iter(jobs)
 	active = {}
@@ -389,7 +399,11 @@ def _pooled_microgrid(microgrids):
 
 
 def _allocated_site_fuel(data):
-	"""Exclude any unallocated inventory when every island has an explicit limit."""
+	"""Add up the fuel of every island, the pooled designs' fuel for the whole site.
+
+	Each island has its own tank limit or the project's limit for each island. With a site budget, this excludes any unallocated inventory
+	when every island has an explicit limit.
+	"""
 	return sum(float(mg['parameter_overrides']['reopt_inputs'].get('fuelAvailable', data['REOPT_INPUTS']['fuelAvailable']))
 		for mg in data['MICROGRIDS'].values())
 
@@ -428,10 +442,11 @@ def create_central_microgrid(data, logger, invalidate_cache):
 		microgridup._warn_user('Skipping the central comparison because the islands have different REopt settings. A single pooled design cannot apply all the overrides.', logger)
 		return False
 	central = _pooled_microgrid(microgrids)
-	if 'SITE_FUEL_GAL' in data:
-		overrides = central['parameter_overrides']
-		pooled = {**overrides['reopt_inputs'], 'fuelAvailable': _allocated_site_fuel(data)}
-		central = microgridup.get_immutable_dict({**central, 'parameter_overrides': {**overrides, 'reopt_inputs': pooled}})
+	# The pooled design serves every island, so it gets the fuel of all their tanks, whether the fuel was entered for the whole site or
+	# for each microgrid
+	overrides = central['parameter_overrides']
+	pooled = MappingProxyType({**overrides['reopt_inputs'], 'fuelAvailable': _allocated_site_fuel(data)})
+	central = MappingProxyType({**central, 'parameter_overrides': MappingProxyType({**overrides, 'reopt_inputs': pooled})})
 	central_data = MappingProxyType({**data, 'MICROGRIDS': MappingProxyType({'mgCentral': central})})
 	try:
 		_run(central_data, 'mgCentral', logger, invalidate_cache)
