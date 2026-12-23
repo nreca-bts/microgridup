@@ -2682,6 +2682,7 @@ def _read_outages_csv(outages_csv_path):
 			yield line
 
 	records = []
+	lines = []
 	try:
 		with open(outages_csv_path, encoding='utf-8-sig', newline='') as stream:
 			reader = csv.reader(checked_lines(stream), strict=True)
@@ -2703,11 +2704,13 @@ def _read_outages_csv(outages_csv_path):
 					raise ValueError(f'The outages CSV is incomplete on line {reader.line_num}. Missing {_name_list(absent)}.')
 				# Keep numeric IDs, literal "NA" and compact dates as text.
 				records.append([row[i].strip() for i in positions])
+				lines.append(reader.line_num)
 	except (OSError, csv.Error, UnicodeError) as e:
 		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}') from e
 	if not records:
 		raise ValueError('The outages CSV has a header but no outages.')
-	outages = pd.DataFrame(records, columns=required)
+	# Blank lines are skipped, so index each row by its line. _outage_line_list() counts the header as line 1.
+	outages = pd.DataFrame(records, columns=required, index=[line - 2 for line in lines])
 	outages['Duration_min'] = pd.to_numeric(outages['Duration_min'], errors='coerce')
 	return outages
 

@@ -270,6 +270,12 @@ new object=load.outside bus1=upstream.1
 		with self.assertRaisesRegex(ValueError, 'null byte.*line 2'):
 			self.replay('1,2020-02-01 01:00,2020-02-01 01:30,30,clinic\x00outside')
 
+	def test_messages_name_the_line_of_the_file_after_blank_lines(self):
+		Path('outages.csv').write_text('\nComponentAff,Start,Finish,Duration_min,Meters Affected\n\n'
+			'001,2020-01-01,2020-01-02,1440,clinic\n\n001,2020-01-03,2020-01-04,-5,clinic\n')
+		with self.assertRaisesRegex(ValueError, 'negative on line 6'):
+			validation.raise_for_invalid_outages_csv('outages.csv')
+
 	def test_null_byte_diagnostics_use_physical_lines_before_csv_parsing(self):
 		header = 'ComponentAff,Start,Finish,Duration_min,Meters Affected,Notes\n'
 		for line, text in [(1, header.replace('Notes', 'Not\x00es')),
