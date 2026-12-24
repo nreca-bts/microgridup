@@ -29,7 +29,7 @@ PAGE_INPUTS = {
 	'existingCircuitPhrase': 'the circuit without the microgrids',
 	'upgradedCircuitPhrase': 'the circuit with the microgrids',
 	'islandName': 'microgrid',
-	'shownSections': 'logs restoration reliability statistics',
+	'shownSections': 'logs restoration reliability timeline outageLog',
 	'showDollars': 'off',
 	'callerName': 'MicrogridUP'}
 

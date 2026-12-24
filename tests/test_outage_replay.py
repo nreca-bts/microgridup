@@ -158,7 +158,7 @@ class OutageReplayTest(unittest.TestCase):
 		copy = model.writeStandalonePage('outage_resilience', 'copy.html')
 		self.assertEqual(copy.read_text(encoding='utf-8'), Path('report.html').read_text(encoding='utf-8'))
 		settings = model.pageSettings(inputs)
-		self.assertEqual(settings['sections'], ['logs', 'restoration', 'reliability', 'statistics'])
+		self.assertEqual(settings['sections'], ['logs', 'restoration', 'reliability', 'timeline', 'outageLog'])
 		self.assertFalse(settings['dollars'])
 		self.assertEqual((settings['names']['existing'], settings['names']['upgraded'], settings['names']['islands']), ('Without microgrid', 'Microgrid', 'microgrids'))
 
@@ -286,7 +286,7 @@ class OutageReplayTest(unittest.TestCase):
 			'Transformer.t_3002,2021-01-01 00:15,2021-01-01 00:45,30')
 		self.assertEqual(self.warnings, [])
 		stretches = pd.read_csv('outage_resilience/existing_vs_upgraded_interruptions.csv')
-		out = stretches[(stretches['load_name'] == 'load_3002') & (stretches['kind'] != 'fed')].groupby('circuit')['minutes'].sum()
+		out = stretches[(stretches['load_name'] == 'load_3002') & (stretches['kind'] != 'fed')].groupby('circuit')['duration_seconds'].sum() / 60
 		self.assertAlmostEqual(out['Existing circuit'], 150, places=4)
 		self.assertAlmostEqual(out['Upgraded circuit'], 105 + TAKEOVER, places=4)
 
@@ -318,7 +318,7 @@ class OutageReplayTest(unittest.TestCase):
 				previous_end = end
 		self.replay(*rows)
 		stretches = pd.read_csv('outage_resilience/existing_vs_upgraded_interruptions.csv')
-		out = stretches[(stretches['load_name'] == 'clinic') & (stretches['kind'] != 'fed')].groupby('circuit')['minutes'].sum()
+		out = stretches[(stretches['load_name'] == 'clinic') & (stretches['kind'] != 'fed')].groupby('circuit')['duration_seconds'].sum() / 60
 		self.assertAlmostEqual(out['Existing circuit'], before, places=3)
 		self.assertAlmostEqual(out['Upgraded circuit'], after, places=3)
 		self.assertLess(after, before)
@@ -473,6 +473,7 @@ class OutageReplayTest(unittest.TestCase):
 		self.assertMinutes(table, [180], [120 + TAKEOVER])
 		self.assertIn('drops the zone', self.log['note'][-1])
 		record = pd.read_csv('outage_resilience/input_outages.csv')
+		self.assertEqual(record.columns.tolist(), ['outage_id', 'cause', 'outage_start', 'outage_end', 'component_name', 'component_type'])
 		self.assertEqual(record['outage_start'].tolist(), ['2020-01-01 01:00:00'])
 		# A clock change during the outage does not change its length.
 		table = self.replay('01,2020-03-08 01:00-05:00,2020-03-08 04:00-04:00,120')

@@ -106,9 +106,10 @@ outage. The two logs below name these rows.
 
 The **Resilience** tab shows OMF's own outageResilience page. It compares
 the circuit without the microgrids to the circuit with them, with a map of
-how long each load is out, reliability metrics by year and by load group,
-and a log of every outage. Each outage's ID is the line of its first row
-in the CSV. The top of the tab counts the warnings and links to two files.
+how long each load is out, charts of the reliability metrics for a year and
+a load group, a timeline of the outages and a log of every outage. Each
+outage's ID is the line of its first row in the CSV. The top of the tab
+counts the warnings and links to two files.
 
 - `log_warnings.csv` has the warnings, such as each row that was left out
   and why.
