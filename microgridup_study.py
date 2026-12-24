@@ -182,7 +182,7 @@ def warning_hint(message, directory=Path('.')):
 		return 'Warning', 'Map', 'circuit_map/geoJson_offline.html'
 	if message.startswith('Pre-existing battery') or 'of existing storage' in message:
 		return 'Warning', 'Equipment', '#island-results'
-	if message.startswith('Outages CSV:'):
+	if message.startswith(('Outages CSV:', 'Historical outage replay')):
 		return 'Warning', 'Resilience', 'output_resilience.html'
 	if 'hosting capacity snapshot' in message or message.startswith('Hosting capacity'):
 		return 'Warning', 'Interconnection', 'hosting_capacity/traditionalGraphTable.html'

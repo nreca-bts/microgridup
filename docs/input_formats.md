@@ -81,17 +81,38 @@ coordinates in decimal degrees.
 
 In **Backup requirements**, open **Control simulation and historical
 outages**. To replay historical interruptions, supply one row per event
-with these five columns.
+with these four columns.
 
 ```csv
-ComponentAff,Start,Finish,Duration_min,Meters Affected
-632633,2020-07-12 19:00:00,2020-07-12 20:30:00,90,634a_data_center 634b_radar
+ComponentAff,Start,Finish,Duration_min
+632633,2020-07-12 19:00:00,2020-07-12 20:30:00,90
 ```
 
-Use the circuit branch name in `ComponentAff`. Separate meter names with
-spaces. Use consistent timestamps and a nonnegative duration in minutes.
-If the duration differs from the timestamps by at least one second,
-the replay uses the timestamps. A blank or unknown branch receives no
-local generation credit. The replay excludes unknown meters.
+In `ComponentAff`, name the line, transformer or load that failed. If
+several components share the name, add the class, as in `Line.632633`.
+OMF's outageResilience model works out which loads lose power from the
+circuit's protective devices and switching. A `Meters Affected` column
+is optional and ignored.
+
+Use consistent timestamps in local time and a nonnegative duration in
+minutes. The replay uses the clock time as written and drops any time
+zone. If the duration differs from the timestamps by at least one
+second, the replay uses the timestamps.
+
+The replay leaves out a row with a blank, unknown or ambiguous component,
+a component that carries no power in the circuit, or the same start and
+finish. Rows that name one component at overlapping times become one
+outage. The **Resilience** tab lists these rows.
+
+Disabled loads do not count as customers. Switching can close a disabled
+or open line between two live buses to restore loads.
+
+The model needs a radial circuit with one source, and every line needs a
+length unit. A circuit built with the wizard works if it has one
+substation. The model refuses several connected sources, except that
+it leaves out the loads of the others if one substation is named
+`source`. It also refuses the `batchedit` and `reconductor` commands. If
+it cannot use the circuit, the **Resilience** tab shows why and the rest
+of the study continues.
 
 [Example outage CSV](https://github.com/nreca-bts/microgridup/blob/main/tests/fixtures/lehigh_random_outages.csv)
