@@ -2619,8 +2619,7 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	mismatched = _mismatched_durations(outages)
 	if mismatched.any():
 		warnings.append(f'Outages CSV: "Duration_min" differs from "Start" to "Finish" by at least one second on '
-			f'{_outage_line_list(outages, mismatched)}. Both scenarios use elapsed time on those rows. '
-			'The history shows the supplied and replay durations side by side.')
+			f'{_outage_line_list(outages, mismatched)}. Both scenarios use elapsed time on those rows.')
 	instant = outages['Finish'] == outages['Start']
 	if instant.any():
 		warnings.append(f'Outages CSV: the outage starts and finishes at the same time on {_outage_line_list(outages, instant)}. '

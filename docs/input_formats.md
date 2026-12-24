@@ -102,7 +102,21 @@ second, the replay uses the timestamps.
 The replay leaves out a row with a blank, unknown or ambiguous component,
 a component that carries no power in the circuit, or the same start and
 finish. Rows that name one component at overlapping times become one
-outage. The **Resilience** tab lists these rows.
+outage. The two logs below name these rows.
+
+The **Resilience** tab shows OMF's own outageResilience page. It compares
+the circuit without the microgrids to the circuit with them, with a map of
+how long each load is out, reliability metrics by year and by load group,
+and a log of every outage. Each outage's ID is the line of its first row
+in the CSV. The top of the tab counts the warnings and links to two files.
+
+- `log_warnings.csv` has the warnings, such as each row that was left out
+  and why.
+- `log_how_results_were_computed.csv` says how the results were computed.
+
+Lines that start with `MicrogridUP:` in these files are about what
+MicrogridUP did to the CSV and the microgrids before the model ran. The
+map needs an internet connection.
 
 Disabled loads do not count as customers. Switching can close a disabled
 or open line between two live buses to restore loads.

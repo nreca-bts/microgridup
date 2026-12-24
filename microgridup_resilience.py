@@ -1,6 +1,5 @@
 import random, json, re, shutil, csv
 from calendar import isleap
-from html import escape, unescape
 from math import fsum
 from pathlib import Path
 from random import randint
@@ -9,9 +8,6 @@ from datetime import timedelta as td
 from tempfile import TemporaryDirectory
 import pandas as pd
 from numpy.random import exponential
-import plotly.graph_objects as go
-from microgridup_plot import style_chart
-from microgridup_assets import project_plotlyjs
 import microgridup
 import microgridup_validation as validation
 from omf.models import outageResilience, __neoMetaModel__
@@ -26,6 +22,16 @@ OUTAGE_MODEL_DIR = 'outage_resilience'
 CIRCUIT_FILE = 'circuit.omd'
 # - An interruption is sustained when it is longer than this
 SUSTAINED_SECONDS = 200
+# - What the model's page and logs call the two circuits and an island, and what the page shows. omf's Help page of the model explains each input
+PAGE_INPUTS = {
+	'existingCircuitName': 'Without microgrid',
+	'upgradedCircuitName': 'Microgrid',
+	'existingCircuitPhrase': 'the circuit without the microgrids',
+	'upgradedCircuitPhrase': 'the circuit with the microgrids',
+	'islandName': 'microgrid',
+	'shownSections': 'logs restoration reliability statistics',
+	'showDollars': 'off',
+	'callerName': 'MicrogridUP'}
 
 
 def _valid_hours(hours):
@@ -186,11 +192,11 @@ def _model_islands(data, feeder):
 	:type data: dict or MappingProxyType
 	:param feeder: the circuit, as outageResilience reads it
 	:type feeder: omf.models.outageResilience.Feeder
-	:return: the islands as (name, switch, loads, hours) rows, and the notes for the report, as escaped HTML
+	:return: the islands as (name, switch, loads, hours) rows, and warnings for the model's log
 	:rtype: tuple
 	'''
 	islands = []
-	notes = []
+	warnings = []
 	names = set()
 	legacy, no_hours, leap = [], [], []
 	for mg_name, mg in data['MICROGRIDS'].items():
@@ -198,7 +204,7 @@ def _model_islands(data, feeder):
 		switch = str(validation._microgrid_switch(mg) or '').strip()
 		problem = _switch_problem(feeder, mg_name, switch, loads) if loads else 'None of its loads is in service and connected to the source.'
 		if problem:
-			notes.append(f'Microgrid {escape(mg_name)} is left out of the replay. {escape(problem)} Its loads get no backup and count as outside a microgrid.')
+			warnings.append(f'Microgrid {mg_name} is left out of the replay. {problem} Its loads get no backup and count as outside a microgrid.')
 			continue
 		hours, used_average = _critical_survival_profile(mg_name)
 		if hours is None:
@@ -220,13 +226,13 @@ def _model_islands(data, feeder):
 		names.add(name.lower())
 		islands.append((name, switch, loads, hours))
 	if leap:
-		notes.append(f'REopt has no December 31 start hours for {escape(", ".join(sorted(leap)))}, whose load year is a leap year. '
+		warnings.append(f'REopt has no December 31 start hours for {", ".join(sorted(leap))}, whose load year is a leap year. '
 			'An outage that starts on that day gets no backup from them.')
 	if legacy:
-		notes.append(f'Legacy average survival used for {escape(", ".join(sorted(legacy)))} because hourly profiles were unavailable.')
+		warnings.append(f'Legacy average survival used for {", ".join(sorted(legacy))} because hourly profiles were unavailable.')
 	if no_hours:
-		notes.append(f'No REopt survival hours were found for {escape(", ".join(sorted(no_hours)))}. Their critical loads get no backup in the replay.')
-	return islands, notes
+		warnings.append(f'No REopt survival hours were found for {", ".join(sorted(no_hours))}. Their critical loads get no backup in the replay.')
+	return islands, warnings
 
 
 def _connected_loads(names, feeder):
@@ -253,20 +259,63 @@ def _clean_model_folder(error=''):
 		shutil.rmtree(folder / outageResilience.RUNTIME_DIR, ignore_errors=True)
 
 
-def _run_outage_model(in_dss, data, outages):
+def _caller_log(outages, left_out, joined, input_warnings, island_warnings):
+	'''
+	Say what MicrogridUP did to the record and the microgrids before the model runs. The model adds these entries to its own two logs
+
+	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times and the lines of the file as the index
+	:type outages: DataFrame
+	:param left_out: why each row that was left out is not in the record, keyed by line
+	:type left_out: dict
+	:param joined: the lines that became one outage, as _convert_record() returns them
+	:type joined: list
+	:param input_warnings: the warnings of validation.get_outages_csv_warnings()
+	:type input_warnings: list
+	:param island_warnings: the warnings of _model_islands()
+	:type island_warnings: list
+	:return: the entries, with the columns that the model reads
+	:rtype: DataFrame
+	'''
+	warnings = [*input_warnings, *(f'Line {line} of the outage file is left out. {reason}' for line, reason in left_out.items())]
+	years = {line: start.year for line, start in outages['Start'].items()}
+	# A year without a row in the record would look like a year of perfect service.
+	empty = sorted({years[line] for line in left_out} - {year for line, year in years.items() if line not in left_out})
+	if empty:
+		warnings.append(f'Every row of the outage file that starts in {", ".join(map(str, empty))} is left out. The results say nothing about the '
+			'outages of that time, even where they show no interruptions.')
+	warnings += island_warnings
+	notes = [
+		'An outage has the line of its first row in the outage file as its ID. The header is line 1.',
+		'An outage lasts from its Start to its Finish. Every cause is unknown, since the outage file has no column for it. A Meters Affected column is '
+			'ignored.',
+		'The hours that a microgrid carries its critical loads come from REopt\'s outage simulation, by the month, day and hour in which the outage starts.',
+		f'The Momentary Threshold is {SUSTAINED_SECONDS} seconds. An interruption of exactly {SUSTAINED_SECONDS} seconds is momentary.']
+	if outages['Start'].dt.tz is not None:
+		notes.append('The outage file gives time zones. The replay uses the clock time of each start as written and drops the zone. REopt\'s hours follow '
+			'the local clock, so write the file in local time.')
+	notes += [f'{validation._line_list(sorted(group)).capitalize()} of the outage file name {outages.at[group[0], "ComponentAff"]} at overlapping times, so '
+		'they are one outage, from the earliest start to the latest finish.' for group in joined]
+	return pd.DataFrame([*(('warning', text) for text in warnings), *(('note', text) for text in notes)], columns=outageResilience.CALLER_LOG_COLUMNS)
+
+
+def _run_outage_model(in_csv, data, in_dss):
 	'''
 	Run omf's outageResilience on the outage record, with the microgrids as its islands and no search for upgrades. Its folder is remade on each run
 
-	:param in_dss: the path of the circuit file that contains the microgrids
-	:type in_dss: str
+	:param in_csv: the path of the outage CSV
+	:type in_csv: str
 	:param data: the data which contains the microgrid definitions
 	:type data: dict or MappingProxyType
-	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times
-	:type outages: DataFrame
-	:return: the model's output, its warnings, the rows that were left out and joined, as _convert_record() returns them, and the notes of
-		_model_islands()
-	:rtype: tuple
+	:param in_dss: the path of the circuit file that contains the microgrids
+	:type in_dss: str
+	:return: the model's folder, with its results
+	:rtype: Path
 	'''
+	outages = validation._read_outages_csv(in_csv)
+	# Name rows by their line of the CSV, as the input warnings do. The header is line 1.
+	outages.index += 2
+	for column in ('Start', 'Finish'):
+		outages[column] = validation._outage_times(outages[column])
 	folder = Path(OUTAGE_MODEL_DIR).resolve()
 	if folder.exists():
 		shutil.rmtree(folder)
@@ -284,13 +333,16 @@ def _run_outage_model(in_dss, data, outages):
 	record, left_out, joined = _convert_record(outages, feeder)
 	if record.empty:
 		raise ValueError('No outage of the record can be replayed. ' + ' '.join(f'Line {line}: {reason}' for line, reason in left_out.items()))
-	islands, notes = _model_islands(data, feeder)
+	islands, island_warnings = _model_islands(data, feeder)
 	if not islands:
-		raise ValueError('No microgrid can be replayed. ' + ' '.join(unescape(note) for note in notes))
+		raise ValueError('No microgrid can be replayed. ' + ' '.join(island_warnings))
 	record.to_csv(folder / outageResilience.DEFAULT_OUTAGES, index=False)
 	_write_islands(folder, islands)
 	pd.DataFrame({'load_name': _connected_loads(data['CRITICAL_LOADS'], feeder)}).to_csv(folder / outageResilience.DEFAULT_CRITICAL_LOADS, index=False)
+	input_warnings = validation.get_outages_csv_warnings(in_csv, json.loads(circuit.read_text())['tree'])
+	_caller_log(outages, left_out, joined, input_warnings, island_warnings).to_csv(folder / inputs['callerLogDataFileName'], index=False)
 	inputs.update({
+		**PAGE_INPUTS,
 		'feederName1': circuit.stem,
 		'outageSource': 'outages',
 		# A decimal such as 3.3333 would make an outage of exactly 200 seconds sustained.
@@ -303,85 +355,14 @@ def _run_outage_model(in_dss, data, outages):
 		inputs[f'{key}DataFileName'] = inputs[f'{key}FileName'] = name
 	input_path.write_text(json.dumps(inputs, indent=4))
 	__neoMetaModel__.runForeground(str(folder))
-	output = folder / 'allOutputData.json'
-	if not output.is_file():
+	if not (folder / 'allOutputData.json').is_file():
 		raise ValueError(_model_error(folder))
-	warnings = pd.read_csv(folder / outageResilience.WARNINGS_LOG_FILE, dtype=str, keep_default_na=False)['warning'].tolist()
-	return json.loads(output.read_text()), warnings, left_out, joined, notes
-
-
-def _outage_history(outages, results, left_out, joined, mismatch):
-	"""Put the loads that each outage interrupted beside its row of the CSV. Rows without a replay of their own stay blank."""
-	by_line = {int(row['outage_id']): row for row in results}
-	replay_notes = {line: f'Left out. {reason}' for line, reason in left_out.items()}
-	for first, *others in joined:
-		replay_notes[first] = f'Joined with {validation._line_list(others)}.'
-		replay_notes.update({line: f'Joined with line {first}, which has the results.' for line in others})
-	names = lambda loads: ' '.join(loads) or 'None'
-	rows = []
-	for line in outages.index:
-		row = by_line.get(line)
-		if row is None:
-			rows.append({})
-			continue
-		before, after = row['existing'], row['upgraded']
-		rows.append({
-			'Meters Affected': names(before['loads']),
-			'Average Microgrid Duration_min': after['average_minutes'],
-			'Microgrid Meters Affected': names(after['loads']),
-			'Microgrid Meters Carried': names(after['carried_loads']),
-			'Meter Count': before['load_count'],
-			'Microgrid Meter Count': after['load_count'],
-			'Customer Outage Minutes': before['customer_minutes'],
-			'Microgrid Customer Outage Minutes': after['customer_minutes']})
-	table = outages.join(pd.DataFrame(rows, index=outages.index))
-	table['Date'] = table['Start'].dt.strftime('%Y-%m-%d')
-	table['Replay Note'] = [replay_notes.get(line, '') for line in table.index]
-	for column in ('Meter Count', 'Microgrid Meter Count'):
-		table[column] = [str(int(value)) if value == value else '' for value in table[column]]
-	table = table.reindex(columns=[
-		'ComponentAff',
-		'Start',
-		'Finish',
-		'Duration_min',
-		*(['Replay Duration_min'] if mismatch else []),
-		*(['Replay Note'] if replay_notes else []),
-		'Meters Affected',
-		'Average Microgrid Duration_min',
-		'Microgrid Meters Affected',
-		'Microgrid Meters Carried',
-		'Date',
-		'Meter Count',
-		'Microgrid Meter Count',
-		'Customer Outage Minutes',
-		'Microgrid Customer Outage Minutes'])
-	numbers = table.select_dtypes('float').columns
-	table[numbers] = table[numbers].round(2)
-	# The corner cell of the table says what its row labels are.
-	table.columns.name = 'Line'
-	return table
-
-
-def _bar_chart(title, traces, **html_options):
-	"""Draw one of the report's grouped bar charts."""
-	fig = go.Figure(data=traces)
-	fig.update_layout(
-		title = title,
-		legend = {'orientation':'h', 'xanchor':'left'},
-		font = dict(
-			family="sans-serif",
-			color="black"))
-	style_chart(fig)
-	return fig.to_html(full_html=False, **html_options)
-
-
-def _html_list(items):
-	return '<ul>' + ''.join(f'<li>{escape(item)}</li>' for item in items) + '</ul>\n'
+	return folder
 
 
 def main(in_csv, data, in_dss, out_html):
 	'''
-	Replay the outage record with omf's outageResilience model, before and after microgrid deployment
+	Replay the outage record with omf's outageResilience model, before and after microgrid deployment, and write the model's own page
 
 	:param in_csv: the path of the outage CSV. See docs/input_formats.md
 	:type csv_path: str
@@ -389,105 +370,19 @@ def main(in_csv, data, in_dss, out_html):
 	:type data: dict
 	:param in_dss: the path of the circuit file that contains the microgrids
 	:type in_dss: str
-	:param out_html: the path of the HTML file that will be created in this function
+	:param out_html: the path of the HTML file that will be created in this function. The page's links to the model's logs go to OUTAGE_MODEL_DIR
+		beside it
 	:type out_html: str
 	:raises Exception: if outageResilience can't run on the circuit, the record or the microgrids. The message is the model's own where it has one
 	:rtype: None
 	'''
-	outages = validation._read_outages_csv(in_csv)
-	# Name rows by their line of the CSV, as the input warnings do. The header is line 1.
-	outages.index += 2
-	for column in ('Start', 'Finish'):
-		outages[column] = validation._outage_times(outages[column])
-	mismatched = validation._mismatched_durations(outages)
-	outages['Replay Duration_min'] = (outages['Finish'] - outages['Start']).dt.total_seconds() / 60
 	try:
-		output, warnings, left_out, joined, island_notes = _run_outage_model(in_dss, data, outages)
+		folder = _run_outage_model(in_csv, data, in_dss)
 	except Exception as error:
 		_clean_model_folder(str(error))
 		raise
 	_clean_model_folder()
-	results = output['recordResults']
-	# - CAIDI by load category, with the microgrids
-	caidi = {row['category']: round(row['upgraded']['caidi'], 3) for row in results['categories']}
-	caidi_groupings_html = _bar_chart(
-		'Average sustained interruption duration by load category (CAIDI, minutes)',
-		[go.Bar(name=name, x=['CAIDI'], y=[caidi[category]], hoverlabel_namelength=-1) for name, category in (
-			('Noncritical Outside Microgrid', 'noncritical_outside_islands'),
-			('Noncritical Inside Microgrid', 'noncritical_in_island'),
-			('Critical Inside Microgrid', 'critical_in_island'),
-			('Critical Outside Microgrid', 'critical_outside_islands'))],
-		include_plotlyjs=project_plotlyjs(out_html), default_height='300px')
-	# - SAIDI, SAIFI, CAIDI, ASAI and MAIFI by year, without and with the microgrids
-	metrics = ['SAIDI', 'SAIFI', 'CAIDI', 'ASAI', 'MAIFI']
-	# Don't report perfect availability for a year whose every row was left out.
-	skipped = {outages.at[line, 'Start'].year for line in left_out} - {outages.at[line, 'Start'].year for line in outages.index if line not in left_out}
-	years = [row for row in results['years'] if row['year'] not in skipped or row['existing']['asai'] < 1]
-	years_grouping_html = _bar_chart(
-		'Original and Adjusted Resilience Metrics by Year',
-		[go.Bar(name=f'{name} ({row["year"]})', x=metrics,
-			y=[round(row[circuit][metric.lower()], 8 if metric == 'ASAI' else 3) for metric in metrics], marker_color=color,
-			hovertemplate=['%{x} %{y:.8f}' if metric == 'ASAI' else '%{x} %{y:.3f}' for metric in metrics],
-			hoverlabel_namelength=-1)
-		for row in years
-		for circuit, name, color in (('existing', 'Without Microgrid', '#c47736'), ('upgraded', 'Microgrid', '#237344'))],
-		include_plotlyjs=False, default_height='300px')
-	# - Customer-minutes by month
-	outage_timeline_html = _bar_chart(
-		'Outage Timeline, Original and Microgrid',
-		[go.Bar(name=name, x=[row['month'] for row in results['months']], y=[round(row[circuit], 2) for row in results['months']])
-			for circuit, name in (('existing', 'Customer Outage Minutes'), ('upgraded', 'Microgrid Customer Outage Minutes'))],
-		include_plotlyjs=False, default_height='600px')
-	# - Outage table
-	table = _outage_history(outages, results['outages'], left_out, joined, mismatched.any())
-	table_html = '<h1>Full Outage History and Microgrid Adjustments</h1>' + table.to_html(na_rep='')
-	# A single standalone document keeps all three figures usable offline.
-	with open(out_html, 'w', encoding='utf-8') as report:
-		report.write(f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Historical outage replay</title>
-<style>body {{font-family: sans-serif}} table {{border-collapse: collapse}} th, td {{padding: .4em}} li {{margin: .3em 0}}</style>
-</head><body>
-<p>OMF's outageResilience model replays each outage twice, on the circuit without the microgrids and on the circuit with them.
-Its protection and restoration logic decides who is out. The protective device that clears the fault puts out every load behind it.
-Loads that switching can restore return before the repair, and the others return when the outage finishes.
-The record's Meters Affected column is ignored and can be left out of the file.</p>
-<p>A critical load in a microgrid is carried for REopt's survival hours, counted from the start of the outage, by the month, day and hour of that start.
-It first loses power for 10 seconds while the microgrid takes over, which counts as a momentary interruption, so MAIFI can rise with microgrids.
-When the hours run out, the load is out until its power returns. Noncritical loads are shed and stay out as they would without the microgrid.
-A fault inside a microgrid gets no cover from it. A microgrid acts only in interruptions longer than {SUSTAINED_SECONDS} seconds.
-Outages that overlap or touch share the backup window of the first one if they interrupt critical loads of the same microgrid. Any gap starts a new window.
-February 29 uses the hours of February 28.</p>
-<p>Sustained interruptions exceed {SUSTAINED_SECONDS} seconds. SAIDI and CAIDI use minutes. SAIFI and MAIFI use interruptions per customer.
-Each load that is in service and connected to the source counts as one customer.
-These four indices and the timeline count each interruption in its start month and year. The timeline includes momentary interruptions.
-ASAI measures availability over each calendar year. It counts only the portion of each sustained interruption that falls in that year.</p>
-<p>The history keeps each row of the record, by its line in the file. Its meter columns list the loads that lost power in the model.
-An interruption that overlapping outages share belongs to the outage that cut the load off first, so a later row can list fewer meters.
-A load that a microgrid carries stays in Microgrid Meters Affected because of its 10 seconds, which lowers the average duration of that row.
-Outage minutes never include the time that a microgrid carries a load.</p>
-""")
-		if mismatched.any():
-			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
-				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>\n')
-		if outages['Start'].dt.tz is not None:
-			report.write('<p>The record gives time zones. The replay uses the clock time of each start as written and drops the zone. '
-				'REopt\'s hours follow the local clock, so write the record in local time.</p>\n')
-		for note in island_notes:
-			report.write(f'<p>{note}</p>\n')
-		if left_out:
-			report.write(f'<p>These rows of the record are left out of both scenarios ({len(left_out)} of {len(outages)}).</p>\n'
-				+ _html_list(f'Line {line}: {reason}' for line, reason in left_out.items()))
-		if joined:
-			report.write('<p>These rows name the same component at overlapping times, so each group is one outage, from the earliest start to the latest finish.</p>\n'
-				+ _html_list(f'{validation._line_list(sorted(group)).capitalize()}: {outages.at[group[0], "ComponentAff"]}' for group in joined))
-		if skipped:
-			report.write(f'<p>Every row that starts in {", ".join(map(str, sorted(skipped)))} was left out, so the charts say nothing about the outages of that time.</p>\n')
-		if warnings:
-			report.write('<p>The model\'s own warnings, which follow the charts, change how to read these numbers. They name an outage by the line of its first row.</p>\n')
-		report.write('\n'.join([caidi_groupings_html, years_grouping_html, outage_timeline_html]))
-		if warnings:
-			report.write('\n<h1>Warnings from outageResilience</h1>\n' + _html_list(warnings))
-		report.write(table_html + '\n</body></html>')
+	outageResilience.writeStandalonePage(folder, out_html)
 
 
 def _customer_outage_cost(csv_path):
