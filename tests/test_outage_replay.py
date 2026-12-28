@@ -231,8 +231,10 @@ class OutageReplayTest(unittest.TestCase):
 		for rule in ('SAIDI', 'SAIFI', 'takeover', '10 seconds', 'overlap', 'February 29', 'recloser'):
 			self.assertNotIn(rule, text)
 		model = '\n'.join(pd.read_csv('outage_resilience/outageResilience_log_workflow.csv')['workflow'])
-		for rule in ('a microgrid carries its critical loads alone and its other loads stay out as they would without it', 'They are out for 10 seconds, a momentary interruption',
-				'(February 29 as February 28)', 'While an overlapping outage inside the microgrid keeps its loads out, the hours run on.', 'SAIDI and CAIDI are in minutes',
+		for rule in ('Microgrids, load shedding: Island Load Shedding is On, so a microgrid carries its critical loads alone and its other loads stay out as they would without it',
+				'Microgrids, loads outside them: a load outside every microgrid gets nothing from one', 'Microgrids, takeover and hours: the loads a microgrid acts for are out for 10 seconds, '
+				'a momentary interruption', '(February 29 as February 28)', 'Microgrids, failures inside them: an outage with a failed component inside a microgrid',
+				'while an overlapping outage inside the microgrid keeps its loads out, the hours run on.', 'SAIDI and CAIDI are in minutes',
 				'none for a load out of service or cut off from the source', 'Overlapping outages: none. Outages count apart, even when one starts just as another ends',
 				'the times leave momentary interruptions out'):
 			self.assertIn(rule, model)
