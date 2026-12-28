@@ -946,11 +946,15 @@ leap load year end on December 30, so a December 31 start receives no
 backup. A fault inside a microgrid gets no backup from it.
 
 Rows of the CSV that cannot be replayed, such as one with an unknown or
-blank component ID, are left out. The tab links to `log_warnings.csv`,
-which lists these rows with the reasons, and to
-`log_how_results_were_computed.csv`. Older runs without an hourly survival
-series use their reported mean, and a warning names those microgrids.
-Check the warnings before relying on the comparison.
+blank component ID, are left out. The top of the tab links to
+`microgridUP_resilience_warnings.csv`, which lists these rows with the
+reasons, and to `microgridUP_resilience_workflow.csv`, which says what
+MicrogridUP did before the model ran. It also links to the model's own
+warnings, `outageResilience_log_warnings.csv`, and to
+`outageResilience_log_workflow.csv`, which says how the model computed the
+results. Older runs without an hourly survival series use their reported
+mean, and a warning names those microgrids. Check the warnings before
+relying on the comparison.
 
 ### Microgrids
 

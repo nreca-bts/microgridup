@@ -67,7 +67,7 @@ class OutageReplayTest(unittest.TestCase):
 		return self.read_run()
 
 	def read_run(self):
-		"""Read the model's results into one row for each row of the CSV, by its line, and MicrogridUP's entries of the model's logs."""
+		"""Read the model's results into one row for each row of the CSV, by its line, and MicrogridUP's own warnings and workflow."""
 		self.output = json.loads(Path('outage_resilience/allOutputData.json').read_text())
 		results = self.output['recordResults']
 		metrics = {'SAIDI': 3, 'SAIFI': 3, 'CAIDI': 3, 'ASAI': 8, 'MAIFI': 3}
@@ -75,8 +75,14 @@ class OutageReplayTest(unittest.TestCase):
 			for name in ('existing', 'upgraded')}
 		self.months = {name: {row['month']: round(row[name], 2) for row in results['months']} for name in ('existing', 'upgraded')}
 		self.caidi = {row['category']: round(row['upgraded']['caidi'], 3) for row in results['categories']}
-		entries = pd.read_csv('outage_resilience/input_callerLog.csv')
-		self.log = {kind: entries.loc[entries['log'] == kind, 'text'].tolist() for kind in ('warning', 'note')}
+		self.log = {}
+		for column, path in (('warning', resilience.WARNINGS_FILE), ('workflow', resilience.WORKFLOW_FILE)):
+			table = pd.read_csv(path) if Path(path).exists() else pd.DataFrame(columns=[column])
+			self.assertEqual(table.columns.tolist(), [column])
+			self.log[column] = table[column].tolist()
+		# A run without warnings has no warnings file, and every run has the workflow file.
+		self.assertEqual(Path(resilience.WARNINGS_FILE).exists(), bool(self.log['warning']))
+		self.assertTrue(self.log['workflow'])
 		self.left_out = {int(match[1]): match[2] for match in (re.fullmatch(r'Line (\d+) of the outage file is left out\. (.*)', text)
 			for text in self.log['warning']) if match}
 		rows = {int(row['outage_id']): row for row in results['outages']}
@@ -139,7 +145,8 @@ class OutageReplayTest(unittest.TestCase):
 		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
 		names = {path.name for path in Path('outage_resilience').iterdir()}
 		self.assertFalse(names & {'stale.csv', 'iowa240.clean.dss.omd', 'input_customers.csv', 'input_customUserUpgrades.csv', 'runtime', 'circuit.omd'})
-		self.assertLessEqual({'allInputData.json', 'allOutputData.json', 'input_outages.csv', 'log_warnings.csv', 'island_loads.csv'}, names)
+		self.assertLessEqual({'allInputData.json', 'allOutputData.json', 'input_outages.csv', 'outageResilience_log_warnings.csv',
+			'outageResilience_log_workflow.csv', 'island_loads.csv'}, names)
 
 	# - The page and the logs
 
@@ -148,14 +155,20 @@ class OutageReplayTest(unittest.TestCase):
 		text = Path('report.html').read_text(encoding='utf-8')
 		return json.JSONDecoder().raw_decode(text, text.index(f'<script>{name}=') + len(f'<script>{name}='))[0]
 
+	def page_logs(self):
+		"""Read what the page's line at the top says about MicrogridUP's own files."""
+		[logs] = re.findall(r'var callerLogs = (.*);', Path('report.html').read_text(encoding='utf-8'))
+		return json.loads(logs)
+
 	def test_page_is_the_models_own_with_microgrid_names_and_no_dollars(self):
+		self.set_hours([1] * 8760)
 		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
 		inputs = self.page_data('allInputData')
 		self.assertEqual({key: inputs[key] for key in resilience.PAGE_INPUTS}, resilience.PAGE_INPUTS)
 		self.assertEqual(self.page_data('allOutputData')['recordResults'], self.output['recordResults'])
 		# The model's own template writes the same page from the same run.
 		model = resilience.outageResilience
-		copy = model.writeStandalonePage('outage_resilience', 'copy.html')
+		copy = model.writeStandalonePage('outage_resilience', 'copy.html', callerLogs=dict(name='MicrogridUP', warningCount=0, workflow=resilience.WORKFLOW_FILE))
 		self.assertEqual(copy.read_text(encoding='utf-8'), Path('report.html').read_text(encoding='utf-8'))
 		settings = model.pageSettings(inputs)
 		self.assertEqual(settings['sections'], ['logs', 'restoration', 'reliability', 'timeline', 'outageLog'])
@@ -175,18 +188,53 @@ class OutageReplayTest(unittest.TestCase):
 			self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
 		self.assertEqual(Path('report.html').read_text(), '<p>A new title</p>')
 
-	def test_entries_reach_the_models_logs(self):
+	def test_each_tool_keeps_its_own_files_and_the_page_links_all_four(self):
+		self.assertEqual((resilience.WARNINGS_FILE, resilience.WORKFLOW_FILE), ('microgridUP_resilience_warnings.csv', 'microgridUP_resilience_workflow.csv'))
 		self.set_hours([1] * 8760)
 		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,12', ',2020-01-01 01:00,2020-01-01 03:00,120')
-		warnings = pd.read_csv('outage_resilience/log_warnings.csv')['warning'].tolist()
-		notes = pd.read_csv('outage_resilience/log_how_results_were_computed.csv')['how_results_were_computed'].tolist()
+		warnings = pd.read_csv('outage_resilience/outageResilience_log_warnings.csv')['warning'].tolist()
+		workflow = pd.read_csv('outage_resilience/outageResilience_log_workflow.csv')['workflow'].tolist()
 		self.assertTrue(any('cleared at the source' in warning for warning in warnings))
-		self.assertEqual([text for text in warnings if text.startswith('MicrogridUP: ')], [f'MicrogridUP: {text}' for text in self.log['warning']])
-		self.assertEqual([text for text in notes if text.startswith('MicrogridUP: ')], [f'MicrogridUP: {text}' for text in self.log['note']])
 		self.assertEqual(self.log['warning'], self.warnings + ['Line 3 of the outage file is left out. The row names no component.'])
 		self.assertEqual(len(self.warnings), 2)
-		self.assertEqual(len(self.log['note']), 4)
+		# Neither tool's entry is in the other's files.
+		self.assertFalse((set(warnings) | set(workflow)) & (set(self.log['warning']) | set(self.log['workflow'])))
+		self.assertFalse([text for text in warnings + workflow if 'MicrogridUP' in text or 'REopt' in text])
+		self.assertEqual(list(Path('outage_resilience').glob('*caller*')), [])
+		# The line at the top counts and links each tool's own files, MicrogridUP's beside the page.
 		self.assertEqual(self.page_data('allOutputData')['loggedWarnings'], len(warnings))
+		files = {key: dict(address=name, file=name) for key, name in (('warnings', resilience.WARNINGS_FILE), ('workflow', resilience.WORKFLOW_FILE))}
+		self.assertEqual(self.page_logs(), dict(name='MicrogridUP', warningCount=3, **files))
+		# The next run has no warnings, so the first one's file goes.
+		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
+		self.assertFalse(Path(resilience.WARNINGS_FILE).exists())
+		self.assertEqual(self.page_logs(), dict(name='MicrogridUP', warningCount=0, warnings=None, workflow=files['workflow']))
+
+	def test_a_failed_run_leaves_no_files_of_an_earlier_one(self):
+		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120', 'x99,2020-01-01 01:00,2020-01-01 03:00,120')
+		self.assertTrue(Path(resilience.WARNINGS_FILE).exists())
+		with self.assertRaisesRegex(ValueError, 'No outage of the record can be replayed'):
+			self.replay('x99,2020-01-01 01:00,2020-01-01 02:00,60')
+		self.assertFalse(Path(resilience.WARNINGS_FILE).exists())
+		self.assertFalse(Path(resilience.WORKFLOW_FILE).exists())
+
+	def test_workflow_holds_the_steps_of_microgridup_alone(self):
+		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
+		text = '\n'.join(self.log['workflow'])
+		for fact in ('has the line of its row in the outage file as its ID', 'whatever its Duration_min', 'Every cause is unknown', 'mgCentral and mgEconomic are never passed',
+				"come from REopt's outage simulation", 'Island Load Shedding is On', 'The Momentary Threshold of the model is 200 seconds.', 'searches for no upgrades', 'dollar figures',
+				'outage_resilience/outageResilience_log_workflow.csv'):
+			self.assertIn(fact, text)
+		self.assertNotIn('leap year', text)
+		# How the model computes its results is in its own workflow, in MicrogridUP's words for the circuits and an island.
+		for rule in ('SAIDI', 'SAIFI', 'takeover', '10 seconds', 'overlap', 'February 29', 'recloser'):
+			self.assertNotIn(rule, text)
+		model = '\n'.join(pd.read_csv('outage_resilience/outageResilience_log_workflow.csv')['workflow'])
+		for rule in ('a microgrid carries its critical loads alone and its other loads stay out as they would without it', 'They are out for 10 seconds, a momentary interruption',
+				'(February 29 as February 28)', 'While an overlapping outage inside the microgrid keeps its loads out, the hours run on.', 'SAIDI and CAIDI are in minutes',
+				'none for a load out of service or cut off from the source', 'Overlapping outages: none. Outages count apart, even when one starts just as another ends',
+				'the times leave momentary interruptions out'):
+			self.assertIn(rule, model)
 
 	def test_reversed_line_and_nested_switch(self):
 		# Reverse a line of the feeder and put the clinic in a second microgrid behind the transformer.
@@ -264,7 +312,7 @@ class OutageReplayTest(unittest.TestCase):
 				self.assertEqual(self.years['existing'][2020]['SAIDI'], 60)
 				for name in ('input_islands.csv', 'input_criticalLoads.csv'):
 					self.assertNotIn('004', Path('outage_resilience', name).read_text())
-				self.assertIn('leaves it out: 004', Path('outage_resilience/log_warnings.csv').read_text())
+				self.assertIn('leaves it out: 004', Path('outage_resilience/outageResilience_log_warnings.csv').read_text())
 
 	def test_wizard_circuit_with_one_substation(self):
 		# The page writes a circuit object that feeds nothing and a Vsource at the substation. Each feeder starts there with a breaker.
@@ -357,6 +405,7 @@ class OutageReplayTest(unittest.TestCase):
 			'01,2021-12-31 23:15,2022-01-01 00:15,60')
 		self.assertMinutes(table, [180, 180], [120 + TAKEOVER, 180])
 		self.assertIn('REopt has no December 31 start hours for mg', self.log['warning'][0])
+		self.assertTrue(any('The load year of mg is a leap year.' in text and 'gives December 31 no hours' in text for text in self.log['workflow']))
 
 	def test_load_year_override_and_legacy_average_use_different_calendars(self):
 		self.data['REOPT_INPUTS'] = {'year': 2023}
@@ -405,6 +454,23 @@ class OutageReplayTest(unittest.TestCase):
 		self.data['MICROGRIDS'] = {name: mg}
 		with self.assertRaisesRegex(ValueError, 'No microgrid can be replayed.*None of its loads'):
 			self.replay('01,2020-03-01 01:00,2020-03-01 01:30,30')
+
+	def test_microgrid_without_reopt_hours_carries_nothing(self):
+		Path('reopt_mg/allOutputData.json').unlink()
+		table = self.replay('01,2020-03-01 01:00,2020-03-01 01:30,30')
+		self.assertEqual(self.log['warning'], ['No REopt survival hours were found for mg. Their critical loads get no backup in the replay.'])
+		self.assertEqual(self.output['settings']['islands'], 1)
+		self.assertEqual(table['carried'].tolist(), [''])
+		self.assertMinutes(table, [90], [90])
+
+	def test_comparison_designs_are_not_replayed(self):
+		self.set_hours([1] * 8760)
+		for name in ('mgCentral', 'mgEconomic'):
+			Path(f'reopt_{name}').mkdir()
+			self.set_hours([9] * 8760, name)
+		self.assertMinutes(self.replay('01,2020-03-01 01:00,2020-03-01 03:00,120'), [360], [300 + TAKEOVER])
+		self.assertEqual(set(pd.read_csv('outage_resilience/input_islands.csv')['island_name']), {'mg'})
+		self.assertEqual(pd.read_csv('outage_resilience/input_islandHours.csv').columns.tolist(), ['mg'])
 
 	def test_unconnected_and_repeated_load_names_do_not_stop_the_model(self):
 		self.data['MICROGRIDS'] = {'MG': {'switch': '1', 'loads': ['CLINIC', 'clinic', '004', 'x99']}, 'mg': {'switch': 'open', 'loads': ['outside']}}
@@ -460,8 +526,9 @@ class OutageReplayTest(unittest.TestCase):
 			'01,2020-01-01 04:00,2020-01-01 05:00,60',
 			'1,2020-02-01 04:00,2020-02-01 05:00,60')
 		self.assertEqual(self.left_out, {})
-		self.assertEqual(self.log['note'][-1], 'Lines 2, 3, 4 of the outage file name 01 at overlapping times, so they are one outage, from the earliest '
-			'start to the latest finish.')
+		# The outage has the line of the row that starts first, which isn't the first of them in the file.
+		self.assertIn('Lines 2, 3, 4 of the outage file name 01 at overlapping times, so they are one outage, from the earliest start to the latest finish. '
+			'Its ID is 3, the line of the row that starts first.', self.log['workflow'])
 		# The touching row stays an outage of its own, and shares the first one's hour of backup.
 		self.assertMinutes(table, [None, 540, None, 180, 120], [None, 480 + TAKEOVER, None, 180, 60 + TAKEOVER])
 
@@ -471,7 +538,7 @@ class OutageReplayTest(unittest.TestCase):
 		self.set_hours(hours)
 		table = self.replay('01,2020-01-01 01:00-05:00,2020-01-01 02:00-05:00,60')
 		self.assertMinutes(table, [180], [120 + TAKEOVER])
-		self.assertIn('drops the zone', self.log['note'][-1])
+		self.assertTrue(any('drops the zone and keeps each outage\'s true length' in text for text in self.log['workflow']))
 		record = pd.read_csv('outage_resilience/input_outages.csv')
 		self.assertEqual(record.columns.tolist(), ['outage_id', 'cause', 'outage_start', 'outage_end', 'component_name', 'component_type'])
 		self.assertEqual(record['outage_start'].tolist(), ['2020-01-01 01:00:00'])
@@ -537,7 +604,7 @@ class OutageReplayTest(unittest.TestCase):
 				table = self.replay(*(f'{row},{meters}' for row in rows), header=header)
 				pd.testing.assert_frame_equal(table, without)
 				self.assertEqual(self.warnings, [])
-		self.assertTrue(any('Meters Affected column is ignored' in text for text in self.log['note']))
+		self.assertTrue(any('Meters Affected column is ignored' in text for text in self.log['workflow']))
 
 	def test_reordered_outage_columns_and_optional_notes(self):
 		Path('outages.csv').write_text(
@@ -685,15 +752,22 @@ class SavedStudyReplayTest(unittest.TestCase):
 		gui.data_dir_blueprint.static_folder = str(self.project.parent)
 		client = gui.app.test_client()
 		root = '/data/projects/lehigh4mgs/'
-		for name in ('log_warnings.csv', 'log_how_results_were_computed.csv'):
-			self.assertIn(f"fileLink('{name}')", page)
+		[logs] = re.findall(r'var callerLogs = (.*);', page)
+		logs = json.loads(logs)
+		self.assertEqual((logs['name'], logs['warningCount']), ('MicrogridUP', 4))
+		addresses = {base + name: header for name, header in (('outageResilience_log_warnings.csv', 'warning'), ('outageResilience_log_workflow.csv', 'workflow'))}
+		for address in addresses:
+			self.assertIn(f"fileLink('{address.removeprefix(base)}')", page)
+		addresses.update({logs[key]['address']: header for key, header in (('warnings', 'warning'), ('workflow', 'workflow'))})
+		for address, header in addresses.items():
 			for route in (root, '/rfile/lehigh4mgs/'):
-				with self.subTest(route=route, name=name), patch.object(mgu, 'PROJ_DIR', str(self.project.parent)):
+				with self.subTest(route=route, address=address), patch.object(mgu, 'PROJ_DIR', str(self.project.parent)):
 					with client.get(route + 'output_resilience.html') as response:
 						self.assertEqual(response.status_code, 200)
-					with client.get(urljoin(route + 'output_resilience.html', base + name)) as response:
+					with client.get(urljoin(route + 'output_resilience.html', address)) as response:
 						self.assertEqual(response.status_code, 200)
-						self.assertIn('MicrogridUP: ', response.get_data(as_text=True))
+						self.assertEqual(response.get_data(as_text=True).splitlines()[0], header)
+		self.assertEqual({path.name for path in self.project.glob('microgridUP_*')}, {resilience.WARNINGS_FILE, resilience.WORKFLOW_FILE})
 
 	def test_refused_circuit_shows_the_error_and_the_run_continues(self):
 		# A second way to bus 646 closes a loop.

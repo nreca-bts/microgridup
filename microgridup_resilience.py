@@ -20,6 +20,9 @@ from omf.models.microgridControl import customerCost1, utilityOutageTable
 OUTAGE_MODEL_DIR = 'outage_resilience'
 # - The model's copy of the circuit in that folder
 CIRCUIT_FILE = 'circuit.omd'
+# - MicrogridUP's own warnings and workflow of the replay, in the project's folder beside the tab's page. The model keeps its own two logs in its folder
+WARNINGS_FILE = 'microgridUP_resilience_warnings.csv'
+WORKFLOW_FILE = 'microgridUP_resilience_workflow.csv'
 # - An interruption is sustained when it is longer than this
 SUSTAINED_SECONDS = 200
 # - What the model's page and logs call the two circuits and an island, and what the page shows. omf's Help page of the model explains each input
@@ -30,8 +33,7 @@ PAGE_INPUTS = {
 	'upgradedCircuitPhrase': 'the circuit with the microgrids',
 	'islandName': 'microgrid',
 	'shownSections': 'logs restoration reliability timeline outageLog',
-	'showDollars': 'off',
-	'callerName': 'MicrogridUP'}
+	'showDollars': 'off'}
 
 
 def _valid_hours(hours):
@@ -131,8 +133,8 @@ def _convert_record(outages, feeder):
 	:type outages: DataFrame
 	:param feeder: the circuit, as outageResilience reads it
 	:type feeder: omf.models.outageResilience.Feeder
-	:return: the record, whose outage_id is the line of the first CSV row of the outage, why each row that was left out is not in it, keyed by line,
-		and the lines that became one outage, as lists that start with the line of its outage_id
+	:return: the record, whose outage_id is the line of the CSV row of the outage that starts first, why each row that was left out is not in it, keyed
+		by line, and the lines that became one outage, as lists that start with the line of its outage_id
 	:rtype: tuple
 	'''
 	left_out = {}
@@ -192,7 +194,7 @@ def _model_islands(data, feeder):
 	:type data: dict or MappingProxyType
 	:param feeder: the circuit, as outageResilience reads it
 	:type feeder: omf.models.outageResilience.Feeder
-	:return: the islands as (name, switch, loads, hours) rows, and warnings for the model's log
+	:return: the islands as (name, switch, loads, hours) rows, the names of the microgrids whose load year is a leap year, and warnings
 	:rtype: tuple
 	'''
 	islands = []
@@ -232,7 +234,7 @@ def _model_islands(data, feeder):
 		warnings.append(f'Legacy average survival used for {", ".join(sorted(legacy))} because hourly profiles were unavailable.')
 	if no_hours:
 		warnings.append(f'No REopt survival hours were found for {", ".join(sorted(no_hours))}. Their critical loads get no backup in the replay.')
-	return islands, warnings
+	return islands, sorted(leap), warnings
 
 
 def _connected_loads(names, feeder):
@@ -259,22 +261,20 @@ def _clean_model_folder(error=''):
 		shutil.rmtree(folder / outageResilience.RUNTIME_DIR, ignore_errors=True)
 
 
-def _caller_log(outages, left_out, joined, input_warnings, island_warnings):
+def _warning_rows(outages, left_out, input_warnings, island_warnings):
 	'''
-	Say what MicrogridUP did to the record and the microgrids before the model runs. The model adds these entries to its own two logs
+	Gather what the user should check about the outage file and the microgrids
 
 	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times and the lines of the file as the index
 	:type outages: DataFrame
 	:param left_out: why each row that was left out is not in the record, keyed by line
 	:type left_out: dict
-	:param joined: the lines that became one outage, as _convert_record() returns them
-	:type joined: list
 	:param input_warnings: the warnings of validation.get_outages_csv_warnings()
 	:type input_warnings: list
 	:param island_warnings: the warnings of _model_islands()
 	:type island_warnings: list
-	:return: the entries, with the columns that the model reads
-	:rtype: DataFrame
+	:return: the warnings
+	:rtype: list
 	'''
 	warnings = [*input_warnings, *(f'Line {line} of the outage file is left out. {reason}' for line, reason in left_out.items())]
 	years = {line: start.year for line, start in outages['Start'].items()}
@@ -283,19 +283,57 @@ def _caller_log(outages, left_out, joined, input_warnings, island_warnings):
 	if empty:
 		warnings.append(f'Every row of the outage file that starts in {", ".join(map(str, empty))} is left out. The results say nothing about the '
 			'outages of that time, even where they show no interruptions.')
-	warnings += island_warnings
-	notes = [
-		'An outage has the line of its first row in the outage file as its ID. The header is line 1.',
-		'An outage lasts from its Start to its Finish. Every cause is unknown, since the outage file has no column for it. A Meters Affected column is '
-			'ignored.',
-		'The hours that a microgrid carries its critical loads come from REopt\'s outage simulation, by the month, day and hour in which the outage starts.',
-		f'The Momentary Threshold is {SUSTAINED_SECONDS} seconds. An interruption of exactly {SUSTAINED_SECONDS} seconds is momentary.']
+	return warnings + island_warnings
+
+
+def _workflow_rows(outages, joined, leap):
+	'''
+	Say what MicrogridUP does to the outage file and the microgrids before the model runs, and what it sets in the model. How the model computes its
+	results is in the model's own workflow log and isn't repeated here
+
+	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times and the lines of the file as the index
+	:type outages: DataFrame
+	:param joined: the lines that became one outage, as _convert_record() returns them
+	:type joined: list
+	:param leap: the microgrids whose load year is a leap year, as _model_islands() returns them
+	:type leap: list
+	:return: the steps, a sentence or more each
+	:rtype: list
+	'''
+	steps = [
+		'MicrogridUP replays the outage file with OMF\'s outageResilience model, on the circuit with the microgrids\' equipment. How the model computes its results is in '
+			f'{OUTAGE_MODEL_DIR}/{outageResilience.METHODS_LOG_FILE}.',
+		'An outage has the line of its row in the outage file as its ID. The header is line 1.',
+		'An outage lasts from its Start to its Finish, whatever its Duration_min. Every cause is unknown, since MicrogridUP reads none from the file. A Meters '
+			'Affected column is ignored, since the model works out which loads lose power.',
+		'A row that the model can\'t use, such as one whose component isn\'t in the circuit, is left out, and a warning gives the reason.']
 	if outages['Start'].dt.tz is not None:
-		notes.append('The outage file gives time zones. The replay uses the clock time of each start as written and drops the zone. REopt\'s hours follow '
-			'the local clock, so write the file in local time.')
-	notes += [f'{validation._line_list(sorted(group)).capitalize()} of the outage file name {outages.at[group[0], "ComponentAff"]} at overlapping times, so '
-		'they are one outage, from the earliest start to the latest finish.' for group in joined]
-	return pd.DataFrame([*(('warning', text) for text in warnings), *(('note', text) for text in notes)], columns=outageResilience.CALLER_LOG_COLUMNS)
+		steps.append('The outage file gives time zones. The replay uses the clock time of each start as written, drops the zone and keeps each outage\'s true length, even '
+			'when the clock changes during it. REopt\'s hours follow the local clock, so write the file in local time.')
+	steps += [f'{validation._line_list(sorted(group)).capitalize()} of the outage file name {outages.at[group[0], "ComponentAff"]} at overlapping times, so '
+		f'they are one outage, from the earliest start to the latest finish. Its ID is {group[0]}, the line of the row that starts first.' for group in joined]
+	steps += [
+		'Each microgrid of the project goes to the model with its switch and with its loads that are in service and connected to the source. A microgrid without such a '
+			'load, or without a switch that cuts its loads off from the rest of the circuit, is left out with a warning, and its loads count as outside a microgrid. The '
+			'comparison designs mgCentral and mgEconomic are never passed to the model.',
+		'The hours that a microgrid carries its critical loads come from REopt\'s outage simulation, which gives them for each hour of the year in which an outage can '
+			'start. A microgrid whose results give only the average gets the average for every hour, and one whose results give neither gets 0 hours, each with a warning.']
+	if leap:
+		steps.append(f'The load year of {", ".join(leap)} is a leap year. REopt\'s hours of a leap year include February 29 and end on December 30, and the model reads a year of '
+			'365 days. MicrogridUP leaves out the hours of February 29 and gives December 31 no hours.')
+	return steps + [
+		'Island Load Shedding is On in the model, since REopt\'s hours are for the critical loads alone.',
+		f'The Momentary Threshold of the model is {SUSTAINED_SECONDS} seconds.',
+		'The model searches for no upgrades, and MicrogridUP gives it none but the microgrids.',
+		f'The tab hides the model\'s dollar figures. They are in the model\'s files in the folder {OUTAGE_MODEL_DIR}.']
+
+
+def _write_logs(warnings, workflow):
+	"""Write MicrogridUP's own two files, the warnings only if there are any, and describe them for the line at the top of the model's page."""
+	pd.DataFrame({'workflow': workflow}).to_csv(WORKFLOW_FILE, index=False)
+	if warnings:
+		pd.DataFrame({'warning': warnings}).to_csv(WARNINGS_FILE, index=False)
+	return {'name': 'MicrogridUP', 'warningCount': len(warnings), 'warnings': WARNINGS_FILE if warnings else None, 'workflow': WORKFLOW_FILE}
 
 
 def _run_outage_model(in_csv, data, in_dss):
@@ -308,8 +346,8 @@ def _run_outage_model(in_csv, data, in_dss):
 	:type data: dict or MappingProxyType
 	:param in_dss: the path of the circuit file that contains the microgrids
 	:type in_dss: str
-	:return: the model's folder, with its results
-	:rtype: Path
+	:return: the model's folder, with its results, and MicrogridUP's own two files as _write_logs() describes them
+	:rtype: tuple
 	'''
 	outages = validation._read_outages_csv(in_csv)
 	# Name rows by their line of the CSV, as the input warnings do. The header is line 1.
@@ -333,14 +371,14 @@ def _run_outage_model(in_csv, data, in_dss):
 	record, left_out, joined = _convert_record(outages, feeder)
 	if record.empty:
 		raise ValueError('No outage of the record can be replayed. ' + ' '.join(f'Line {line}: {reason}' for line, reason in left_out.items()))
-	islands, island_warnings = _model_islands(data, feeder)
+	islands, leap, island_warnings = _model_islands(data, feeder)
 	if not islands:
 		raise ValueError('No microgrid can be replayed. ' + ' '.join(island_warnings))
 	record.to_csv(folder / outageResilience.DEFAULT_OUTAGES, index=False)
 	_write_islands(folder, islands)
 	pd.DataFrame({'load_name': _connected_loads(data['CRITICAL_LOADS'], feeder)}).to_csv(folder / outageResilience.DEFAULT_CRITICAL_LOADS, index=False)
 	input_warnings = validation.get_outages_csv_warnings(in_csv, json.loads(circuit.read_text())['tree'])
-	_caller_log(outages, left_out, joined, input_warnings, island_warnings).to_csv(folder / inputs['callerLogDataFileName'], index=False)
+	logs = _write_logs(_warning_rows(outages, left_out, input_warnings, island_warnings), _workflow_rows(outages, joined, leap))
 	inputs.update({
 		**PAGE_INPUTS,
 		'feederName1': circuit.stem,
@@ -357,7 +395,7 @@ def _run_outage_model(in_csv, data, in_dss):
 	__neoMetaModel__.runForeground(str(folder))
 	if not (folder / 'allOutputData.json').is_file():
 		raise ValueError(_model_error(folder))
-	return folder
+	return folder, logs
 
 
 def main(in_csv, data, in_dss, out_html):
@@ -370,19 +408,22 @@ def main(in_csv, data, in_dss, out_html):
 	:type data: dict
 	:param in_dss: the path of the circuit file that contains the microgrids
 	:type in_dss: str
-	:param out_html: the path of the HTML file that will be created in this function. The page's links to the model's logs go to OUTAGE_MODEL_DIR
-		beside it
+	:param out_html: the path of the HTML file that will be created in this function. The page's links go to the model's logs in OUTAGE_MODEL_DIR
+		and to WARNINGS_FILE and WORKFLOW_FILE, all beside it in the working directory
 	:type out_html: str
 	:raises Exception: if outageResilience can't run on the circuit, the record or the microgrids. The message is the model's own where it has one
 	:rtype: None
 	'''
+	# An earlier run's files must not stand beside this run's page, even if this run fails.
+	for name in (WARNINGS_FILE, WORKFLOW_FILE):
+		Path(name).unlink(missing_ok=True)
 	try:
-		folder = _run_outage_model(in_csv, data, in_dss)
+		folder, logs = _run_outage_model(in_csv, data, in_dss)
 	except Exception as error:
 		_clean_model_folder(str(error))
 		raise
 	_clean_model_folder()
-	outageResilience.writeStandalonePage(folder, out_html)
+	outageResilience.writeStandalonePage(folder, out_html, callerLogs=logs)
 
 
 def _customer_outage_cost(csv_path):

@@ -102,22 +102,29 @@ second, the replay uses the timestamps.
 The replay leaves out a row with a blank, unknown or ambiguous component,
 a component that carries no power in the circuit, or the same start and
 finish. Rows that name one component at overlapping times become one
-outage. The two logs below name these rows.
+outage. MicrogridUP's two files below name these rows.
 
 The **Resilience** tab shows OMF's own outageResilience page. It compares
 the circuit without the microgrids to the circuit with them, with a map of
 how long each load is out, charts of the reliability metrics for a year and
 a load group, a timeline of the outages and a log of every outage. Each
-outage's ID is the line of its first row in the CSV. The top of the tab
-counts the warnings and links to two files.
+outage's ID is the line of its row in the CSV. If several rows became one
+outage, it is the line of the row that starts first. The map needs an
+internet connection.
 
-- `log_warnings.csv` has the warnings, such as each row that was left out
-  and why.
-- `log_how_results_were_computed.csv` says how the results were computed.
+The top of the tab counts the warnings of each tool and links to its
+files.
 
-Lines that start with `MicrogridUP:` in these files are about what
-MicrogridUP did to the CSV and the microgrids before the model ran. The
-map needs an internet connection.
+- `microgridUP_resilience_warnings.csv` has MicrogridUP's warnings, such as
+  each row that was left out and why.
+- `microgridUP_resilience_workflow.csv` says what MicrogridUP did to the CSV
+  and the microgrids before the model ran, and what it set in the model.
+- `outage_resilience/outageResilience_log_warnings.csv` has the model's
+  warnings about the circuit, its protection and the outages.
+- `outage_resilience/outageResilience_log_workflow.csv` says how the model
+  computed the results.
+
+A tool without warnings has no warnings file.
 
 Disabled loads do not count as customers. Switching can close a disabled
 or open line between two live buses to restore loads.

@@ -469,7 +469,7 @@ def _report_files(data, folders, control_completed):
 	excluded = {'0running.txt', 'output_final.html', 'production_factor_series.sha256'}
 	excluded_folders = set()
 	if not data['OUTAGE_CSV']:
-		excluded.update(('outages.csv', 'output_resilience.html'))
+		excluded.update(('outages.csv', 'output_resilience.html', microgridup_resilience.WARNINGS_FILE, microgridup_resilience.WORKFLOW_FILE))
 		excluded_folders = {microgridup_resilience.OUTAGE_MODEL_DIR}
 	if not data['ADDITIONAL_LOADSHAPE_CSV']:
 		excluded.add('additional_loadshape.csv')
