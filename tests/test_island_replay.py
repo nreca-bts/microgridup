@@ -31,7 +31,8 @@ class IslandReplayTests(unittest.TestCase):
 		for order in (1, -1):
 			table = self.replay(*faults[::order])
 			self.assertMinutes(table, before[::order], after[::order])
-			self.assertEqual(self.months['upgraded'], {'2020-01': round(sum(after), 2)})
+			# The month leaves the four takeovers out, which are momentary.
+			self.assertEqual(self.months['upgraded'], {'2020-01': round(sum(after) - 4 * TAKEOVER, 2)})
 			self.assertEqual(self.caidi['critical_in_island'], 90)
 
 	def test_touching_faults_share_backup_but_remain_distinct_customer_events(self):
@@ -54,7 +55,8 @@ class IslandReplayTests(unittest.TestCase):
 		# The clinic is carried for 45 minutes, loses its supply inside the microgrid for 30, and by then the hour is over.
 		self.replay('01,2020-01-01 01:00,2020-01-01 02:30,90', '001,2020-01-01 01:45,2020-01-01 02:15,30')
 		self.assertEqual(self.caidi['critical_in_island'], 45)
-		self.assertEqual(self.months['upgraded'], {'2020-01': round(180 + TAKEOVER + 45, 2)})
+		# The takeover is momentary, so the month leaves it out.
+		self.assertEqual(self.months['upgraded'], {'2020-01': 180 + 45})
 
 	def test_internal_fault_that_clears_as_the_backup_ends_does_not_restore_service(self):
 		# The hour ends at 02:00, when the internal fault clears and the external one still lasts for two minutes.

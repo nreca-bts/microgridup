@@ -128,8 +128,9 @@ class OutageReplayTest(unittest.TestCase):
 		self.assertEqual(self.years['upgraded'][2020],
 			dict(SAIDI=140, SAIFI=1.667, CAIDI=84, ASAI=round(1 - 420 / hours, 8), MAIFI=1))
 		self.assertEqual(self.caidi, dict(noncritical_outside_islands=120, noncritical_in_island=90, critical_in_island=60, critical_outside_islands=0))
-		self.assertEqual(self.months['existing'], {'2020-01': 360, '2020-02': 126.67})
-		self.assertEqual(self.months['upgraded'], {'2020-01': 300.17, '2020-02': 126.67})
+		# The months leave momentary interruptions out, as the outage timeline does.
+		self.assertEqual(self.months['existing'], {'2020-01': 360, '2020-02': 120})
+		self.assertEqual(self.months['upgraded'], {'2020-01': 300, '2020-02': 120})
 
 	def test_model_runs_without_a_search_and_with_shedding(self):
 		self.replay('01,2020-01-01 01:00,2020-01-01 03:00,120')
@@ -584,7 +585,8 @@ class OutageReplayTest(unittest.TestCase):
 		self.assertAlmostEqual(self.years['existing'][2021]['ASAI'], 1 - 3 * 60 / (3 * 365 * 1440), places=8)
 		# The clinic's sustained interruption starts at 00:30, when the backup ends.
 		self.assertEqual(self.years['upgraded'][2021]['SAIDI'], 10)
-		self.assertEqual(self.months['upgraded'], {'2020-12': 180.17, '2021-01': 30})
+		# The month is the one the outage starts in, for the clinic's last half hour too.
+		self.assertEqual(self.months['upgraded'], {'2020-12': 210})
 
 	def test_outage_over_a_whole_year_without_new_starts(self):
 		self.replay('01,2019-12-31,2021-01-01,528480')
