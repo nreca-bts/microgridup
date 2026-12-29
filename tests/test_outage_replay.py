@@ -174,6 +174,7 @@ class OutageReplayTest(unittest.TestCase):
 		settings = model.pageSettings(inputs)
 		self.assertEqual(settings['sections'], ['logs', 'restoration', 'reliability', 'timeline', 'outageLog'])
 		self.assertFalse(settings['dollars'])
+		self.assertEqual(settings['timelineColors'], 'circuit')
 		self.assertEqual((settings['names']['existing'], settings['names']['upgraded'], settings['names']['islands']), ('Without microgrid', 'Microgrid', 'microgrids'))
 
 	def test_page_follows_a_change_of_the_models_template(self):

@@ -25,7 +25,7 @@ WARNINGS_FILE = 'microgridUP_resilience_warnings.csv'
 WORKFLOW_FILE = 'microgridUP_resilience_workflow.csv'
 # - An interruption is sustained when it is longer than this
 SUSTAINED_SECONDS = 200
-# - What the model's page and logs call the two circuits and an island, and what the page shows. omf's Help page of the model explains each input
+# - What the model's page and logs call the two circuits and an island, what the page shows and how its timeline is colored. omf's Help page of the model explains each input
 PAGE_INPUTS = {
 	'existingCircuitName': 'Without microgrid',
 	'upgradedCircuitName': 'Microgrid',
@@ -33,7 +33,8 @@ PAGE_INPUTS = {
 	'upgradedCircuitPhrase': 'the circuit with the microgrids',
 	'islandName': 'microgrid',
 	'shownSections': 'logs restoration reliability timeline outageLog',
-	'showDollars': 'off'}
+	'showDollars': 'off',
+	'timelineColors': 'circuit'}
 
 
 def _valid_hours(hours):
