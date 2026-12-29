@@ -226,7 +226,7 @@ def main(data, invalidate_cache=True, open_results=False):
 		# Resilience simulation with outages. Optional. Skipped if no OUTAGE_CSV
 		if immutable_data['OUTAGE_CSV']:
 			record_stage('outages')
-			microgridup_resilience.main('outages.csv', immutable_data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
+			_replay_outages(immutable_data, logger)
 		# Build Final report
 		stats, add_cost_rows = _project_summary(mg_names_sorted)
 		record_stage('comparisons')
@@ -245,6 +245,28 @@ def main(data, invalidate_cache=True, open_results=False):
 		_close_project_log()
 		os.chdir(curr_dir)
 		Path(absolute_model_directory, '0running.txt').unlink(missing_ok=True)
+
+
+def _replay_outages(data, logger):
+	'''
+	Run the resilience step. omf's outageResilience refuses some circuits, such as one with a closed loop, and that must not stop the run. The
+	Resilience tab then shows why
+
+	:param data: the data
+	:type data: MappingProxyType (an immutable dict)
+	:param logger: a logger
+	:type logger: Logger
+	:rtype: None
+	'''
+	try:
+		microgridup_resilience.main('outages.csv', data, 'circuit_plus_mgAll.dss', 'output_resilience.html')
+	except Exception as e:
+		logger.warning(traceback.format_exc())
+		# - The model's message can have several lines, and each line of user_warnings.txt is one warning
+		error_message = f'Historical outage replay failed. The Resilience tab has no results. {" ".join(str(e).split())}'
+		_warn_user(error_message, logger)
+		with open('output_resilience.html', 'w', encoding='utf-8') as file:
+			file.write(f'<html><head><meta charset="utf-8"></head><body><h1>Error</h1><p>{escape(error_message)}</p></body></html>')
 
 
 def _write_reports(inputs, stats, add_cost_rows, names_and_folders, central_available, economic_available,
@@ -445,8 +467,10 @@ def _report_files(data, folders, control_completed):
 	if control_completed:
 		current.update(f'{name}_gen_load_storage.plot.html' for name in islands)
 	excluded = {'0running.txt', 'output_final.html', 'production_factor_series.sha256'}
+	excluded_folders = set()
 	if not data['OUTAGE_CSV']:
-		excluded.update(('outages.csv', 'output_resilience.html'))
+		excluded.update(('outages.csv', 'output_resilience.html', microgridup_resilience.WARNINGS_FILE, microgridup_resilience.WORKFLOW_FILE))
+		excluded_folders = {microgridup_resilience.OUTAGE_MODEL_DIR}
 	if not data['ADDITIONAL_LOADSHAPE_CSV']:
 		excluded.add('additional_loadshape.csv')
 	if not control_completed:
@@ -455,7 +479,7 @@ def _report_files(data, folders, control_completed):
 	for directory, subdirs, filenames in os.walk('.'):
 		if directory == '.':
 			# A skipped or failed comparison may still have an old results folder.
-			subdirs[:] = [d for d in subdirs if not d.startswith('reopt_') or d in folders.values()]
+			subdirs[:] = [d for d in subdirs if d not in excluded_folders and (not d.startswith('reopt_') or d in folders.values())]
 			for name in filenames:
 				if name.startswith('.') or name in excluded or (not control_completed and name.startswith('timezcontrol_')):
 					continue

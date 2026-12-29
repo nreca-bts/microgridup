@@ -116,7 +116,8 @@ class CurrentReportTests(unittest.TestCase):
 			'circuit_plus_mgAll.dss', 'output_control.html', 'loads_original.csv', 'production_factor_series.csv'}
 		outdated = {'reopt_gone/results.json', 'reopt_mgCentral/results.json', 'reopt_mgEconomic/results.json',
 			'ultimate_rep_circuit_plus_001.dss.csv', 'circuit_plus_gone.dss', 'mg_add_cost_gone.csv', '0running.txt'}
-		optional = {'output_resilience.html', 'outages.csv', 'additional_loadshape.csv',
+		optional = {'output_resilience.html', 'outage_resilience/allOutputData.json', 'microgridUP_resilience_warnings.csv',
+			'microgridUP_resilience_workflow.csv', 'outages.csv', 'additional_loadshape.csv',
 			'001_gen_load_storage.plot.html', 'circuit_control.dss', 'timezcontrol_load.csv'}
 		for filename in kept | outdated | optional:
 			Path(filename).parent.mkdir(exist_ok=True)

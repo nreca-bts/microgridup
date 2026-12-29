@@ -1,40 +1,40 @@
-import random, json, os, csv
+import random, json, re, shutil, csv
 from calendar import isleap
-from html import escape
 from math import fsum
 from pathlib import Path
 from random import randint
 from datetime import datetime as dt
 from datetime import timedelta as td
-import networkx as nx
+from tempfile import TemporaryDirectory
 import pandas as pd
 from numpy.random import exponential
-import plotly.graph_objects as go
-from microgridup_plot import style_chart
-from microgridup_assets import project_plotlyjs
 import microgridup
 import microgridup_validation as validation
+from omf.models import outageResilience, __neoMetaModel__
 from omf.solvers import opendss
 from omf.solvers.opendss import dssConvert
 from omf.models.microgridControl import customerCost1, utilityOutageTable
 
 
-def _internal_components(omd, microgrids, branches):
-	"""Trace the same physical islands as validation, regardless of branch orientation."""
-	graph, edges = validation._circuit_graph(omd)
-	edges = {str(name).strip().casefold(): edge for name, edge in edges.items()}
-	switches = {name: str(validation._microgrid_switch(mg)).strip().casefold() for name, mg in microgrids.items()}
-	islands = graph.to_undirected()
-	switch_edges = {edges[switch] for switch in switches.values()}
-	islands.remove_edges_from(switch_edges)
-	components = {}
-	for name, mg in microgrids.items():
-		root = str(mg.get('gen_bus') or edges[switches[name]][1]).strip().casefold()
-		buses = nx.node_connected_component(islands, root)
-		internal = {key for key, (source, target) in branches.items()
-			if source in buses and target in buses and (source, target) not in switch_edges}
-		components[name] = internal | {bare for _, bare in internal}
-	return components
+# - The project's subfolder for the run of omf's outageResilience
+OUTAGE_MODEL_DIR = 'outage_resilience'
+# - The model's copy of the circuit in that folder
+CIRCUIT_FILE = 'circuit.omd'
+# - MicrogridUP's own warnings and workflow of the replay, in the project's folder beside the tab's page. The model keeps its own two logs in its folder
+WARNINGS_FILE = 'microgridUP_resilience_warnings.csv'
+WORKFLOW_FILE = 'microgridUP_resilience_workflow.csv'
+# - An interruption is sustained when it is longer than this
+SUSTAINED_SECONDS = 200
+# - What the model's page and logs call the two circuits and an island, what the page shows and how its timeline is colored. omf's Help page of the model explains each input
+PAGE_INPUTS = {
+	'existingCircuitName': 'Without microgrid',
+	'upgradedCircuitName': 'Microgrid',
+	'existingCircuitPhrase': 'the circuit without the microgrids',
+	'upgradedCircuitPhrase': 'the circuit with the microgrids',
+	'islandName': 'microgrid',
+	'shownSections': 'logs restoration reliability timeline outageLog',
+	'showDollars': 'off',
+	'timelineColors': 'circuit'}
 
 
 def _valid_hours(hours):
@@ -71,7 +71,7 @@ def hourly_survival(folder, outputs=None):
 
 
 def _critical_survival_profile(name):
-	"""Return REopt hours of critical service for each start hour and flag legacy averages."""
+	"""Return REopt hours of critical service for each start hour and flag legacy averages. None without either."""
 	folder = Path(f'reopt_{name}')
 	profile = hourly_survival(folder)
 	if profile is not None:
@@ -79,350 +79,352 @@ def _critical_survival_profile(name):
 	# Older saved projects may only have the annual mean.
 	report = folder / 'allOutputData.json'
 	average = json.loads(report.read_text()).get('avgOutage1') if report.is_file() else None
+	if average is None:
+		return None, False
 	if not _valid_hours(average):
 		raise ValueError(f'Microgrid {name} has neither hourly survival data nor a valid avgOutage1.')
 	return [average] * 8760, True
 
 
-def _start_hour(timestamp, load_year=None):
-	"""Return the zero-based REopt profile hour, or None for an unmodeled start."""
+def _model_year(hours, load_year):
+	"""Fit REopt's hours for its load year to the 365-day year that outageResilience reads."""
 	# Saved projects without a load year used the nonleap convention.
-	year = 2001 if load_year is None else int(load_year)
-	day = 28 if (timestamp.month, timestamp.day) == (2, 29) and not isleap(year) else timestamp.day
-	days = (dt(year, timestamp.month, day) - dt(year, 1, 1)).days
-	# REopt uses the first 8,760 hours, dropping December 31 in leap years.
-	return days * 24 + timestamp.hour if days < 365 else None
+	if load_year is None or not isleap(int(load_year)):
+		return hours
+	# REopt uses the first 8,760 hours of a leap year, which end on December 30.
+	february_29 = 59 * 24
+	return hours[:february_29] + hours[february_29 + 24:] + [0] * 24
 
 
-def _interruption_groups(events, key='Meter'):
-	"""Group service interruptions by meter or continuous backup demand by island."""
-	ordered = events.sort_values([key, 'Start', 'Finish'], ascending=[True, True, False])
-	# A nested fault may have ended while an earlier fault is still active.
-	previous_end = ordered.groupby(key)['Finish'].cummax().shift()
-	first = ordered[key].ne(ordered[key].shift()) | ordered['Start'].gt(previous_end)
-	if key == 'Meter':
-		# Touching records count as separate customer events, but leave no
-		# time for the island to recharge or refuel between external faults.
-		adjacent = ordered['Start'].eq(previous_end)
-		if 'Backup expired' in ordered:
-			# If a previous fault clears just as backup expires, service never resumed.
-			# Another record may start at this instant and sort before the clipped interval.
-			adjacent &= ~ordered.groupby([key, 'Start'])['Backup expired'].transform('any')
-		first |= adjacent
-	return ordered.groupby(first.fillna(True).cumsum(), sort=False)
+def _model_text(error):
+	"""Drop the place that outageResilience names before its sentence, e.g. a line of a file that MicrogridUP wrote."""
+	text = re.sub(r'^(?:row|Islands file .*?, line \d+): ', '', str(error))
+	return re.sub(r'^the ', 'The ', text)
 
 
-def _interruptions(events):
-	"""Use one interval per customer interruption, not one per fault report."""
-	groups = _interruption_groups(events)
-	rows = groups.head(1)[['Start', 'Finish', 'Duration_min']].copy()
-	# Timestamps determine overlap and reliability indices. For customer-minute
-	# totals, retain the CSV's subsecond precision even when a later fault extends service loss.
-	rows['Finish'] = groups['Finish'].transform('max').loc[rows.index]
-	offsets = (events['Start'] - groups['Start'].transform('min')).dt.total_seconds() / 60
-	durations = offsets + events['Duration_min']
-	rows['Duration_min'] = durations.groupby(groups.ngroup()).transform('max').loc[rows.index]
-	return rows
+def _find_component(name, feeder):
+	"""Resolve a failed component as outageResilience does. Return its name and type for the record, or why it can't be there."""
+	if not name:
+		return None, None, 'The row names no component.'
+	key = name.lower()
+	bare = key.removeprefix('load.')
+	if bare in feeder.unreachable and (key != bare or not (key in feeder.elements or feeder.byName.get(key))):
+		return None, None, f'{name} carries no power in the circuit, since it is cut off from the source.'
+	try:
+		component = feeder.component(name, 'row')
+	except Exception as error:
+		# An unknown name, or one that several classes share. The model raises nothing more specific.
+		return None, None, _model_text(error)
+	kind = feeder.componentType(component)
+	if component in feeder.loads:
+		return f'load.{component}', kind, None
+	if component not in feeder.up:
+		state = 'normally open' if component in feeder.normallyOpen else 'cut off from the source'
+		return None, None, f'{name} carries no power in the circuit, since it is {state}.'
+	if kind not in outageResilience.COMPONENT_TYPES:
+		return None, None, f'{name} is a {kind.replace("_", " ")}, which outageResilience does not accept as a failed component.'
+	return component, kind, None
 
 
-def _replay_critical(events, internal, data):
-	"""Share backup across known external faults. Never infer a location from a missing ID."""
-	residual = events.copy()
-	residual['Backup expired'] = False
-	known = events.dropna(subset=['Component'])
-	external = known.loc[[component not in internal[mg] for component, mg in zip(known['Component'], known['Microgrid'])]]
-	legacy = []
-	unmodeled = set()
-	for mg, rows in external.groupby('Microgrid'):
-		hours, used_average = _critical_survival_profile(mg)
-		load_year = None
-		if used_average:
-			legacy.append(mg)
+def _convert_record(outages, feeder):
+	'''
+	Turn the outage CSV into outageResilience's record. The model stops at a row that it can't use, so those rows stay out of the record
+
+	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times
+	:type outages: DataFrame
+	:param feeder: the circuit, as outageResilience reads it
+	:type feeder: omf.models.outageResilience.Feeder
+	:return: the record, whose outage_id is the line of the CSV row of the outage that starts first, why each row that was left out is not in it, keyed
+		by line, and the lines that became one outage, as lists that start with the line of its outage_id
+	:rtype: tuple
+	'''
+	left_out = {}
+	rows = []
+	for line, name, start, finish in zip(outages.index, outages['ComponentAff'], outages['Start'], outages['Finish']):
+		# REopt's hours follow the local clock, so use the clock time of the start as written. The elapsed time gives the end, because the offset
+		# can change during an outage. The record holds microseconds.
+		elapsed = finish - start
+		start = start.tz_localize(None).floor('us')
+		finish = (start + elapsed).floor('us')
+		component, kind, reason = _find_component(name, feeder)
+		if reason is None and finish <= start:
+			reason = 'The outage starts and finishes at the same time.'
+		if reason:
+			left_out[line] = reason
 		else:
-			overrides = data['MICROGRIDS'][mg].get('parameter_overrides', {}).get('reopt_inputs', {})
-			load_year = overrides.get('year', data.get('REOPT_INPUTS', {}).get('year'))
-
-		def backup_cutoff(start):
-			index = _start_hour(start, load_year)
-			if index is None:
-				unmodeled.add(mg)
-				return start
-			return start + pd.Timedelta(hours=hours[index])
-
-		# REopt simulates all critical loads together. A later fault affecting
-		# another meter cannot replenish the island's fuel or battery.
-		starts = _interruption_groups(rows, 'Microgrid')['Start'].transform('min').reindex(rows.index)
-		cutoffs = starts.map(backup_cutoff)
-		# An event starting after backup ran out retains its original start.
-		covered = cutoffs > rows['Start']
-		# The CSV can retain fractional customer minutes past a finish
-		# timestamp truncated to whole seconds, even right at the cutoff.
-		covered_minutes = (cutoffs - rows['Start']).dt.total_seconds() / 60
-		remaining = (rows['Duration_min'] - covered_minutes).clip(lower=0)
-		restored = (cutoffs >= rows['Finish']) & (remaining == 0)
-		residual.drop(index=rows.index[covered & restored], inplace=True)
-		shifted = rows.index[covered & ~restored]
-		residual.loc[shifted, 'Backup expired'] = True
-		residual.loc[shifted, 'Start'] = cutoffs.clip(upper=rows['Finish']).loc[shifted]
-		residual.loc[shifted, 'Duration_min'] = remaining.loc[shifted]
-	return residual, legacy, unmodeled
+			rows.append((component, start, line, finish, kind))
+	# One component can't fail twice at once, so its overlapping rows are one outage.
+	record = []
+	groups = []
+	for component, start, line, finish, kind in sorted(rows):
+		if record and record[-1]['component_name'] == component and start < record[-1]['outage_end']:
+			record[-1]['outage_end'] = max(record[-1]['outage_end'], finish)
+			groups[-1].append(line)
+		else:
+			record.append(dict(outage_id=line, component_name=component, component_type=kind, outage_start=start, outage_end=finish, cause='unknown'))
+			groups.append([line])
+	return pd.DataFrame(record, columns=outageResilience.OUTAGE_COLUMNS), left_out, [group for group in groups if len(group) > 1]
 
 
-def _sustained_minutes(events):
-	"""Use OMF's 200-second threshold on one interruption per meter, before rounding."""
-	seconds = (events['Finish'] - events['Start']).dt.total_seconds()
-	return seconds[seconds > 200] / 60
+def _write_islands(folder, islands):
+	"""Write the model's two island files from (name, switch, loads, hours) rows."""
+	pd.DataFrame([(name, switch, load) for name, switch, loads, _ in islands for load in loads],
+		columns=outageResilience.ISLAND_COLUMNS).to_csv(folder / outageResilience.DEFAULT_ISLANDS, index=False)
+	pd.DataFrame({name: hours for name, _, _, hours in islands}).to_csv(folder / outageResilience.DEFAULT_ISLAND_HOURS, index=False)
 
 
-def _caidi(minutes):
-	"""Mean sustained interruption duration, avoiding a ratio of rounded indices."""
-	return round(minutes.mean(), 3) if len(minutes) else 0
+def _switch_problem(feeder, name, switch, loads):
+	"""Ask the model whether opening this switch islands these loads. Return its answer if it doesn't."""
+	if not switch:
+		return 'It has no switch.'
+	with TemporaryDirectory() as folder:
+		_write_islands(Path(folder), [(name, switch, loads, [0] * 8760)])
+		try:
+			outageResilience.readIslands(Path(folder, outageResilience.DEFAULT_ISLANDS), Path(folder, outageResilience.DEFAULT_ISLAND_HOURS), feeder)
+		except Exception as error:
+			# The model raises nothing more specific.
+			return _model_text(error)
 
 
-def _annual_downtime(events):
-	"""Split sustained customer minutes at midnight on January 1 for availability."""
-	# Classify each whole interruption before splitting it. Two short portions can
-	# be a single sustained outage, and a restoration at midnight ends the interval.
-	minutes = _sustained_minutes(events)
-	starts = events.loc[minutes.index, 'Start']
-	ends = events.loc[minutes.index, 'Finish']
-	if ends.dt.tz != starts.dt.tz:
-		ends = ends.dt.tz_convert(starts.dt.tz)
-	crossing = starts.dt.year != ends.dt.year
-	totals = minutes[~crossing].groupby(starts.dt.year).sum().to_dict()
-	for start, end in zip(starts[crossing], ends[crossing]):
-		while start < end:
-			stop = min(end, pd.Timestamp(year=start.year + 1, month=1, day=1, tz=start.tz))
-			totals[start.year] = totals.get(start.year, 0) + (stop - start).total_seconds() / 60
-			start = stop
-	return totals
+def _model_islands(data, feeder):
+	'''
+	Describe each microgrid as an island of outageResilience. The model stops at an island that it can't use, so a microgrid without a usable switch
+	is left out and its loads count as outside
+
+	:param data: the data which contains the microgrid definitions
+	:type data: dict or MappingProxyType
+	:param feeder: the circuit, as outageResilience reads it
+	:type feeder: omf.models.outageResilience.Feeder
+	:return: the islands as (name, switch, loads, hours) rows, the names of the microgrids whose load year is a leap year, and warnings
+	:rtype: tuple
+	'''
+	islands = []
+	warnings = []
+	names = set()
+	legacy, no_hours, leap = [], [], []
+	for mg_name, mg in data['MICROGRIDS'].items():
+		loads = _connected_loads(mg['loads'], feeder)
+		switch = str(validation._microgrid_switch(mg) or '').strip()
+		problem = _switch_problem(feeder, mg_name, switch, loads) if loads else 'None of its loads is in service and connected to the source.'
+		if problem:
+			warnings.append(f'Microgrid {mg_name} is left out of the replay. {problem} Its loads get no backup and count as outside a microgrid.')
+			continue
+		hours, used_average = _critical_survival_profile(mg_name)
+		if hours is None:
+			no_hours.append(mg_name)
+			hours = [0] * 8760
+		elif used_average:
+			legacy.append(mg_name)
+		else:
+			overrides = mg.get('parameter_overrides', {}).get('reopt_inputs', {})
+			year = overrides.get('year', data.get('REOPT_INPUTS', {}).get('year'))
+			fitted = _model_year(hours, year)
+			if fitted is not hours:
+				leap.append(mg_name)
+			hours = fitted
+		# The model tells islands apart without regard to case.
+		name = mg_name
+		while name.lower() in names:
+			name += '_'
+		names.add(name.lower())
+		islands.append((name, switch, loads, hours))
+	if leap:
+		warnings.append(f'REopt has no December 31 start hours for {", ".join(sorted(leap))}, whose load year is a leap year. '
+			'An outage that starts on that day gets no backup from them.')
+	if legacy:
+		warnings.append(f'Legacy average survival used for {", ".join(sorted(legacy))} because hourly profiles were unavailable.')
+	if no_hours:
+		warnings.append(f'No REopt survival hours were found for {", ".join(sorted(no_hours))}. Their critical loads get no backup in the replay.')
+	return islands, sorted(leap), warnings
 
 
-def _annual_stats(events, year, load_count, downtime=None):
-	"""Count interruptions in their start year and lost service time in each affected year."""
-	if downtime is None:
-		downtime = _annual_downtime(events)
-	rows = events[events['Start'].dt.year == year]
-	minutes = _sustained_minutes(rows)
-	saidi = minutes.sum() / load_count
-	saifi = len(minutes) / load_count
-	asai = 1 - downtime.get(year, 0) / (load_count * (366 if isleap(year) else 365) * 1440)
-	# A zero-duration record belongs in the history, not the interruption count.
-	interrupted = (rows['Finish'] > rows['Start']) | (rows['Duration_min'] > 0)
-	maifi = (interrupted.sum() - len(minutes)) / load_count
-	return [round(saidi, 3), round(saifi, 3), _caidi(minutes), round(asai, 8), round(maifi, 3)]
+def _connected_loads(names, feeder):
+	"""List each load once in the model's spelling, without the ones that the circuit disables or cuts off."""
+	keys = dict.fromkeys(str(name).strip().lower() for name in names)
+	return [key for key in keys if key in feeder.loads]
 
 
-def _monthly_minutes(events):
-	"""Sum unrounded customer minutes by interruption start month."""
-	return events.groupby(events['Start'].dt.strftime('%Y-%m'))['Duration_min'].sum()
+def _model_error(folder):
+	"""Read the message of the exception that stopped the model from the traceback in its stderr.txt."""
+	path = folder / 'stderr.txt'
+	if not path.is_file():
+		return 'The model wrote no results.'
+	# The exception follows the last frame, whose source lines are indented.
+	last = re.split(r'^  File .*\n(?:    .*\n)*', path.read_text().strip(), flags=re.MULTILINE)[-1]
+	return last.removeprefix('Exception: ')
+
+
+def _clean_model_folder(error=''):
+	"""Drop the model's copy of the circuit and its scratch folder, which nothing reads later. Keep the scratch files that an error names."""
+	folder = Path(OUTAGE_MODEL_DIR)
+	(folder / CIRCUIT_FILE).unlink(missing_ok=True)
+	if f'{outageResilience.RUNTIME_DIR}/' not in error:
+		shutil.rmtree(folder / outageResilience.RUNTIME_DIR, ignore_errors=True)
+
+
+def _warning_rows(outages, left_out, input_warnings, island_warnings):
+	'''
+	Gather what the user should check about the outage file and the microgrids
+
+	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times and the lines of the file as the index
+	:type outages: DataFrame
+	:param left_out: why each row that was left out is not in the record, keyed by line
+	:type left_out: dict
+	:param input_warnings: the warnings of validation.get_outages_csv_warnings()
+	:type input_warnings: list
+	:param island_warnings: the warnings of _model_islands()
+	:type island_warnings: list
+	:return: the warnings
+	:rtype: list
+	'''
+	warnings = [*input_warnings, *(f'Line {line} of the outage file is left out. {reason}' for line, reason in left_out.items())]
+	years = {line: start.year for line, start in outages['Start'].items()}
+	# A year without a row in the record would look like a year of perfect service.
+	empty = sorted({years[line] for line in left_out} - {year for line, year in years.items() if line not in left_out})
+	if empty:
+		warnings.append(f'Every row of the outage file that starts in {", ".join(map(str, empty))} is left out. The results say nothing about the '
+			'outages of that time, even where they show no interruptions.')
+	return warnings + island_warnings
+
+
+def _workflow_rows(outages, joined, leap):
+	'''
+	Say what MicrogridUP does to the outage file and the microgrids before the model runs, and what it sets in the model. How the model computes its
+	results is in the model's own workflow log and isn't repeated here
+
+	:param outages: the outages, as read by validation._read_outages_csv(), with parsed times and the lines of the file as the index
+	:type outages: DataFrame
+	:param joined: the lines that became one outage, as _convert_record() returns them
+	:type joined: list
+	:param leap: the microgrids whose load year is a leap year, as _model_islands() returns them
+	:type leap: list
+	:return: the steps, a sentence or more each
+	:rtype: list
+	'''
+	steps = [
+		'MicrogridUP replays the outage file with OMF\'s outageResilience model, on the circuit with the microgrids\' equipment. How the model computes its results is in '
+			f'{OUTAGE_MODEL_DIR}/{outageResilience.METHODS_LOG_FILE}.',
+		'An outage has the line of its row in the outage file as its ID. The header is line 1.',
+		'An outage lasts from its Start to its Finish, whatever its Duration_min. Every cause is unknown, since MicrogridUP reads none from the file. A Meters '
+			'Affected column is ignored, since the model works out which loads lose power.',
+		'A row that the model can\'t use, such as one whose component isn\'t in the circuit, is left out, and a warning gives the reason.']
+	if outages['Start'].dt.tz is not None:
+		steps.append('The outage file gives time zones. The replay uses the clock time of each start as written, drops the zone and keeps each outage\'s true length, even '
+			'when the clock changes during it. REopt\'s hours follow the local clock, so write the file in local time.')
+	steps += [f'{validation._line_list(sorted(group)).capitalize()} of the outage file name {outages.at[group[0], "ComponentAff"]} at overlapping times, so '
+		f'they are one outage, from the earliest start to the latest finish. Its ID is {group[0]}, the line of the row that starts first.' for group in joined]
+	steps += [
+		'Each microgrid of the project goes to the model with its switch and with its loads that are in service and connected to the source. A microgrid without such a '
+			'load, or without a switch that cuts its loads off from the rest of the circuit, is left out with a warning, and its loads count as outside a microgrid. The '
+			'comparison designs mgCentral and mgEconomic are never passed to the model.',
+		'The hours that a microgrid carries its critical loads come from REopt\'s outage simulation, which gives them for each hour of the year in which an outage can '
+			'start. A microgrid whose results give only the average gets the average for every hour, and one whose results give neither gets 0 hours, each with a warning.']
+	if leap:
+		steps.append(f'The load year of {", ".join(leap)} is a leap year. REopt\'s hours of a leap year include February 29 and end on December 30, and the model reads a year of '
+			'365 days. MicrogridUP leaves out the hours of February 29 and gives December 31 no hours.')
+	return steps + [
+		'Island Load Shedding is On in the model, since REopt\'s hours are for the critical loads alone.',
+		f'The Momentary Threshold of the model is {SUSTAINED_SECONDS} seconds.',
+		'The model searches for no upgrades, and MicrogridUP gives it none but the microgrids.',
+		f'The tab hides the model\'s dollar figures. They are in the model\'s files in the folder {OUTAGE_MODEL_DIR}.']
+
+
+def _write_logs(warnings, workflow):
+	"""Write MicrogridUP's own two files, the warnings only if there are any, and describe them for the line at the top of the model's page."""
+	pd.DataFrame({'workflow': workflow}).to_csv(WORKFLOW_FILE, index=False)
+	if warnings:
+		pd.DataFrame({'warning': warnings}).to_csv(WARNINGS_FILE, index=False)
+	return {'name': 'MicrogridUP', 'warningCount': len(warnings), 'warnings': WARNINGS_FILE if warnings else None, 'workflow': WORKFLOW_FILE}
+
+
+def _run_outage_model(in_csv, data, in_dss):
+	'''
+	Run omf's outageResilience on the outage record, with the microgrids as its islands and no search for upgrades. Its folder is remade on each run
+
+	:param in_csv: the path of the outage CSV
+	:type in_csv: str
+	:param data: the data which contains the microgrid definitions
+	:type data: dict or MappingProxyType
+	:param in_dss: the path of the circuit file that contains the microgrids
+	:type in_dss: str
+	:return: the model's folder, with its results, and MicrogridUP's own two files as _write_logs() describes them
+	:rtype: tuple
+	'''
+	outages = validation._read_outages_csv(in_csv)
+	# Name rows by their line of the CSV, as the input warnings do. The header is line 1.
+	outages.index += 2
+	for column in ('Start', 'Finish'):
+		outages[column] = validation._outage_times(outages[column])
+	folder = Path(OUTAGE_MODEL_DIR).resolve()
+	if folder.exists():
+		shutil.rmtree(folder)
+	outageResilience.new(str(folder))
+	input_path = folder / 'allInputData.json'
+	inputs = json.loads(input_path.read_text())
+	# Take out the model's example circuit, customers and upgrades.
+	(folder / f'{outageResilience.DEFAULT_FEEDER}.omd').unlink(missing_ok=True)
+	for key in ('customers', 'customUserUpgrades'):
+		(folder / inputs[f'{key}DataFileName']).unlink(missing_ok=True)
+		inputs[f'{key}FileName'] = ''
+	circuit = folder / CIRCUIT_FILE
+	dssConvert.dssToOmd(in_dss, str(circuit))
+	feeder = outageResilience.Feeder(outageResilience.readCircuit(circuit)[0], [], float(inputs['serviceTransformerKv']))
+	record, left_out, joined = _convert_record(outages, feeder)
+	if record.empty:
+		raise ValueError('No outage of the record can be replayed. ' + ' '.join(f'Line {line}: {reason}' for line, reason in left_out.items()))
+	islands, leap, island_warnings = _model_islands(data, feeder)
+	if not islands:
+		raise ValueError('No microgrid can be replayed. ' + ' '.join(island_warnings))
+	record.to_csv(folder / outageResilience.DEFAULT_OUTAGES, index=False)
+	_write_islands(folder, islands)
+	pd.DataFrame({'load_name': _connected_loads(data['CRITICAL_LOADS'], feeder)}).to_csv(folder / outageResilience.DEFAULT_CRITICAL_LOADS, index=False)
+	input_warnings = validation.get_outages_csv_warnings(in_csv, json.loads(circuit.read_text())['tree'])
+	logs = _write_logs(_warning_rows(outages, left_out, input_warnings, island_warnings), _workflow_rows(outages, joined, leap))
+	inputs.update({
+		**PAGE_INPUTS,
+		'feederName1': circuit.stem,
+		'outageSource': 'outages',
+		# A decimal such as 3.3333 would make an outage of exactly 200 seconds sustained.
+		'momentaryMinutes': str(SUSTAINED_SECONDS / 60),
+		'defaultModelUpgrades': 'off',
+		'budget': '',
+		'islandLoadShedding': 'on'})
+	for key, name in (('outages', outageResilience.DEFAULT_OUTAGES), ('islands', outageResilience.DEFAULT_ISLANDS),
+			('islandHours', outageResilience.DEFAULT_ISLAND_HOURS), ('criticalLoads', outageResilience.DEFAULT_CRITICAL_LOADS)):
+		inputs[f'{key}DataFileName'] = inputs[f'{key}FileName'] = name
+	input_path.write_text(json.dumps(inputs, indent=4))
+	__neoMetaModel__.runForeground(str(folder))
+	if not (folder / 'allOutputData.json').is_file():
+		raise ValueError(_model_error(folder))
+	return folder, logs
 
 
 def main(in_csv, data, in_dss, out_html):
 	'''
-	Output for resilience before/after microgrid deployment.
+	Replay the outage record with omf's outageResilience model, before and after microgrid deployment, and write the model's own page
 
-	:param in_csv: the path of the outage CSV that was created via _many_random_outages()
+	:param in_csv: the path of the outage CSV. See docs/input_formats.md
 	:type csv_path: str
 	:param data: the data which contains the microgrid definitions
 	:type data: dict
 	:param in_dss: the path of the circuit file that contains the microgrids
 	:type in_dss: str
-	:param out_html: the path of the HTML file that will be created in this function
+	:param out_html: the path of the HTML file that will be created in this function. The page's links go to the model's logs in OUTAGE_MODEL_DIR
+		and to WARNINGS_FILE and WORKFLOW_FILE, all beside it in the working directory
 	:type out_html: str
+	:raises Exception: if outageResilience can't run on the circuit, the record or the microgrids. The message is the model's own where it has one
 	:rtype: None
 	'''
-	tree = dssConvert.dssToTree(in_dss)
-	omd = dssConvert.evilDssTreeToGldTree(tree)
-	load_names = validation._outage_load_aliases(omd)
-	branches = validation._outage_branches(omd)
-	component_names = validation._outage_component_aliases(branches)
-	no_microgrids_df = validation._read_outages_csv(in_csv)
-	no_microgrids_df['Meters Affected'] = no_microgrids_df['Meters Affected'].map(
-		lambda names: validation._unique_outage_meters(names, load_names))
-	for column in ('Start', 'Finish'):
-		no_microgrids_df[column] = validation._outage_times(no_microgrids_df[column])
-	no_microgrids_df['Replay Duration_min'] = validation._replay_minutes(no_microgrids_df)
-	mismatch = (no_microgrids_df['Replay Duration_min'] != no_microgrids_df['Duration_min']).any()
-	# Keep meterless events in the raw history, but exclude them from the per-meter replay.
-	outages = no_microgrids_df[no_microgrids_df['Meters Affected'] != ''].copy()
-	outages['Meters Affected'] = outages['Meters Affected'].str.split()
-	atomic_outages = outages.explode('Meters Affected').reset_index(names='Event')
-	atomic_outages['Duration_min'] = atomic_outages['Replay Duration_min']
-	# OpenDSS identifiers are case insensitive. Preserve the supplied spelling in the report.
-	by_meter = {str(meter).strip().casefold(): name for name, mg in data['MICROGRIDS'].items() for meter in mg['loads']}
-	critical = {str(meter).strip().casefold() for meter in data['CRITICAL_LOADS']}
-	# Keep unmatched IDs for reconciliation, but use the same circuit population
-	# for both numerators and denominators. A bad ID is not an avoided outage.
-	atomic_outages['Meter'] = atomic_outages['Meters Affected'].str.casefold().map(load_names)
-	unmatched = atomic_outages[atomic_outages['Meter'].isna()]
-	if not unmatched.empty:
-		no_microgrids_df['Unmatched Meters'] = unmatched.groupby('Event')['Meters Affected'].agg(' '.join)
-		no_microgrids_df['Unmatched Meters'] = no_microgrids_df['Unmatched Meters'].fillna('')
-		atomic_outages = atomic_outages.dropna(subset=['Meter']).copy()
-	meters = atomic_outages['Meter']
-	atomic_outages['Component'] = atomic_outages['ComponentAff'].str.casefold().map(component_names)
-	atomic_outages['Microgrid'] = meters.map(by_meter)
-	atomic_outages['Criticality'] = meters.isin(critical)
-	# Group meters by criticality and island membership.
-	noncritical_without_mg = atomic_outages[(atomic_outages['Criticality'] == False) & (pd.isna(atomic_outages['Microgrid']))]
-	noncritical_mg = atomic_outages[(atomic_outages['Criticality'] == False) & (~pd.isna(atomic_outages['Microgrid']))]
-	critical_without_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (pd.isna(atomic_outages['Microgrid']))]
-	critical_mg = atomic_outages[(atomic_outages['Criticality'] == True) & (~pd.isna(atomic_outages['Microgrid']))]
-	# The control simulation sheds noncritical loads. REopt's survival profile only covers critical loads.
-	internal = _internal_components(omd, data['MICROGRIDS'], branches)
-	unknown = critical_mg.loc[critical_mg['Component'].isna(), 'Event'].nunique()
-	critical_mg, legacy, unmodeled = _replay_critical(critical_mg, internal, data)
-	# Count each load once even when there are qualified aliases or DSS edits.
-	load_count = len(set(load_names.values()))
-	if not load_count:
-		raise ValueError('Outage replay requires at least one circuit load.')
-	categories = {
-		'noncritical_without_mg': noncritical_without_mg,
-		'noncritical_mg': noncritical_mg,
-		'critical_mg': critical_mg,
-		'critical_without_mg': critical_without_mg}
-	interruptions = {name: _interruptions(events) for name, events in categories.items()}
-	df = pd.DataFrame({'CAIDI': {name: _caidi(_sustained_minutes(rows)) for name, rows in interruptions.items()}})
-	fig = go.Figure(data=[
-		go.Bar(name='Noncritical Outside Microgrid', x=df.columns.to_series(), y=df.loc['noncritical_without_mg'], hoverlabel_namelength=-1),
-		go.Bar(name='Noncritical Inside Microgrid', x=df.columns.to_series(), y=df.loc['noncritical_mg'], hoverlabel_namelength=-1),
-		go.Bar(name='Critical Inside Microgrid', x=df.columns.to_series(), y=df.loc['critical_mg'], hoverlabel_namelength=-1),
-		go.Bar(name='Critical Outside Microgrid', x=df.columns.to_series(), y=df.loc['critical_without_mg'], hoverlabel_namelength=-1)])
-	legend_spec = {'orientation':'h', 'xanchor':'left'}#, 'x':0, 'y':-0.2}
-	fig.update_layout(
-		title = 'Average sustained interruption duration by load category (CAIDI, minutes)',
-		legend = legend_spec,
-		font = dict(
-			family="sans-serif",
-			color="black"))
-	style_chart(fig)
-	caidi_groupings_html = fig.to_html(full_html=False, include_plotlyjs=project_plotlyjs(out_html), default_height='300px')
-	# - Generate resilience statistics for SAIDI, SAIFI, CAIDI, ASAI, and MAIFI. Compare stats by year and by no microgrids vs. microgrids
-	microgrid_events = pd.concat(categories.values())
-	atomic_outages = _interruptions(atomic_outages)
-	microgrids_df = pd.concat(interruptions.values())
-	# Include years with sustained service loss even if no new outage starts.
-	scenarios = [(events, _annual_downtime(events)) for events in (atomic_outages, microgrids_df)]
-	# Don't report perfect availability for a year whose only meters were unmatched.
-	years = set(atomic_outages['Start'].dt.year) | set(microgrids_df['Start'].dt.year)
-	years.update(no_microgrids_df.loc[no_microgrids_df['Meters Affected'] == '', 'Start'].dt.year)
-	years = sorted(years.union(*(downtime for _, downtime in scenarios)))
-	df = pd.DataFrame(
-		[_annual_stats(events, year, load_count, downtime) for year in years for events, downtime in scenarios],
-		columns=['SAIDI', 'SAIFI', 'CAIDI', 'ASAI', 'MAIFI'],
-		index=[f'stats_{kind}_{year}' for year in years for kind in ('raw', 'new')])
-	fig = go.Figure(data=[
-		go.Bar(name=f'{name} ({year})', x=df.columns.to_series(), y=df.loc[f'stats_{kind}_{year}'], marker_color=color,
-			hovertemplate=['%{x} %{y:.8f}' if column == 'ASAI' else '%{x} %{y:.3f}' for column in df.columns],
-			hoverlabel_namelength=-1)
-		for year in years
-		for kind, name, color in (('raw', 'Without Microgrid', '#c47736'), ('new', 'Microgrid', '#237344'))])
-	fig.update_layout(
-		title = 'Original and Adjusted Resilience Metrics by Year',
-		legend = legend_spec,
-		font = dict(
-			family="sans-serif",
-			color="black"))
-	style_chart(fig)
-	years_grouping_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='300px')
-	# - Generate outage table
-	# Use the same residual events as the annual statistics, including unprotected meters.
-	microgrid_meters = microgrid_events.groupby('Event').agg(**{
-		'Average Microgrid Duration_min': ('Duration_min', 'mean'),
-		'Microgrid Meters Affected': ('Meters Affected', ' '.join),
-		'Microgrid Meter Count': ('Meters Affected', 'size'),
-		'Microgrid Customer Outage Minutes': ('Duration_min', 'sum')})
-	# Retain the original event dates in the history.
-	no_microgrids_df['Date'] = no_microgrids_df['Start'].dt.strftime('%Y-%m-%d')
-	no_microgrids_df['Meter Count'] = no_microgrids_df['Meters Affected'].str.split().str.len()
-	if not unmatched.empty:
-		no_microgrids_df['Meter Count'] -= no_microgrids_df['Unmatched Meters'].str.split().str.len()
-	no_microgrids_df['Customer Outage Minutes'] = no_microgrids_df['Meter Count'] * no_microgrids_df['Replay Duration_min']
-	# Combine the two scenarios by event.
-	table_df = no_microgrids_df.join(microgrid_meters)
-	table_df['Meters Affected'] = table_df['Meters Affected'].replace('', 'None')
-	table_df['Average Microgrid Duration_min'] = table_df['Average Microgrid Duration_min'].fillna(0)
-	table_df['Microgrid Meters Affected'] = table_df['Microgrid Meters Affected'].fillna('None')
-	table_df['Microgrid Meter Count'] = table_df['Microgrid Meter Count'].fillna(0)
-	table_df['Microgrid Customer Outage Minutes'] = table_df['Microgrid Customer Outage Minutes'].fillna(0)
-	table_df['Duration_min'] = table_df['Duration_min'].round(2)
-	table_df['Replay Duration_min'] = table_df['Replay Duration_min'].round(2)
-	table_df['Average Microgrid Duration_min'] = table_df['Average Microgrid Duration_min'].round(2)
-	table_df['Customer Outage Minutes'] = table_df['Customer Outage Minutes'].round(2)
-	table_df['Microgrid Customer Outage Minutes'] = table_df['Microgrid Customer Outage Minutes'].round(2)
-	table_df = table_df.reindex(columns=[
-		'ComponentAff',
-		'Start',
-		'Finish',
-		'Duration_min',
-		*(['Replay Duration_min'] if mismatch else []),
-		'Meters Affected',
-		*(['Unmatched Meters'] if not unmatched.empty else []),
-		'Average Microgrid Duration_min',
-		'Microgrid Meters Affected',
-		'Date',
-		'Meter Count',
-		'Microgrid Meter Count',
-		'Customer Outage Minutes',
-		'Microgrid Customer Outage Minutes'])
-	table_html = '<h1>Full Outage History and Microgrid Adjustments</h1>' + table_df.to_html()
-	# Use the actual residual start month for each meter, including shifts across years.
-	monthly = pd.DataFrame({
-		'Customer Outage Minutes': _monthly_minutes(atomic_outages),
-		'Microgrid Customer Outage Minutes': _monthly_minutes(microgrids_df)})
-	months = monthly.index.union(no_microgrids_df['Date'].str[:7].unique()).sort_values()
-	monthly = monthly.reindex(months).fillna(0).round(2)
-	fig = go.Figure(data=[
-		go.Bar(name=name, x=monthly.index.tolist(), y=monthly[name].tolist()) for name in monthly.columns])
-	fig.update_layout(
-		title = 'Outage Timeline, Original and Microgrid',
-		legend = legend_spec,
-		font = dict(
-			family="sans-serif",
-			color="black"))
-	style_chart(fig)
-	outage_timeline_html = fig.to_html(full_html=False, include_plotlyjs=False, default_height='600px')
-	# A single standalone document keeps all three figures usable offline.
-	with open(out_html, 'w', encoding='utf-8') as report:
-		report.write("""<!doctype html>
-<html><head><meta charset="utf-8"><title>Historical outage replay</title>
-<style>body {font-family: sans-serif} table {border-collapse: collapse} th, td {padding: .4em}</style>
-</head><body>
-<p>Noncritical loads are shed. Meters outside an island stay interrupted, as do critical loads affected by a fault inside their island.
-For external faults, critical loads receive REopt survival hours from the recorded start month, day and hour.
-Coverage begins at the recorded minute and second. Nonleap or unspecified load years use February 28 for February 29.
-Leap load years include February 29 and end on December 30.</p>
-<p>The history retains each fault record. Where records overlap, use the charts for totals.
-The charts count overlapping intervals for the same meter once.
-External faults affecting critical meters on the same island share the first fault's backup window
-if they overlap or one starts when another ends. Any positive gap starts a new window.
-Customer interruption counts still treat adjacent fault records separately.
-If an internal fault clears just as external backup expires, the interruption continues.
-The reliability indices use elapsed time from the timestamps. Sustained interruptions exceed 200 seconds.
-Customer-minute totals retain fractional durations that agree with the timestamps to within one second.
-SAIDI and CAIDI use minutes. SAIFI and MAIFI use interruptions per customer.
-These four indices and the timeline count each interruption in its start month and year. The timeline includes momentary interruptions.
-ASAI measures availability over each calendar year. It counts only the portion of each sustained interruption that falls in that year,
-using the start timestamp's time zone. Rates per customer use the circuit's load definitions, including disabled loads.</p>
-""")
-		if mismatch:
-			report.write('<p>Some supplied durations differ from the timestamps by at least one second. '
-				'Both scenarios use elapsed time for those records. Compare Duration_min and Replay Duration_min below.</p>')
-		if not unmatched.empty:
-			report.write(f'<p>Unmatched meters are listed in the history (affected records: {unmatched["Event"].nunique()}). '
-				'Both scenarios exclude these meters from counts, outage minutes and reliability indices. '
-				'Check the meter IDs before relying on the comparison.</p>')
-		if unknown:
-			report.write(f'<p>The replay found an unknown or blank ComponentAff in {unknown} fault '
-				f'{"record" if unknown == 1 else "records"} affecting critical microgrid loads. '
-				'These interruptions receive no backup credit. Check the circuit names.</p>')
-		if unmodeled:
-			report.write(f'<p>REopt has no December 31 start hours for {escape(", ".join(sorted(unmodeled)))}. '
-				'Interruptions starting that day remain unchanged in the replay.</p>')
-		if legacy:
-			report.write(f'<p>Legacy average survival used for {escape(", ".join(sorted(legacy)))} because hourly profiles were unavailable.</p>')
-		report.write('\n'.join([caidi_groupings_html, years_grouping_html, outage_timeline_html, table_html, '</body></html>']))
+	# An earlier run's files must not stand beside this run's page, even if this run fails.
+	for name in (WARNINGS_FILE, WORKFLOW_FILE):
+		Path(name).unlink(missing_ok=True)
+	try:
+		folder, logs = _run_outage_model(in_csv, data, in_dss)
+	except Exception as error:
+		_clean_model_folder(str(error))
+		raise
+	_clean_model_folder()
+	outageResilience.writeStandalonePage(folder, out_html, callerLogs=logs)
 
 
 def _customer_outage_cost(csv_path):

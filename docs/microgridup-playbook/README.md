@@ -930,22 +930,31 @@ Control tab says so instead. The Control tab includes graphics depicting:
 
 ### Historical outage replay
 
-The replay assumes noncritical meters are shed. For an external fault it
-credits each assigned critical meter with the island's simulated survival
-at the fault's starting month, day and hour. External faults on the same
-island share the first fault's backup window if they overlap or one starts
-when another ends, even across different critical meters. Any positive
-gap starts a new window. The replay does not simulate recharge or refueling
-during that gap. Adjacent fault records still count separately for customer
-interruptions. A nonleap load year maps February 29 to February 28.
-A leap load year includes February 29 and ends on December 30, so a
-December 31 start receives no credit. A fault inside an island or a fault
-with an unknown or blank component ID receives no local generation credit.
-The history lists unmatched meter IDs. Both scenarios exclude these meters
-from counts, outage minutes and reliability indices. Older runs
-without an hourly survival series use their reported mean and the report
-identifies those cases. Check unknown component warnings before relying
-on the comparison.
+OMF's outageResilience model replays each recorded outage on the circuit
+without the microgrids and on the circuit with them. It works out which
+loads lose power from the circuit's protective devices and switching. The
+**Resilience** tab shows the model's own page.
+
+The replay assumes noncritical meters are shed. In a sustained outage a
+microgrid carries its critical meters for REopt's simulated survival hours
+at the outage's starting month, day and hour, after 10 seconds without
+power while it takes over. Outages of the same microgrid share the first
+outage's hours if they overlap or one starts when another ends. Any gap
+starts new hours. The replay does not simulate recharge or refueling
+during that gap. February 29 uses the hours of February 28. The hours of a
+leap load year end on December 30, so a December 31 start receives no
+backup. A fault inside a microgrid gets no backup from it.
+
+Rows of the CSV that cannot be replayed, such as one with an unknown or
+blank component ID, are left out. The top of the tab links to
+`microgridUP_resilience_warnings.csv`, which lists these rows with the
+reasons, and to `microgridUP_resilience_workflow.csv`, which says what
+MicrogridUP did before the model ran. It also links to the model's own
+warnings, `outageResilience_log_warnings.csv`, and to
+`outageResilience_log_workflow.csv`, which says how the model computed the
+results. Older runs without an hourly survival series use their reported
+mean, and a warning names those microgrids. Check the warnings before
+relying on the comparison.
 
 ### Microgrids
 

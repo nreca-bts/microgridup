@@ -24,9 +24,11 @@ runs:
           omf/static/data
           omf/static/examples/hosting-capacity
           omf/static/examples/loads
+          omf/static/examples/outage-resilience
           omf/static/geoJsonMap
           omf/static/images
           omf/static/js
+          omf/static/publicFeeders/iowa240.clean.dss.omd
           omf/static/templates
           omf/static/vendor
           omf/templates

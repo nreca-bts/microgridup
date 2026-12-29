@@ -57,7 +57,8 @@ from omf.solvers.opendss import dssConvert
           the switch of that microgrid. Only Preview shows it
         - A warning is given if a partition method's switch was moved off several lines or transformers between the same two buses. Only Preview
           shows it
-        - A warning is given if the outages CSV has names that aren't in the circuit, or durations that don't match their start and finish times
+        - A warning is given if the outages CSV has component names that aren't in the circuit or that several components share, outages that start
+          and finish at the same time, or durations that don't match their start and finish times
         - A warning is given if a custom URDB rate has negative rates, or energy tier limits that REopt simplifies
     - The uploaded circuit. The upload route of the GUI runs omf's import, which writes a clean copy of the upload and importWarning.txt beside it.
       apply_circuit_conventions() then changes the clean copy where a change of CIRCUIT_CONVENTIONS has one right result, and adds one sentence
@@ -2591,41 +2592,18 @@ def _outage_branches(omd):
 		for ob in branches.values() if 'from' in ob and 'to' in ob and 'object' in ob and 'name' in ob}
 
 
-def _outage_load_aliases(omd):
-	"""Resolve bare and qualified load names, keeping literal circuit names first."""
-	names = {str(ob['name']).strip().casefold() for ob in omd.values() if ob.get('object') == 'load'}
-	aliases = {f'load.{name}': name for name in names}
-	aliases.update({name: name for name in names})
-	return aliases
-
-
-def _outage_component_aliases(branches):
-	"""A line and transformer may have the same name on opposite sides of a switch."""
-	aliases = {f'{kind}.{name}': (kind, name) for kind, name in branches}
-	aliases.update({name: name for _, name in branches})
-	return aliases
-
-
-def _unique_outage_meters(names, aliases):
-	"""Count a meter once per event, preserving its first spelling."""
-	meters = {}
-	for name in names.split():
-		key = name.casefold()
-		meters.setdefault(aliases.get(key, key), name)
-	return ' '.join(meters.values())
-
-
-def _replay_minutes(outages):
-	"""Use elapsed minutes, preserving the CSV generator's subsecond precision on matching rows."""
+def _mismatched_durations(outages):
+	"""Find the rows whose "Duration_min" differs from the elapsed time by a second or more."""
 	seconds = (outages['Finish'] - outages['Start']).dt.total_seconds()
 	# _random_outage truncates timestamps to seconds and writes fractional minutes.
-	return (seconds / 60).where((seconds - outages['Duration_min'] * 60).abs() >= 1, outages['Duration_min'])
+	return (seconds - outages['Duration_min'] * 60).abs() >= 1
 
 
 def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	Warn about parts of the outages CSV that don't crash the resilience step but skew its results: durations that don't match their start and
-	finish times, and names that aren't in the circuit. Call raise_for_invalid_outages_csv() first
+	finish times, and rows that the replay leaves out because their component isn't in the circuit, shares its name with another, or their outage has
+	no length. Call raise_for_invalid_outages_csv() first
 
 	:param outages_csv_path: the path to the outages CSV
 	:type outages_csv_path: str
@@ -2636,43 +2614,37 @@ def get_outages_csv_warnings(outages_csv_path, omd):
 	'''
 	outages = _read_outages_csv(outages_csv_path)
 	warnings = []
-	load_names = _outage_load_aliases(omd)
-	duplicates = outages['Meters Affected'].map(lambda names: len(names.split()) != len(_unique_outage_meters(names, load_names).split()))
-	if duplicates.any():
-		warnings.append(f'Outages CSV: repeated meter names on {_outage_line_list(outages, duplicates)} count once per outage.')
 	for column in ('Start', 'Finish'):
 		outages[column] = _outage_times(outages[column])
-	mismatched = _replay_minutes(outages) != outages['Duration_min']
+	mismatched = _mismatched_durations(outages)
 	if mismatched.any():
 		warnings.append(f'Outages CSV: "Duration_min" differs from "Start" to "Finish" by at least one second on '
-			f'{_outage_line_list(outages, mismatched)}. Both scenarios use elapsed time on those rows. '
-			'The history shows the supplied and replay durations side by side.')
-	# - Names that aren't in the circuit
-	unknown_meters = {meter for meters in outages['Meters Affected'] for meter in meters.split() if meter.casefold() not in load_names}
-	if unknown_meters:
-		warnings.append(f'Outages CSV: the "Meters Affected" column names {_name_list(unknown_meters)}, which are missing from the circuit. '
-			'The history lists these meters but both scenarios exclude them from counts, outage minutes and reliability indices. '
-			'Match circuit load names and separate them with spaces.')
-	branches = _outage_branches(omd)
-	component_names = _outage_component_aliases(branches)
+			f'{_outage_line_list(outages, mismatched)}. Both scenarios use elapsed time on those rows.')
+	instant = outages['Finish'] == outages['Start']
+	if instant.any():
+		warnings.append(f'Outages CSV: the outage starts and finishes at the same time on {_outage_line_list(outages, instant)}. '
+			'The replay leaves these rows out.')
+	# - Names that aren't in the circuit. A load can fail too
 	from collections import Counter
-	counts = Counter(name for _, name in branches)
+	components = {*_outage_branches(omd), *(('load', str(ob['name']).strip().casefold()) for ob in omd.values() if ob.get('object') == 'load')}
+	counts = Counter(name for _, name in components)
 	ambiguous = {name for name in outages['ComponentAff'] if counts[name.casefold()] > 1}
 	if ambiguous:
-		warnings.append(f'Outages CSV: multiple branches share these names in "ComponentAff": {_name_list(ambiguous)}. '
-			'Specify the class, e.g. Line.001 or Transformer.001. A bare name is treated as internal if any match is internal.')
-	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in component_names}
+		warnings.append(f'Outages CSV: multiple components share these names in "ComponentAff": {_name_list(ambiguous)}. '
+			'The replay leaves these rows out. Specify the class, e.g. Line.001 or Transformer.001.')
+	qualified = {f'{kind}.{name}' for kind, name in components}
+	unknown_components = {name or '(blank)' for name in outages['ComponentAff'] if name.casefold() not in counts and name.casefold() not in qualified}
 	if unknown_components:
-		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t branches in the '
-			'circuit. These outages receive no backup credit. Check the component names.')
+		warnings.append(f'Outages CSV: the "ComponentAff" column names {_name_list(unknown_components)}, which aren\'t in the '
+			'circuit. The replay leaves these rows out. Check the component names.')
 	return warnings
 
 
 def _read_outages_csv(outages_csv_path):
-	"""Read required columns by name without silently changing meter IDs or event counts."""
-	required = ['ComponentAff', 'Start', 'Finish', 'Duration_min', 'Meters Affected']
+	"""Read required columns by name without silently changing component names or event counts. Other columns are ignored."""
+	required = ['ComponentAff', 'Start', 'Finish', 'Duration_min']
 	# Pandas renames duplicate headings and pads short rows. Inspect raw records
-	# so an omitted field cannot become an explicit outage with zero meters.
+	# so an omitted field cannot become a value of another column.
 	# Python 3.10's csv reader rejects NULs before returning a record.
 	# Inspect physical lines first so every runtime identifies the bad line.
 	def checked_lines(stream):
@@ -2682,6 +2654,7 @@ def _read_outages_csv(outages_csv_path):
 			yield line
 
 	records = []
+	lines = []
 	try:
 		with open(outages_csv_path, encoding='utf-8-sig', newline='') as stream:
 			reader = csv.reader(checked_lines(stream), strict=True)
@@ -2697,17 +2670,19 @@ def _read_outages_csv(outages_csv_path):
 			positions = [header.index(name) for name in required]
 			for row in rows:
 				if len(row) > len(header):
-					raise ValueError(f'The outages CSV has more fields than its header on line {reader.line_num}. Separate meter names with spaces.')
+					raise ValueError(f'The outages CSV has more fields than its header on line {reader.line_num}. Quote a field that holds a comma.')
 				if len(row) <= max(positions):
 					absent = [name for name in required if name not in header[:len(row)]]
 					raise ValueError(f'The outages CSV is incomplete on line {reader.line_num}. Missing {_name_list(absent)}.')
 				# Keep numeric IDs, literal "NA" and compact dates as text.
 				records.append([row[i].strip() for i in positions])
+				lines.append(reader.line_num)
 	except (OSError, csv.Error, UnicodeError) as e:
 		raise ValueError(f'The outages CSV can\'t be read as a CSV file: {e}') from e
 	if not records:
 		raise ValueError('The outages CSV has a header but no outages.')
-	outages = pd.DataFrame(records, columns=required)
+	# Blank lines are skipped, so index each row by its line. _outage_line_list() counts the header as line 1.
+	outages = pd.DataFrame(records, columns=required, index=[line - 2 for line in lines])
 	outages['Duration_min'] = pd.to_numeric(outages['Duration_min'], errors='coerce')
 	return outages
 
